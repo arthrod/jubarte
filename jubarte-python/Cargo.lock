@@ -492,43 +492,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jubarte"
-version = "0.18.0"
-dependencies = [
- "base64",
- "cap-std",
- "flate2",
- "foldhash",
- "image",
- "js-sys",
- "jubarte-doc",
- "jubarte-dom",
- "jubarte-edit",
- "jubarte-markdown",
- "jubarte-opc",
- "jubarte-redlines",
- "jubarte-render",
- "oxml-opc",
- "pulldown-cmark",
- "quick-xml 0.41.0",
- "quick-xml 0.42.0",
- "regex",
- "rustybuzz",
- "schemars",
- "serde",
- "serde_json",
- "sha1",
- "sha2",
- "similar",
- "tiny-skia",
- "ttf-parser",
- "unicode-properties",
- "unicode-segmentation",
- "xattr",
- "zip",
-]
-
-[[package]]
 name = "jubarte-cli"
 version = "0.18.0"
 dependencies = [
@@ -651,7 +614,6 @@ dependencies = [
 name = "jubarte-python"
 version = "0.18.0"
 dependencies = [
- "jubarte",
  "jubarte-cli",
  "jubarte-doc",
  "jubarte-edit",

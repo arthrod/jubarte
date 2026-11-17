@@ -4,12 +4,12 @@
 
 [package]
 name = "jubarte-render"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-authors.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.18.0"
+edition = "2024"
+rust-version = "1.94"
+authors = ["Jandira Technologies, LLC"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/jandira-tech/jubarte-redlines"
 description = "The render product of the jubarte engine: DOCX and Markdown to PDF and PNG, with Word-faithful layout"
 readme = "README.md"
 keywords = ["docx", "pdf", "render", "word", "png"]
@@ -21,8 +21,18 @@ name = "jubarte_render"
 [package.metadata.docs.rs]
 all-features = true
 
-[lints]
-workspace = true
+[lints.rust] # synced from the root [workspace.lints] by scripts/sync_manifests.py
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage, coverage_nightly)"] }
+unsafe_code = "deny"
+
+[lints.clippy] # synced from the root [workspace.lints] by scripts/sync_manifests.py
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+manual_let_else = "warn"
+needless_pass_by_value = "warn"
 
 [features]
 # P0-LAB-01: compiled-out stage counters / coarse timers; forwarded down.
@@ -32,16 +42,16 @@ perf-profile = ["jubarte-opc/perf-profile"]
 test-support = ["jubarte-opc/test-support"]
 
 [dependencies]
-jubarte-dom = { workspace = true }
-jubarte-opc = { workspace = true }
-flate2 = { workspace = true }
-zip = { workspace = true }
-image = { workspace = true }
-rustybuzz = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-tiny-skia = { workspace = true }
-ttf-parser = { workspace = true }
+jubarte-dom = { path = "../jubarte-dom", version = "=0.18.0" }
+jubarte-opc = { path = "../jubarte-opc", version = "=0.18.0", default-features = false }
+flate2 = { version = "1.1" }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp", "gif"] }
+rustybuzz = { version = "0.20" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+tiny-skia = { version = "0.12" }
+ttf-parser = { version = "0.25" }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+tempfile = { version = "3" }

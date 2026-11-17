@@ -4,12 +4,12 @@
 
 [package]
 name = "jubarte-cli"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-authors.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.18.0"
+edition = "2024"
+rust-version = "1.94"
+authors = ["Jandira Technologies, LLC"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/jandira-tech/jubarte-redlines"
 description = "The jubarte engine's command line: every operation of the library behind one clap surface, plus self-update"
 readme = "README.md"
 keywords = ["docx", "cli", "redline", "word", "convert"]
@@ -21,8 +21,18 @@ name = "jubarte_cli"
 [package.metadata.docs.rs]
 all-features = true
 
-[lints]
-workspace = true
+[lints.rust] # synced from the root [workspace.lints] by scripts/sync_manifests.py
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage, coverage_nightly)"] }
+unsafe_code = "deny"
+
+[lints.clippy] # synced from the root [workspace.lints] by scripts/sync_manifests.py
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+manual_let_else = "warn"
+needless_pass_by_value = "warn"
 
 [features]
 default = []
@@ -37,38 +47,38 @@ render = [
 self-update = ["dep:self_update", "dep:ed25519-dalek"]
 
 [dependencies]
-jubarte-dom = { workspace = true }
-jubarte-opc = { workspace = true }
-jubarte-redlines = { workspace = true }
-jubarte-doc = { workspace = true }
-jubarte-markdown = { workspace = true }
-jubarte-edit = { workspace = true }
-jubarte-render = { workspace = true, optional = true }
-flate2 = { workspace = true }
-serde = { workspace = true }
-zip = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
-base64 = { workspace = true }
-clap = { workspace = true }
-quick-xml = { workspace = true }
-similar = { workspace = true }
+jubarte-dom = { path = "../jubarte-dom", version = "=0.18.0" }
+jubarte-opc = { path = "../jubarte-opc", version = "=0.18.0", default-features = false }
+jubarte-redlines = { path = "../jubarte-redlines", version = "=0.18.0", default-features = false }
+jubarte-doc = { path = "../jubarte-doc", version = "=0.18.0", default-features = false }
+jubarte-markdown = { path = "../jubarte-markdown", version = "=0.18.0", default-features = false }
+jubarte-edit = { path = "../jubarte-edit", version = "=0.18.0", default-features = false }
+jubarte-render = { path = "../jubarte-render", version = "=0.18.0", default-features = false, optional = true }
+flate2 = { version = "1.1" }
+serde = { version = "1", features = ["derive"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+serde_json = { version = "1" }
+sha2 = { version = "0.11" }
+base64 = { version = "0.23" }
+clap = { version = "4.5", features = ["derive", "string", "wrap_help"] }
+quick-xml = { version = "0.42" }
+similar = { version = "3", default-features = false, features = ["text"] }
 # CLI file identity: a side file that names the input through a hard link,
 # a symlink or another case is refused (Windows has no stable std API).
-same-file = { workspace = true }
+same-file = { version = "1" }
 # `jubarte self-update`: release lookup, SHA256SUMS.txt check, archive
 # extraction and binary replacement. Only the command contacts the network.
-self_update = { workspace = true, optional = true }
+self_update = { version = "1.3.1", default-features = false, features = ["ureq", "rustls", "github", "archive-tar", "compression-tar-gz", "checksums"], optional = true }
 # The zipsign signature check (update/zipsign.rs): ed25519ph over SHA-512.
 # Not `self_update`'s `signatures`, whose zipsign-api 0.2 pins
 # ed25519-dalek 2 and with it block-buffer 0.10.4 (GHSA-qwgh-2vcv-g2f7).
-ed25519-dalek = { workspace = true, optional = true }
+ed25519-dalek = { version = "3", default-features = false, features = ["digest"], optional = true }
 
 # Windows releases are .zip. Zip support stays off elsewhere: it turns on the
 # zip crate's `time` feature, which stamps wall-clock times into our own
 # archives unless every entry sets its time (986c526).
 [target.'cfg(windows)'.dependencies]
-self_update = { workspace = true, optional = true, features = ["archive-zip", "compression-zip-deflate"] }
+self_update = { version = "1.3.1", default-features = false, features = ["ureq", "rustls", "github", "archive-tar", "compression-tar-gz", "checksums", "archive-zip", "compression-zip-deflate"], optional = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+tempfile = { version = "3" }

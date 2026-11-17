@@ -4,12 +4,12 @@
 
 [package]
 name = "jubarte-edit"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-authors.workspace = true
-license.workspace = true
-repository.workspace = true
+version = "0.18.0"
+edition = "2024"
+rust-version = "1.94"
+authors = ["Jandira Technologies, LLC"]
+license = "AGPL-3.0-only"
+repository = "https://github.com/jandira-tech/jubarte-redlines"
 description = "The edit product of the jubarte engine: edit plans as tracked changes, text diff views, capabilities and staged publication"
 readme = "README.md"
 keywords = ["docx", "edit", "track-changes", "word", "criticmarkup"]
@@ -21,8 +21,18 @@ name = "jubarte_edit"
 [package.metadata.docs.rs]
 all-features = true
 
-[lints]
-workspace = true
+[lints.rust] # synced from the root [workspace.lints] by scripts/sync_manifests.py
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(coverage, coverage_nightly)"] }
+unsafe_code = "deny"
+
+[lints.clippy] # synced from the root [workspace.lints] by scripts/sync_manifests.py
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
+semicolon_if_nothing_returned = "warn"
+uninlined_format_args = "warn"
+manual_let_else = "warn"
+needless_pass_by_value = "warn"
 
 [features]
 default = []
@@ -37,43 +47,43 @@ perf-profile = ["jubarte-opc/perf-profile"]
 test-support = ["jubarte-doc/test-support", "jubarte-markdown/test-support"]
 
 [dependencies]
-jubarte-dom = { workspace = true }
-jubarte-opc = { workspace = true }
-jubarte-redlines = { workspace = true }
+jubarte-dom = { path = "../jubarte-dom", version = "=0.18.0" }
+jubarte-opc = { path = "../jubarte-opc", version = "=0.18.0", default-features = false }
+jubarte-redlines = { path = "../jubarte-redlines", version = "=0.18.0", default-features = false }
 # fields updates (plan.update_fields) lay the document out, so the
 # doc layer comes with its render feature always on; this crate's own
 # `render` only adds jubarte-render for its layout-dependent items.
-jubarte-doc = { workspace = true, features = ["schema"] }
-jubarte-markdown = { workspace = true }
-schemars = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
-sha2 = { workspace = true }
-similar = { workspace = true }
-quick-xml = { workspace = true }
-pulldown-cmark = { workspace = true }
-unicode-segmentation = { workspace = true }
-unicode-properties = { workspace = true }
-regex = { workspace = true }
-zip = { workspace = true }
-base64 = { workspace = true }
+jubarte-doc = { path = "../jubarte-doc", version = "=0.18.0", default-features = false, features = ["schema"] }
+jubarte-markdown = { path = "../jubarte-markdown", version = "=0.18.0", default-features = false }
+schemars = { version = "1.2.2" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1" }
+sha2 = { version = "0.11" }
+similar = { version = "3", default-features = false, features = ["text"] }
+quick-xml = { version = "0.42" }
+pulldown-cmark = { version = "0.13", default-features = false }
+unicode-segmentation = { version = "1.13" }
+unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
+regex = { version = "1" }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+base64 = { version = "0.23" }
 # The renderer is optional: without it no layout runs, and the public
 # items that need it do not exist (A4).
-jubarte-render = { workspace = true, optional = true }
+jubarte-render = { path = "../jubarte-render", version = "=0.18.0", default-features = false, optional = true }
 
 # Host filesystem publication is unavailable to browser/WASM byte APIs.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-cap-std = { workspace = true }
+cap-std = { version = "4" }
 
 # A replaced output keeps the destination's extended attributes. Mode bits
 # are copied separately; this crate moves the attributes onto the staged inode.
 [target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
-xattr = { workspace = true }
+xattr = { version = "1.6.1" }
 
 [dev-dependencies]
-jubarte-dom = { workspace = true, features = ["test-support"] }
-jubarte-opc = { workspace = true, features = ["schema", "test-support"] }
-jubarte-doc = { workspace = true, features = ["render", "test-support"] }
-jubarte-markdown = { workspace = true, features = ["render", "test-support"] }
-jubarte-redlines = { workspace = true, features = ["test-support"] }
-tempfile = { workspace = true }
+jubarte-dom = { path = "../jubarte-dom", version = "=0.18.0", features = ["test-support"] }
+jubarte-opc = { path = "../jubarte-opc", version = "=0.18.0", default-features = false, features = ["schema", "test-support"] }
+jubarte-doc = { path = "../jubarte-doc", version = "=0.18.0", default-features = false, features = ["render", "test-support"] }
+jubarte-markdown = { path = "../jubarte-markdown", version = "=0.18.0", default-features = false, features = ["render", "test-support"] }
+jubarte-redlines = { path = "../jubarte-redlines", version = "=0.18.0", default-features = false, features = ["test-support"] }
+tempfile = { version = "3" }
