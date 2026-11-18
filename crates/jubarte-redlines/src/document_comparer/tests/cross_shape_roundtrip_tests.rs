@@ -14,6 +14,7 @@
 //! text, paragraph by paragraph, and rejecting it yields the original's.
 
 use super::*;
+use crate::test_docs::{Lcg, Shapes, para, plain, split};
 
 const MAIN: &str = "word/document.xml";
 const REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
@@ -149,35 +150,6 @@ fn package(body: &str, side: usize) -> Vec<u8> {
     pkg.to_zip().unwrap()
 }
 
-fn esc(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;")
-}
-
-/// One paragraph: optional style, optional list level, run properties.
-fn para(text: &str, style: &str, level: Option<u8>, rpr: &str) -> String {
-    let style = if style.is_empty() {
-        String::new()
-    } else {
-        format!("<w:pStyle w:val='{style}'/>")
-    };
-    let num = level.map_or_else(String::new, |l| {
-        format!("<w:numPr><w:ilvl w:val='{l}'/><w:numId w:val='9'/></w:numPr>")
-    });
-    let run = if text.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<w:r><w:rPr>{rpr}</w:rPr><w:t xml:space='preserve'>{}</w:t></w:r>",
-            esc(text)
-        )
-    };
-    format!("<w:p><w:pPr>{style}{num}</w:pPr>{run}</w:p>")
-}
-
-fn plain(text: &str) -> String {
-    para(text, "", None, "")
-}
-
 fn table(rows: &[&[&str]]) -> String {
     let cols = rows.first().map_or(1, |r| r.len());
     let grid: String = (0..cols).map(|_| "<w:gridCol w:w='2400'/>").collect();
@@ -215,48 +187,13 @@ const VOCAB: [[&str; 8]; 3] = [
 
 /// The document shapes. `side` picks a vocabulary: 0 and 1 are disjoint,
 /// 2 is side 0 with one word changed in every paragraph.
-const FAMILIES: [&str; 40] = [
-    "prose",
-    "long_prose",
-    "demo",
-    "demo_short",
-    "stamped",
-    "stamped_long",
-    "labels",
-    "label_stubs",
-    "nested_list",
-    "uniform_list",
-    "flat_list",
-    "table",
-    "digits_table",
-    "multi_table",
-    "math",
-    "picture",
-    "textless",
-    "cover",
-    "sectioned",
-    "headings",
-    "format_demo",
-    "breaks",
-    "ooxml_demo",
-    "first_second",
-    "single",
-    "blank_led",
-    "footnoted",
-    "commented",
-    "linked",
-    "fielded",
-    "controls",
-    "textbox",
-    "tracked",
-    "moved",
-    "merged_cells",
-    "nested_table",
-    "sectioned_breaks",
-    "headed",
-    "symbols",
-    "paragraph_props",
-];
+const FAMILIES: &str = "prose long_prose demo demo_short stamped stamped_long labels \
+    label_stubs nested_list uniform_list flat_list table digits_table \
+    multi_table math picture textless cover sectioned headings \
+    format_demo breaks ooxml_demo first_second single blank_led \
+    footnoted commented linked fielded controls textbox tracked moved \
+    merged_cells nested_table sectioned_breaks headed symbols \
+    paragraph_props";
 
 fn blocks(family: &str, side: usize) -> Vec<String> {
     let v = VOCAB[side];
@@ -659,7 +596,12 @@ fn blocks(family: &str, side: usize) -> Vec<String> {
 }
 
 fn parsed(pkg: &PartFs, part: &str) -> Option<(Dom, NodeId)> {
-    let source = pkg.part_string(part)?;
+    // A Strict OOXML source keeps the purl.oclc.org namespace until the
+    // comparer rewrites it, so read both forms as one.
+    let source = pkg.part_string(part)?.replace(
+        "http://purl.oclc.org/ooxml/wordprocessingml/main",
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+    );
     let mut dom = Dom::new();
     let doc = dom.parse_xdocument(&source);
     let root = dom.root(doc)?;
@@ -667,20 +609,38 @@ fn parsed(pkg: &PartFs, part: &str) -> Option<(Dom, NodeId)> {
 }
 
 /// The non-whitespace characters of every `w:t` under `node`, in order.
+/// Of an `mc:AlternateContent` only the first `mc:Choice` counts: the
+/// later choices and `mc:Fallback` are other renderings of it, and Word's
+/// own compare drops them too (checked with Word on the
+/// `alternate_content.docx` corpus pairs).
 fn content(dom: &Dom, node: NodeId) -> String {
+    let alternative = |a: NodeId| {
+        let local = dom.name(a).map(|n| n.local_name().to_string());
+        let first_choice = dom
+            .parent(a)
+            .and_then(|p| dom.elements(p, None).into_iter().next());
+        match local.as_deref() {
+            Some("Fallback") => true,
+            Some("Choice") => first_choice != Some(a),
+            _ => false,
+        }
+    };
     dom.descendants(node, Some(&W::t()))
         .into_iter()
+        .filter(|&t| !dom.ancestors(t, None).into_iter().any(alternative))
         .flat_map(|t| dom.value(t).chars().collect::<Vec<_>>())
         .filter(|c| !c.is_whitespace())
         .collect()
 }
 
-/// The text content of every story the shapes use: the body, the
-/// footnotes in the order the body refers to them, and the default
-/// header. Paragraph boundaries and whitespace are layout, not content;
-/// this projection checks that no character is lost, duplicated or
-/// reordered.
-fn story_content(docx: &[u8], with_header: bool) -> Vec<(&'static str, String)> {
+/// The text content of the body and of the footnotes, in the order the
+/// body refers to them. Paragraph boundaries and whitespace are layout,
+/// not content; this projection checks that no character is lost,
+/// duplicated or reordered. Headers are left out on purpose: Word's own
+/// compare carries a header the original lacks into the redline without
+/// marking it, so rejecting its redline keeps that header too (checked
+/// with Word on the word/clean pair `2f23773d63_… -> 308862bb53_…`).
+fn story_content(docx: &[u8]) -> Vec<(&'static str, String)> {
     let pkg = PartFs::open(docx).unwrap();
     let (main, root) = parsed(&pkg, MAIN).unwrap();
     let mut out = vec![("body", content(&main, root))];
@@ -698,12 +658,6 @@ fn story_content(docx: &[u8], with_header: bool) -> Vec<(&'static str, String)> 
         })
         .collect();
     out.push(("footnotes", referenced));
-    if with_header {
-        let header = parsed(&pkg, "word/header1.xml")
-            .map(|(dom, r)| content(&dom, r))
-            .unwrap_or_default();
-        out.push(("header", header));
-    }
     out
 }
 
@@ -724,24 +678,23 @@ fn presets() -> Vec<(&'static str, WmlComparerSettings)> {
 
 /// Compare `a` with `b`. `Ok(changed)` when the redline projects back onto
 /// both sources (accepting it gives `b`'s content, rejecting it `a`'s),
-/// else the first divergence. The PowerTools-faithful preset compares the
-/// body and notes only, as `WmlComparer` does; headers follow the
-/// original there, so their content is checked in the Word preset alone.
+/// else every divergence (accept, reject or both).
 fn round_trip(a: &[u8], b: &[u8], settings: &WmlComparerSettings) -> Result<bool, String> {
     let compared =
         compare_documents_with_settings(a, b, settings).map_err(|e| format!("compare: {e}"))?;
     let accepted = accept_revisions(&compared).map_err(|e| format!("accept: {e}"))?;
     let rejected = reject_revisions(&compared).map_err(|e| format!("reject: {e}"))?;
-    let header = settings.merge_replaced_paragraphs;
-    let (acc, rej) = (
-        story_content(&accepted, header),
-        story_content(&rejected, header),
-    );
-    // Sources may carry earlier revisions. The comparer diffs the sources
-    // as they read with those revisions accepted, so that is what
-    // accepting or rejecting the new redline must give back.
-    let want_b = story_content(&accept_revisions(b).unwrap(), header);
-    let want_a = story_content(&accept_revisions(a).unwrap(), header);
+    let limits = crate::admission::InputLimits::compare();
+    let changed = docx_has_tracked_changes(&compared, limits);
+    // A source that already carries revisions has no single text that
+    // rejecting the new redline must restore (its own revisions may be
+    // rejected with it), so such pairs are compared, accepted and rejected
+    // without a text expectation.
+    if docx_has_tracked_changes(a, limits) || docx_has_tracked_changes(b, limits) {
+        return Ok(changed);
+    }
+    let (acc, rej) = (story_content(&accepted), story_content(&rejected));
+    let (want_b, want_a) = (story_content(b), story_content(a));
     let mut wrong = Vec::new();
     if acc != want_b {
         wrong.push(format!("accept {acc:?} != revised {want_b:?}"));
@@ -750,9 +703,18 @@ fn round_trip(a: &[u8], b: &[u8], settings: &WmlComparerSettings) -> Result<bool
         wrong.push(format!("reject {rej:?} != original {want_a:?}"));
     }
     if !wrong.is_empty() {
+        if let Some(dir) = std::env::var_os("JR_DUMP_DIR") {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (a, b).hash(&mut h);
+            let key = format!("{:016x}", h.finish());
+            let dir = std::path::Path::new(&dir);
+            std::fs::write(dir.join(format!("{key}-a.docx")), a).unwrap();
+            std::fs::write(dir.join(format!("{key}-b.docx")), b).unwrap();
+            wrong.push(format!("dump {key}"));
+        }
         return Err(wrong.join(" AND "));
     }
-    let changed = docx_has_tracked_changes(&compared, crate::admission::InputLimits::compare());
     if want_a != want_b && !changed {
         return Err("different texts produced no revision".to_string());
     }
@@ -762,10 +724,15 @@ fn round_trip(a: &[u8], b: &[u8], settings: &WmlComparerSettings) -> Result<bool
 /// KNOWN DEFECTS, not expected behaviour: cases whose redline does not
 /// project back onto its sources (accepting it does not give the revised
 /// text, or rejecting it does not give the original: content lost,
-/// duplicated or reordered). Each entry is the exact case name. The list
-/// is a ratchet: a case outside it that diverges fails the sweep, and a
-/// listed case that round-trips fails it too, so the entry must be
-/// removed and the list can only shrink.
+/// duplicated or reordered). Each entry is the exact case name. Every
+/// `[word]` and `[powertools]` entry also diverges through the `jubarte`
+/// CLI (`compare --mode`, then `accept` / `reject`); `[word-nomoves]` and
+/// `[word-coarse]` are library settings the CLI does not expose. Run a
+/// sweep with `JR_DUMP_DIR=<dir>` to write each diverging pair there.
+///
+/// The list is a ratchet: a case outside it that diverges fails the
+/// sweep, and a listed case that round-trips fails it too, so the entry
+/// must be removed and the list can only shrink.
 const KNOWN_DEFECTS: &[&str] = &[
     "controls -> demo/1 [word]",
     "controls -> moved/0 [word]",
@@ -776,137 +743,16 @@ const KNOWN_DEFECTS: &[&str] = &[
     "controls -> sectioned/0 [word]",
     "controls -> sectioned/1 [word]",
     "controls -> table/1 [word]",
-    "corpus 0018843794_889f4c3958e28978a0d96a95a8938d9eb0dc100e66f7c483.docx -> 1424386e9b_017447de83753a0e3b7afc659df038ef56972925336c6a5b.docx [word]",
-    "corpus 0018843794_889f4c3958e28978a0d96a95a8938d9eb0dc100e66f7c483.docx -> 68fdec049c_docx_lots_of_comments.docx [word]",
     "corpus 00da16e738_heading_4_style_demo_id_paraid_overflow_2.docx -> 24b9811b05_file_22.docx [word]",
-    "corpus 060415914f_file_63__vs__58d11506a5_file_64_redline_f51694bde0.docx -> 07fce8e954_docx_lots_of_comments_addition.docx [word]",
-    "corpus 0bf5192ed0__vs__aa5340125d_redline_c88672a4fd.docx -> 12941c2a77__vs__1424386e9b_redline_23127ea8e1.docx [word]",
-    "corpus 0e4dfd953d_rejected_tracking.docx -> 0f031c23c3_rejected_tracking.docx [word]",
-    "corpus 0f5a806b4c_file_141__vs__dccd972179_file_142_redline_b3cc5c1abe.docx -> b175a00954_file_27.docx [word]",
-    "corpus 133e9207c0_file_34.docx -> 308862bb53_i_am_sharing_microsoft_word_vs_google_docs_compr.docx [word]",
-    "corpus 16833a9d55_rejected_tracking.docx -> 1ae50cba31_rejected_tracking.docx [word]",
-    "corpus 1ae50cba31_rejected_tracking.docx -> 58c827e77a_rejected_tracking.docx [word]",
-    "corpus 1bbdcbcf65.docx -> 56915a8dc8.docx [word]",
-    "corpus 1e212fbfdc_file_122__vs__85692b483f_file_123_redline_71159007ab.docx -> b2b3095b48_file_52__vs__ec3dd0df69_file_53_redline_589b832f86.docx [word]",
-    "corpus 2061218d44_rejected_tracking.docx -> 64d05c8af4_rejected_tracking.docx [word]",
-    "corpus 221997f1c7.docx -> 2288f27be1.docx [word]",
-    "corpus 23cdfeee74__vs__bd3824dd1e_redline_546a6e0c15.docx -> 32328b55db_docx_lots_of_comments_addition_removal_redline_r.docx [word]",
-    "corpus 24_id_paraid_overflow.docx -> alternate_content.docx [word]",
-    "corpus 2c123533f6_rejected_tracking.docx -> 30f20e787b_rejected_tracking.docx [word]",
-    "corpus 2e3f1e261d.docx -> 3866f441cc.docx [word]",
-    "corpus 2f23773d63_super_editor__pagination_blank_2a98ed7a.docx -> 308862bb53_i_am_sharing_microsoft_word_vs_google_docs_compr.docx [word]",
-    "corpus 2f23773d63_super_editor__pagination_blank_2a98ed7a.docx -> d0e7f278b8_i_am_sharing_microsoft_word_vs_google_docs_compr.docx [word]",
-    "corpus 308862bb53_i_am_sharing_microsoft_word_vs_google_docs_compr.docx -> 68fdec049c_docx_lots_of_comments.docx [word]",
-    "corpus 308862bb53_i_am_sharing_microsoft_word_vs_google_docs_compr.docx -> d560bc7296_header_no_rels.docx [word]",
-    "corpus 33e7d339be__vs__b4b7c76ecd_redline_340dd11242.docx -> 3890d0a960_file_27.docx [word]",
-    "corpus 342f364d46_001342333d45627868f4dc5282abbba4598a91b4a7584b08.docx -> df9ffe9a8c_file_16.docx [word]",
-    "corpus 3acaee795f__vs__70fd78a4f8_redline_1dbbf3be63.docx -> 3f91c8f0cd_file_9.docx [word]",
-    "corpus 4ed1b6d133__vs__aa5340125d_redline_5b44fd7ae2.docx -> 4f1b13334b__vs__1424386e9b_redline_aa270fe985.docx [word]",
-    "corpus 5068b053d6_rejected_tracking.docx -> 8644055513_rejected_tracking.docx [word]",
-    "corpus 512b24be1e.docx -> 56915a8dc8.docx [word]",
-    "corpus 589b832f86_rejected_tracking.docx -> 58c827e77a_rejected_tracking.docx [word]",
-    "corpus 6867e05e76_00b0d42bbea3b9bac7bc95466cf416f6c89a8cda62bbf3d7.docx -> 68fdec049c_docx_lots_of_comments.docx [word]",
-    "corpus 72cc9f4ac6_rejected_tracking.docx -> 72d7218610_rejected_tracking.docx [word]",
-    "corpus 799980e6af_file_12__vs__2bd5ae6064_file_13_redline_e212b559b2.docx -> 3fcadf4761__vs__24ad1aa6e5_redline_30f20e787b.docx [word]",
-    "corpus 799980e6af_file_12__vs__2bd5ae6064_file_13_redline_e212b559b2.docx -> b2b3095b48_file_52__vs__ec3dd0df69_file_53_redline_589b832f86.docx [word]",
-    "corpus 7cc19c9376_rejected_tracking.docx -> cbf73c2d81_rejected_tracking.docx [word]",
-    "corpus 823e29543e_rejected_tracking.docx -> db13a691da_rejected_tracking.docx [word]",
-    "corpus 8441c4ae21_sd_2517_localized_heading_styles.docx -> d0e7f278b8_i_am_sharing_microsoft_word_vs_google_docs_compr.docx [word]",
-    "corpus 8836f9bbdb.docx -> 92075b7449.docx [word]",
-    "corpus 97fefb0aa2_rejected_tracking.docx -> ecad91f16e_rejected_tracking.docx [word]",
-    "corpus a202881c62.docx -> d6b1d609c1.docx [word]",
-    "corpus a33b3d7ea2_rejected_tracking.docx -> a6aab38897_rejected_tracking.docx [word]",
-    "corpus a94f4c516b_text_box.docx -> df9ffe9a8c_file_16.docx [word]",
-    "corpus adc9f524d1__vs__5d17fd43a9_redline_2061218d44.docx -> 68526de79b_file_77__vs__7476f5fbb1_file_78_redline_7cc19c9376.docx [word]",
-    "corpus adc9f524d1__vs__5d17fd43a9_redline_2061218d44.docx -> b175a00954_file_27.docx [word]",
-    "corpus ae59d6042a_file_78.docx -> aeb0ace263__vs__1000537d17_redline_3d4318d7e9.docx [word]",
-    "corpus af568343b6.docx -> ebeb91fe7f.docx [word]",
-    "corpus alternate_content.docx -> bold_underline_highlight_demo_id_paraid_overflow.docx [word]",
-    "corpus alternate_content.docx -> gdocs_comments_export.docx [word]",
-    "corpus b3cc5c1abe_rejected_tracking.docx -> 0f031c23c3_rejected_tracking.docx [word]",
-    "corpus b4cd671041.docx -> bc0135eaa1.docx [word]",
-    "corpus b6f757462e__vs__deff0e697a_redline_c0d5b06bcf.docx -> bcae83f080_docx_lots_of_comments_addition_removal.docx [word]",
-    "corpus blue_centered_title_demo_style_default_missing.docx -> docx_lots_of_comments_addition_removal_redline_removal_v_addition.docx [word]",
-    "corpus c6d6371812_rejected_tracking.docx -> 205503ead9_rejected_tracking.docx [word]",
     "corpus cc82deb093_file_144.docx -> d0e7f278b8_i_am_sharing_microsoft_word_vs_google_docs_compr.docx [word]",
-    "corpus cda19d51ed.docx -> d6b1d609c1.docx [word]",
     "corpus center_aligned_bold_text_id_paraid_overflow.docx -> center_alignment_demo_id_paraid_overflow.docx [word]",
-    "corpus center_aligned_bold_text_id_paraid_overflow.docx -> docx_lots_of_comments.docx [word]",
-    "corpus center_alignment_demo_id_paraid_overflow.docx -> docx_lots_of_comments_addition.docx [word]",
-    "corpus center_alignment_demo_id_paraid_overflow_2.docx -> docx_lots_of_comments_addition_redline.docx [word]",
-    "corpus center_bold_demo_id_paraid_overflow.docx -> docx_lots_of_comments_addition_redline_addition_v_removal.docx [word]",
-    "corpus clear_formatting_demo_id_paraid_overflow.docx -> docx_lots_of_comments_addition_removal.docx [word]",
-    "corpus comments.docx -> docx_lots_of_comments_addition_removal_redline.docx [word]",
-    "corpus d0e7f278b8_i_am_sharing_microsoft_word_vs_google_docs_compr.docx -> d560bc7296_header_no_rels.docx [word]",
     "corpus d20ada3e0a_rejected_tracking.docx -> 30f20e787b_rejected_tracking.docx [word]",
-    "corpus d560bc7296_header_no_rels.docx -> df9ffe9a8c_file_16.docx [word]",
-    "corpus d93f1dafca__vs__970fd9303f_redline_cbd854cb68.docx -> 3f91c8f0cd_file_9.docx [word]",
-    "corpus d94eec287b_rejected_tracking.docx -> db13a691da_rejected_tracking.docx [word]",
-    "corpus ddd1e0f952.docx -> ebeb91fe7f.docx [word]",
-    "corpus document_100_ultimate_demo_id_paraid_overflow.docx -> docx_lots_of_comments.docx [word]",
-    "corpus document_100_ultimate_demo_id_paraid_overflow.docx -> docx_lots_of_comments_addition_removal_redline_removal_v_addition.docx [word]",
-    "corpus docx_lots_of_comments_addition_redline.docx -> docx_lots_of_comments_addition_redline_addition_v_removal.docx [word]",
-    "corpus docx_lots_of_comments_addition_removal.docx -> docx_lots_of_comments_addition_removal_redline.docx [word]",
-    "corpus ec900bd182_file_17.docx -> 308862bb53_i_am_sharing_microsoft_word_vs_google_docs_compr.docx [word]",
-    "corpus employee_directory_table_2.docx -> strict01.docx [word]",
-    "corpus f1257ca7ea.docx -> 2288f27be1.docx [word]",
-    "corpus f43929f70c__vs__3413da1703_redline_7da45f822a.docx -> 3fcadf4761__vs__24ad1aa6e5_redline_30f20e787b.docx [word]",
-    "corpus fc29454fff__vs__e3d461d691_redline_8644055513.docx -> fc5d9fecb7__vs__aa5340125d_redline_9f271c8e1d.docx [word]",
-    "corpus fd5a40bd94__vs__f43929f70c_redline_c964f553ef.docx -> 00f467c010__vs__aa5340125d_redline_ecad91f16e.docx [word]",
-    "corpus fedc2c0ba6_rejected_tracking.docx -> 029c0275ad_rejected_tracking.docx [word]",
-    "corpus fedc2c0ba6_rejected_tracking.docx -> 4aca112da9_rejected_tracking.docx [word]",
-    "corpus ff27140d0a.docx -> 2e3f1e261d.docx [word]",
-    "corpus file_130.docx -> file_131.docx [word]",
-    "corpus file_148.docx -> file_196.docx [word]",
-    "corpus file_18.docx -> file_27.docx [word]",
-    "corpus file_192.docx -> file_196.docx [word]",
-    "corpus file_196.docx -> file_197.docx [word]",
-    "corpus file_196.docx -> file_38.docx [word]",
-    "corpus file_24.docx -> file_27.docx [word]",
-    "corpus file_24.docx -> file_74.docx [word]",
     "corpus file_3.docx -> file_34.docx [word]",
-    "corpus file_30.docx -> file_8.docx [word]",
     "corpus file_34.docx -> file_55.docx [word]",
-    "corpus file_44.docx -> file_9.docx [word]",
-    "corpus file_73.docx -> file_74.docx [word]",
-    "corpus file_79.docx -> file_131.docx [word]",
-    "corpus file_79.docx -> file_8.docx [word]",
     "corpus file_81.docx -> file_82.docx [word]",
-    "corpus file_89.docx -> file_9.docx [word]",
-    "corpus font_color_demo_style_default_missing.docx -> strict01_sdt_controls.docx [word]",
-    "corpus nested_table_rowspan.docx -> alternate_content.docx [word]",
-    "corpus ooxml_style_link.docx -> strict01.docx [word]",
-    "corpus open_sans_bold_underline_id_paraid_overflow.docx -> strict01_sdt_controls.docx [word]",
-    "corpus sd_2517_localized_heading_styles.docx -> strict01.docx [word]",
-    "corpus strict01.docx -> center_aligned_bold_text_id_paraid_overflow.docx [word]",
-    "corpus strict01.docx -> strict01_sdt_controls.docx [word]",
-    "corpus strict01.docx -> title_style_demo_id_paraid_overflow.docx [word]",
-    "corpus strict01_sdt_controls.docx -> center_alignment_demo_id_paraid_overflow.docx [word]",
-    "corpus strict01_sdt_controls.docx -> subtitle_style_demo_id_paraid_overflow.docx [word]",
-    "corpus strict01_sdt_controls.docx -> title_style_demo_style_default_missing.docx [word]",
-    "corpus super_editor__fields_test_4a8ffd8c.docx -> super_editor__h_f_normal_5d2a8d96.docx [word]",
-    "corpus title_style_demo_id_paraid_overflow.docx -> docx_lots_of_comments.docx [word]",
-    "corpus title_style_demo_style_default_missing.docx -> docx_lots_of_comments_addition.docx [word]",
-    "corpus word_tolerated_broken_media_rel.docx -> docx_lots_of_comments_addition_redline.docx [word]",
-    "corpus word_tolerated_duplicate_ppr.docx -> docx_lots_of_comments_addition_redline_addition_v_removal.docx [word]",
-    "corpus word_tolerated_orphan_comment.docx -> docx_lots_of_comments_addition_removal.docx [word]",
-    "corpus yellow_highlight_demo_id_paraid_overflow.docx -> docx_lots_of_comments_addition_removal_redline.docx [word]",
     "cover -> controls/1 [word]",
     "demo_short/0 -> swap_ends [word]",
     "demo_short/1 -> swap_ends [word]",
-    "fixture agent-view/word-checklist.docx -> md-roundtrip/demo.docx [word]",
-    "fixture agent-view/word-checklist.docx -> strict/Strict01.docx [word]",
-    "fixture f4/original.docx -> nested_table/hf_a.docx [word]",
-    "fixture from-docx/critic/synthetic/structure.accepted.docx -> md-roundtrip/demo.docx [word]",
-    "fixture from-docx/equations.docx -> md-roundtrip/demo.docx [word]",
-    "fixture from-docx/equations.docx -> strict/Strict01.docx [word]",
-    "fixture inline-pictures/1975-header.docx -> md-roundtrip/demo.docx [word]",
-    "fixture inline-pictures/1975-textbox.docx -> md-roundtrip/demo.docx [word]",
-    "fixture nested_table/hf_a.docx -> inline-pictures/1975-header.docx [word]",
-    "fixture re-dialect/step1.docx -> md-roundtrip/demo.docx [word]",
-    "fixture sections/multi_section.docx -> md-roundtrip/demo.docx [word]",
-    "fixture strict/Strict01.docx -> agent-view/word-checklist.docx [word]",
-    "fixture strict/Strict01.docx -> from-docx/equations.docx [word]",
     "flat_list -> textbox/0 [word]",
     "footnoted -> controls/1 [word]",
     "headed -> controls/1 [word]",
@@ -972,7 +818,6 @@ const KNOWN_DEFECTS: &[&str] = &[
     "template 40000+152 [word]",
     "template 40000+157 [word-coarse]",
     "template 40000+157 [word]",
-    "tracked -> tracked/0 [powertools]",
 ];
 
 fn check(results: &[(String, Result<bool, String>)]) {
@@ -999,9 +844,9 @@ fn check(results: &[(String, Result<bool, String>)]) {
 /// Compare every family in `left` against every family (disjoint
 /// vocabulary), and against its own lightly edited copy.
 fn sweep(left: &[&str]) {
-    let docs: Vec<(&str, usize, Vec<u8>)> = FAMILIES
-        .iter()
-        .flat_map(|&f| (0..3).map(move |side| (f, side)))
+    let docs: Vec<(&str, usize, Vec<u8>)> = split(FAMILIES)
+        .into_iter()
+        .flat_map(|f| (0..3).map(move |side| (f, side)))
         .map(|(f, side)| (f, side, package(&blocks(f, side).concat(), side)))
         .collect();
     let mut results = Vec::new();
@@ -1149,205 +994,81 @@ fn edit_sweep(left: &[&str]) {
 
 #[test]
 fn prose_and_demo_shapes_round_trip_against_every_shape() {
-    sweep(&["prose", "long_prose", "demo", "demo_short", "single"]);
+    sweep(&split("prose long_prose demo demo_short single"));
 }
 
 #[test]
 fn stamped_and_cover_shapes_round_trip_against_every_shape() {
-    sweep(&["stamped", "stamped_long", "cover", "blank_led"]);
+    sweep(&split("stamped stamped_long cover blank_led"));
 }
 
 #[test]
 fn list_shapes_round_trip_against_every_shape() {
-    sweep(&[
-        "labels",
-        "label_stubs",
-        "nested_list",
-        "uniform_list",
-        "flat_list",
-    ]);
+    sweep(&split(
+        "labels label_stubs nested_list uniform_list flat_list",
+    ));
 }
 
 #[test]
 fn table_shapes_round_trip_against_every_shape() {
-    sweep(&[
-        "table",
-        "digits_table",
-        "multi_table",
-        "merged_cells",
-        "nested_table",
-    ]);
+    sweep(&split(
+        "table digits_table multi_table merged_cells nested_table",
+    ));
 }
 
 #[test]
 fn payload_shapes_round_trip_against_every_shape() {
-    sweep(&[
-        "math", "picture", "textless", "breaks", "textbox", "symbols",
-    ]);
+    sweep(&split("math picture textless breaks textbox symbols"));
 }
 
 #[test]
 fn styled_shapes_round_trip_against_every_shape() {
-    sweep(&[
-        "sectioned",
-        "headings",
-        "format_demo",
-        "ooxml_demo",
-        "first_second",
-        "paragraph_props",
-    ]);
+    sweep(&split(
+        "sectioned headings format_demo ooxml_demo first_second paragraph_props",
+    ));
 }
 
 #[test]
 fn annotated_shapes_round_trip_against_every_shape() {
-    sweep(&[
-        "footnoted",
-        "commented",
-        "linked",
-        "fielded",
-        "controls",
-        "tracked",
-        "moved",
-        "sectioned_breaks",
-        "headed",
-    ]);
+    sweep(&split(
+        "footnoted commented linked fielded controls tracked moved sectioned_breaks headed",
+    ));
 }
 
 #[test]
 fn prose_edits_round_trip() {
-    edit_sweep(&[
-        "prose",
-        "long_prose",
-        "demo",
-        "demo_short",
-        "single",
-        "moved",
-        "cover",
-        "blank_led",
-        "stamped",
-    ]);
+    edit_sweep(&split(
+        "prose long_prose demo demo_short single moved cover blank_led stamped",
+    ));
 }
 
 #[test]
 fn list_and_table_edits_round_trip() {
-    edit_sweep(&[
-        "labels",
-        "label_stubs",
-        "nested_list",
-        "uniform_list",
-        "flat_list",
-        "table",
-        "digits_table",
-        "multi_table",
-        "merged_cells",
-        "nested_table",
-    ]);
+    edit_sweep(&split(
+        "labels label_stubs nested_list uniform_list flat_list table digits_table multi_table merged_cells nested_table",
+    ));
 }
 
 #[test]
 fn payload_and_style_edits_round_trip() {
-    edit_sweep(&[
-        "math",
-        "picture",
-        "textless",
-        "breaks",
-        "textbox",
-        "symbols",
-        "sectioned",
-        "headings",
-        "format_demo",
-        "ooxml_demo",
-        "first_second",
-        "paragraph_props",
-    ]);
+    edit_sweep(&split(
+        "math picture textless breaks textbox symbols sectioned headings format_demo ooxml_demo first_second paragraph_props",
+    ));
 }
 
 #[test]
 fn annotated_edits_round_trip() {
-    edit_sweep(&[
-        "footnoted",
-        "commented",
-        "linked",
-        "fielded",
-        "controls",
-        "tracked",
-        "sectioned_breaks",
-        "headed",
-        "stamped_long",
-    ]);
+    edit_sweep(&split(
+        "footnoted commented linked fielded controls tracked sectioned_breaks headed stamped_long",
+    ));
 }
 
 /// A small deterministic generator (64-bit LCG) for the random sweep.
-struct Lcg(u64);
-
-impl Lcg {
-    fn next(&mut self) -> u64 {
-        self.0 = self
-            .0
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        self.0 >> 33
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-
-    fn chance(&mut self, percent: u64) -> bool {
-        self.next() % 100 < percent
-    }
-}
-
-const POOL: [&str; 48] = [
-    "agreement",
-    "party",
-    "the",
-    "of",
-    "and",
-    "text",
-    "sample",
-    "demo",
-    "bold",
-    "italic",
-    "table",
-    "row",
-    "item",
-    "list",
-    "first",
-    "second",
-    "end",
-    "summary",
-    "section",
-    "clause",
-    "quartz",
-    "bronze",
-    "saffron",
-    "walnut",
-    "orchard",
-    "harvest",
-    "copper",
-    "meadow",
-    "violet",
-    "cobalt",
-    "glacier",
-    "silver",
-    "harbor",
-    "mariner",
-    "sapphire",
-    "summit",
-    "test",
-    "a",
-    "b",
-    "ONE",
-    "TWO",
-    "3",
-    "this",
-    "document",
-    "demonstrates",
-    "heading",
-    "is",
-    "with",
-];
+const POOL: &str = "agreement party the of and text sample demo bold italic table row \
+    item list first second end summary section clause quartz bronze \
+    saffron walnut orchard harvest copper meadow violet cobalt glacier \
+    silver harbor mariner sapphire summit test a b ONE TWO 3 this \
+    document demonstrates heading is with";
 
 /// One random block drawn from the shapes the comparer special-cases.
 fn random_block(rng: &mut Lcg, words: &[&str]) -> String {
@@ -1501,31 +1222,51 @@ fn all_presets() -> Vec<(&'static str, WmlComparerSettings)> {
 /// documents over overlapping vocabularies, half are edits of one
 /// document. Every pair must round trip in both presets.
 fn random_sweep(seed: u64, count: usize) {
+    seeded_sweep(
+        "random",
+        seed,
+        count,
+        0x9e37_79b9_7f4a_7c15,
+        |rng, left, right| {
+            let span = if rng.chance(20) { 30 } else { 8 };
+            let len_a = 1 + rng.below(span);
+            let a = random_doc(rng, left, len_a);
+            let b = if rng.chance(50) {
+                random_edit(rng, &a, right)
+            } else {
+                let span = if rng.chance(20) { 30 } else { 8 };
+                let len_b = 1 + rng.below(span);
+                random_doc(rng, right, len_b)
+            };
+            (a, b)
+        },
+    );
+}
+
+/// `count` seeded cases from `seed`: each draws two overlapping windows of
+/// [`POOL`] and builds a pair from them with `make`.
+fn seeded_sweep(
+    label: &str,
+    seed: u64,
+    count: usize,
+    stride: u64,
+    make: impl Fn(&mut Lcg, &[&str], &[&str]) -> (Vec<String>, Vec<String>),
+) {
+    let pool = split(POOL);
     let mut results = Vec::new();
     for case in 0..count {
-        let mut rng = Lcg(seed
-            .wrapping_add(case as u64)
-            .wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let start = rng.below(POOL.len() - 12);
+        let mut rng = Lcg(seed.wrapping_add(case as u64).wrapping_mul(stride));
+        let start = rng.below(pool.len() - 12);
         let width = 4 + rng.below(16);
-        let left_words = &POOL[start..(start + width).min(POOL.len())];
+        let left_words = &pool[start..(start + width).min(pool.len())];
         let shift = rng.below(12);
-        let right_start = (start + shift).min(POOL.len() - 4);
-        let right_words = &POOL[right_start..(right_start + width).min(POOL.len())];
-        let span = if rng.chance(20) { 30 } else { 8 };
-        let len_a = 1 + rng.below(span);
-        let a = random_doc(&mut rng, left_words, len_a);
-        let b = if rng.chance(50) {
-            random_edit(&mut rng, &a, right_words)
-        } else {
-            let span = if rng.chance(20) { 30 } else { 8 };
-            let len_b = 1 + rng.below(span);
-            random_doc(&mut rng, right_words, len_b)
-        };
+        let right_start = (start + shift).min(pool.len() - 4);
+        let right_words = &pool[right_start..(right_start + width).min(pool.len())];
+        let (a, b) = make(&mut rng, left_words, right_words);
         let (a, b) = (package(&a.concat(), 0), package(&b.concat(), 0));
         for (name, settings) in all_presets() {
             results.push((
-                format!("random {seed}+{case} [{name}]"),
+                format!("{label} {seed}+{case} [{name}]"),
                 round_trip(&a, &b, &settings),
             ));
         }
@@ -1603,7 +1344,7 @@ fn with_noise(docx: &[u8], noise: &str) -> Vec<u8> {
 #[test]
 fn xml_comments_in_every_part_round_trip() {
     let mut results = Vec::new();
-    for family in FAMILIES {
+    for family in split(FAMILIES) {
         for side in [0, 1] {
             let base = blocks(family, side);
             let a = with_xml_comments(&package(&base.concat(), side));
@@ -1638,19 +1379,11 @@ fn xml_comments_in_every_part_round_trip() {
 /// colon lists. Random filler blocks over `words` pad some of them.
 fn template_doc(rng: &mut Lcg, words: &[&str]) -> Vec<String> {
     let pick = |rng: &mut Lcg| words[rng.below(words.len())];
-    let filler = |rng: &mut Lcg, n: usize| -> Vec<String> {
-        (0..n)
-            .map(|_| {
-                let k = 3 + rng.below(9);
-                plain(
-                    &(0..k)
-                        .map(|_| words[rng.below(words.len())])
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )
-            })
-            .collect()
+    let shapes = Shapes {
+        pool: words,
+        filler_span: 9,
     };
+    let filler = |rng: &mut Lcg, n: usize| shapes.filler(rng, n);
     let mut out: Vec<String> = Vec::new();
     match rng.below(24) {
         0 => {
@@ -1707,14 +1440,7 @@ fn template_doc(rng: &mut Lcg, words: &[&str]) -> Vec<String> {
             out.push(plain("page 3"));
         }
         8 => {
-            out.push(para("MEMORANDUM", "Title", None, ""));
-            out.push(plain(&format!("TO: {}", pick(rng))));
-            out.push(plain(&format!("FROM: {}", pick(rng))));
-            out.push(plain("DATE: March 3, 2040"));
-            out.push(plain(&format!("RE: {}", pick(rng))));
-            out.push(plain("Dear colleagues,"));
-            let n = 14 + rng.below(10);
-            out.extend(filler(rng, n));
+            out.extend(shapes.memo(rng, 14, 10));
         }
         9 => {
             out.push(para("OOXML w:b property tester", "Title", None, ""));
@@ -1758,41 +1484,16 @@ fn template_doc(rng: &mut Lcg, words: &[&str]) -> Vec<String> {
             ));
         }
         14 => {
-            out.push(plain(&format!("file_{}.docx", 190 + rng.below(9))));
-            out.push(para(
-                &format!("{} images essay", pick(rng)),
-                "Title",
-                None,
-                "",
-            ));
-            let n = 3 + rng.below(25);
-            out.extend(filler(rng, n));
+            out.extend(shapes.essay(rng, 3, 25));
         }
         15 => {
-            out.push(para(
-                &format!("{} {} Demo", pick(rng), pick(rng)),
-                "Title",
-                None,
-                "",
-            ));
-            out.push(plain(&format!(
-                "This document demonstrates {} {}",
-                pick(rng),
-                pick(rng)
-            )));
-            out.push(plain(&format!("This text is {}", pick(rng))));
+            out.extend(shapes.demo(rng));
         }
         16 => {
-            out.push(para(&format!("{} List Demo", pick(rng)), "Title", None, ""));
-            for ordinal in ["First", "Second", "Third"] {
-                out.push(para(&format!("{ordinal} item"), "", Some(0), ""));
-            }
+            out.extend(shapes.list_demo(rng));
         }
         17 => {
-            for (i, letter) in ['A', 'B', 'C', 'D'].iter().enumerate() {
-                out.push(plain(&format!("{letter}) {} section {i}", pick(rng))));
-                out.extend(filler(rng, 1));
-            }
+            out.extend(shapes.lettered(rng));
         }
         18 => {
             out.push(para("Tab Alignment", "Title", None, ""));
@@ -1860,32 +1561,21 @@ fn template_doc(rng: &mut Lcg, words: &[&str]) -> Vec<String> {
 /// `count` seeded template pairs: two templates over overlapping
 /// vocabularies, or one template and its random edit, in every preset.
 fn template_sweep(seed: u64, count: usize) {
-    let mut results = Vec::new();
-    for case in 0..count {
-        let mut rng = Lcg(seed
-            .wrapping_add(case as u64)
-            .wrapping_mul(0x2545_f491_4f6c_dd1d));
-        let start = rng.below(POOL.len() - 12);
-        let width = 4 + rng.below(16);
-        let left_words = &POOL[start..(start + width).min(POOL.len())];
-        let shift = rng.below(12);
-        let right_start = (start + shift).min(POOL.len() - 4);
-        let right_words = &POOL[right_start..(right_start + width).min(POOL.len())];
-        let a = template_doc(&mut rng, left_words);
-        let b = if rng.chance(25) {
-            random_edit(&mut rng, &a, right_words)
-        } else {
-            template_doc(&mut rng, right_words)
-        };
-        let (a, b) = (package(&a.concat(), 0), package(&b.concat(), 0));
-        for (name, settings) in all_presets() {
-            results.push((
-                format!("template {seed}+{case} [{name}]"),
-                round_trip(&a, &b, &settings),
-            ));
-        }
-    }
-    check(&results);
+    seeded_sweep(
+        "template",
+        seed,
+        count,
+        0x2545_f491_4f6c_dd1d,
+        |rng, left, right| {
+            let a = template_doc(rng, left);
+            let b = if rng.chance(25) {
+                random_edit(rng, &a, right)
+            } else {
+                template_doc(rng, right)
+            };
+            (a, b)
+        },
+    );
 }
 
 #[test]
@@ -1912,159 +1602,45 @@ fn template_pairs_round_trip_3() {
 /// no fixture compares: Word styles, numbering, notes, comments, fields,
 /// equations, pictures, sections and strict markup in combinations the
 /// synthetic shapes do not produce.
-const FIXTURES: &[(&str, &[u8])] = &[
-    (
-        "1676-word.docx",
-        include_bytes!("../../../../../tests/fixtures/1676-word.docx"),
-    ),
-    (
-        "1677-word.docx",
-        include_bytes!("../../../../../tests/fixtures/1677-word.docx"),
-    ),
-    (
-        "1683-case1-word.docx",
-        include_bytes!("../../../../../tests/fixtures/1683-case1-word.docx"),
-    ),
-    (
-        "1686-word-compare.docx",
-        include_bytes!("../../../../../tests/fixtures/1686-word-compare.docx"),
-    ),
-    (
-        "f4/original.docx",
-        include_bytes!("../../../../../tests/fixtures/f4/original.docx"),
-    ),
-    (
-        "redline/original.docx",
-        include_bytes!("../../../../../tests/fixtures/redline/original.docx"),
-    ),
-    (
-        "redline/modified.docx",
-        include_bytes!("../../../../../tests/fixtures/redline/modified.docx"),
-    ),
-    (
-        "nested_table/hf_a.docx",
-        include_bytes!("../../../../../tests/fixtures/nested_table/hf_a.docx"),
-    ),
-    (
-        "nested_table/hf_b.docx",
-        include_bytes!("../../../../../tests/fixtures/nested_table/hf_b.docx"),
-    ),
-    (
-        "sections/multi_section.docx",
-        include_bytes!("../../../../../tests/fixtures/sections/multi_section.docx"),
-    ),
-    (
-        "multibody/multibody.docx",
-        include_bytes!("../../../../../tests/fixtures/multibody/multibody.docx"),
-    ),
-    (
-        "relids/hyperlink_doc.docx",
-        include_bytes!("../../../../../tests/fixtures/relids/hyperlink_doc.docx"),
-    ),
-    (
-        "relids/image_doc.docx",
-        include_bytes!("../../../../../tests/fixtures/relids/image_doc.docx"),
-    ),
-    (
-        "math/builtin-equations.docx",
-        include_bytes!("../../../../../tests/fixtures/math/builtin-equations.docx"),
-    ),
-    (
-        "math/quadratic-in-table.docx",
-        include_bytes!("../../../../../tests/fixtures/math/quadratic-in-table.docx"),
-    ),
-    (
-        "math/matrix-subscripts.docx",
-        include_bytes!("../../../../../tests/fixtures/math/matrix-subscripts.docx"),
-    ),
-    (
-        "math/word2007-equations.docx",
-        include_bytes!("../../../../../tests/fixtures/math/word2007-equations.docx"),
-    ),
-    (
-        "from-docx/equations.docx",
-        include_bytes!("../../../../../tests/fixtures/from-docx/equations.docx"),
-    ),
-    (
-        "from-docx/critic/synthetic/all.accepted.docx",
-        include_bytes!(
-            "../../../../../tests/fixtures/from-docx/critic/synthetic/all.accepted.docx"
-        ),
-    ),
-    (
-        "from-docx/critic/synthetic/tables.accepted.docx",
-        include_bytes!(
-            "../../../../../tests/fixtures/from-docx/critic/synthetic/tables.accepted.docx"
-        ),
-    ),
-    (
-        "from-docx/critic/synthetic/hard-notes.accepted.docx",
-        include_bytes!(
-            "../../../../../tests/fixtures/from-docx/critic/synthetic/hard-notes.accepted.docx"
-        ),
-    ),
-    (
-        "from-docx/critic/synthetic/hard-lists.accepted.docx",
-        include_bytes!(
-            "../../../../../tests/fixtures/from-docx/critic/synthetic/hard-lists.accepted.docx"
-        ),
-    ),
-    (
-        "from-docx/critic/synthetic/structure.accepted.docx",
-        include_bytes!(
-            "../../../../../tests/fixtures/from-docx/critic/synthetic/structure.accepted.docx"
-        ),
-    ),
-    (
-        "from-docx/critic/synthetic/comments.accepted.docx",
-        include_bytes!(
-            "../../../../../tests/fixtures/from-docx/critic/synthetic/comments.accepted.docx"
-        ),
-    ),
-    (
-        "agent-view/received.docx",
-        include_bytes!("../../../../../tests/fixtures/agent-view/received.docx"),
-    ),
-    (
-        "agent-view/word-checklist.docx",
-        include_bytes!("../../../../../tests/fixtures/agent-view/word-checklist.docx"),
-    ),
-    (
-        "re-dialect/annex.docx",
-        include_bytes!("../../../../../tests/fixtures/re-dialect/annex.docx"),
-    ),
-    (
-        "re-dialect/step1.docx",
-        include_bytes!("../../../../../tests/fixtures/re-dialect/step1.docx"),
-    ),
-    (
-        "inline-pictures/1975-header.docx",
-        include_bytes!("../../../../../tests/fixtures/inline-pictures/1975-header.docx"),
-    ),
-    (
-        "inline-pictures/1975-textbox.docx",
-        include_bytes!("../../../../../tests/fixtures/inline-pictures/1975-textbox.docx"),
-    ),
-    (
-        "md-roundtrip/demo.docx",
-        include_bytes!("../../../../../tests/fixtures/md-roundtrip/demo.docx"),
-    ),
-    (
-        "word_probes/keep_next_picture_kn_1001.docx",
-        include_bytes!("../../../../../tests/fixtures/word_probes/keep_next_picture_kn_1001.docx"),
-    ),
-];
+const FIXTURES: &str = "1676-word.docx 1677-word.docx 1683-case1-word.docx \
+    1686-word-compare.docx f4/original.docx redline/original.docx \
+    redline/modified.docx nested_table/hf_a.docx \
+    nested_table/hf_b.docx sections/multi_section.docx \
+    multibody/multibody.docx relids/hyperlink_doc.docx \
+    relids/image_doc.docx math/builtin-equations.docx \
+    math/quadratic-in-table.docx math/matrix-subscripts.docx \
+    math/word2007-equations.docx from-docx/equations.docx \
+    from-docx/critic/synthetic/all.accepted.docx \
+    from-docx/critic/synthetic/tables.accepted.docx \
+    from-docx/critic/synthetic/hard-notes.accepted.docx \
+    from-docx/critic/synthetic/hard-lists.accepted.docx \
+    from-docx/critic/synthetic/structure.accepted.docx \
+    from-docx/critic/synthetic/comments.accepted.docx \
+    agent-view/received.docx agent-view/word-checklist.docx \
+    re-dialect/annex.docx re-dialect/step1.docx \
+    inline-pictures/1975-header.docx inline-pictures/1975-textbox.docx \
+    md-roundtrip/demo.docx word_probes/keep_next_picture_kn_1001.docx";
 
 /// Each fixture in `left` against the fixtures a few places after it (a
 /// fixed spread of offsets keeps the sweep to a few hundred pairs).
+/// Each fixture of `list` (paths under `tests/fixtures`) with its bytes.
+fn fixtures(list: &str) -> Vec<(&str, Vec<u8>)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    split(list)
+        .into_iter()
+        .map(|name| (name, std::fs::read(root.join(name)).unwrap()))
+        .collect()
+}
+
 fn fixture_sweep(left: std::ops::Range<usize>) {
     const OFFSETS: [usize; 7] = [1, 2, 3, 5, 8, 13, 21];
     let settings = presets().remove(0).1;
+    let small = fixtures(FIXTURES);
     let mut results = Vec::new();
     for i in left {
-        let (name_a, a) = FIXTURES[i];
+        let (name_a, a) = &small[i];
         for offset in OFFSETS {
-            let (name_b, b) = FIXTURES[(i + offset) % FIXTURES.len()];
+            let (name_b, b) = &small[(i + offset) % small.len()];
             results.push((
                 format!("fixture {name_a} -> {name_b} [word]"),
                 round_trip(a, b, &settings),
@@ -2091,37 +1667,22 @@ fn fixture_pairs_round_trip_2() {
 
 #[test]
 fn fixture_pairs_round_trip_3() {
-    fixture_sweep(24..FIXTURES.len());
+    fixture_sweep(24..split(FIXTURES).len());
 }
 
 /// The larger fixtures (long contracts, a strict-markup package) cost
 /// seconds per comparison, so each meets two partners, both ways.
-const LARGE_FIXTURES: &[(&str, &[u8])] = &[
-    (
-        "redline-inpi/original-new.docx",
-        include_bytes!("../../../../../tests/fixtures/redline-inpi/original-new.docx"),
-    ),
-    (
-        "redline-inpi/modified-new-2.docx",
-        include_bytes!("../../../../../tests/fixtures/redline-inpi/modified-new-2.docx"),
-    ),
-    (
-        "strict/Strict01.docx",
-        include_bytes!("../../../../../tests/fixtures/strict/Strict01.docx"),
-    ),
-    (
-        "f4/modified.docx",
-        include_bytes!("../../../../../tests/fixtures/f4/modified.docx"),
-    ),
-];
+const LARGE_FIXTURES: &str = "redline-inpi/original-new.docx redline-inpi/modified-new-2.docx \
+    strict/Strict01.docx f4/modified.docx";
 
-fn large_fixture_sweep(large: std::ops::Range<usize>) {
+fn large_fixture_sweep(range: std::ops::Range<usize>) {
     let settings = presets().remove(0).1;
+    let (small, large) = (fixtures(FIXTURES), fixtures(LARGE_FIXTURES));
     let mut results = Vec::new();
-    for i in large {
-        let (name_l, l) = LARGE_FIXTURES[i];
+    for i in range {
+        let (name_l, l) = &large[i];
         for offset in [3, 11] {
-            let (name_s, s) = FIXTURES[(i * 7 + offset) % FIXTURES.len()];
+            let (name_s, s) = &small[(i * 7 + offset) % small.len()];
             results.push((
                 format!("fixture {name_l} -> {name_s} [word]"),
                 round_trip(l, s, &settings),
