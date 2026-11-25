@@ -1769,9 +1769,9 @@ fn source_containers(
 ///   that overflows it. Here the later cells give up their spans first. An
 ///   overflowing live row would also make the grid rebuild of
 ///   [`rebuild_degenerate_grid`] replace the grid that Reject All restores;
-/// - Windows Word 2024 marks the cells past the other side's count with
-///   `cellIns` / `cellDel` (#2548); Mac Word 16 writes none
-///   ([`mark_extra_cells`]).
+/// - Windows Word 2024 marks the cells one side alone holds with
+///   `cellIns` / `cellDel` (#2548, #152: by content, wherever the row put
+///   them); Mac Word 16 writes none ([`mark_extra_cells`]).
 fn mesh_repartitioned_row(
     dom: &mut Dom,
     ne: NodeId,
@@ -1834,10 +1834,11 @@ fn mesh_repartitioned_row(
     }
     // Before the cells take the revised properties: those are copied in
     // front of a cell mark, as CT_TcPr orders them.
-    mark_extra_cells(dom, &lives, old, new, settings, id_gen);
+    let sides = cell_sides(dom, g, level);
+    mark_extra_cells(dom, &lives, old, new, &sides, settings, id_gen);
     // Without a record, Reject All could not give the cell its own back.
     if settings.detect_format_changes {
-        take_revision_cell_props(dom, &lives, &revision_cells(dom, g, level));
+        take_revision_cell_props(dom, &lives, &sides.revision);
     }
     fit_spans(dom, &lives, row_grid_columns(dom, new));
     if records.len() == lives.len() {
@@ -1845,12 +1846,18 @@ fn mesh_repartitioned_row(
     }
 }
 
-/// #2548: Windows Word 2024 marks the cells of a meshed row that one side
-/// does not have — those at or past the other side's cell count, the cells
-/// paired by position: the original's `w:cellDel`, the revision's
-/// `w:cellIns`. Mac Word 16 writes none (#1817), and equal counts mark
-/// nothing. `lives` are the row's `tcPr`s; `old` and `new` the original's
-/// and the revision's row.
+/// #2548 / #152: Windows Word 2024 marks the cells of a meshed row that
+/// one side does not have — the original's `w:cellDel`, the revision's
+/// `w:cellIns` — chosen by content, not position: the cells whose atoms
+/// the marking side alone holds, wherever the row put them. A cell
+/// inserted or deleted in the middle carries the mark there; the trailing
+/// cells a positional count would pick are the wrong ones as soon as the
+/// extra cell is not at the tail. Mac Word 16 writes none (#1817), and
+/// equal counts mark nothing. `lives` are the row's `tcPr`s; `old` and
+/// `new` the original's and the revision's row; `sides` says which cells
+/// each side holds. A flag list that does not match the cells marks
+/// nothing: which cell one side alone holds is not a thing to guess
+/// positionally.
 ///
 /// A cell that already carries a mark keeps it: CT_TcPr allows one of
 /// `cellIns`, `cellDel` and `cellMerge`, after every other property and
@@ -1860,6 +1867,7 @@ fn mark_extra_cells(
     lives: &[NodeId],
     old: NodeId,
     new: NodeId,
+    sides: &CellSides,
     settings: &WmlComparerSettings,
     id_gen: &mut u32,
 ) {
@@ -1873,10 +1881,22 @@ fn mark_extra_cells(
         std::cmp::Ordering::Less => W::cell_del(),
         std::cmp::Ordering::Equal => return,
     };
-    for &live in lives.iter().skip(old_cells.min(new_cells)) {
-        if [W::cell_ins(), W::cell_del(), W::cell_merge()]
-            .iter()
-            .any(|carried| dom.element(live, carried).is_some())
+    if lives.len() != sides.original.len() || lives.len() != sides.revision.len() {
+        return;
+    }
+    // The insertion marks the cells the original does not hold (all of
+    // whose atoms are inserted); the deletion the cells the revision does
+    // not (all deleted).
+    let held = if new_cells > old_cells {
+        &sides.original
+    } else {
+        &sides.revision
+    };
+    for (i, &live) in lives.iter().enumerate() {
+        if held[i]
+            || [W::cell_ins(), W::cell_del(), W::cell_merge()]
+                .iter()
+                .any(|carried| dom.element(live, carried).is_some())
         {
             continue;
         }
@@ -1892,11 +1912,19 @@ fn mark_extra_cells(
     }
 }
 
-/// For each cell of a merged row, in the order the row's coalescing builds
-/// them (its `tc` groups by first atom), whether the revision holds it: a
-/// cell all of whose atoms are deleted is the original's alone.
-fn revision_cells(dom: &Dom, g: &[&ComparisonUnitAtom], level: usize) -> Vec<bool> {
-    let mut cells: Vec<(&str, bool)> = Vec::new();
+/// Which cells of a merged row each side holds, in the row's coalescing
+/// order (its `tc` groups by first atom): the original holds a cell an
+/// atom of which it owns — a deleted atom, or one with a before — the
+/// revision a cell an atom of which survived. A cell all of whose atoms
+/// are deleted is the original's alone; one all of whose atoms are
+/// inserted the revision's alone.
+struct CellSides {
+    original: Vec<bool>,
+    revision: Vec<bool>,
+}
+
+fn cell_sides(dom: &Dom, g: &[&ComparisonUnitAtom], level: usize) -> CellSides {
+    let mut cells: Vec<(&str, bool, bool)> = Vec::new();
     for atom in g {
         let Some(&anc) = atom.ancestor_elements.get(level + 1) else {
             continue;
@@ -1911,12 +1939,17 @@ fn revision_cells(dom: &Dom, g: &[&ComparisonUnitAtom], level: usize) -> Vec<boo
             atom.correlation_status,
             CorrelationStatus::Deleted | CorrelationStatus::MovedSource
         );
-        match cells.iter_mut().find(|(u, _)| *u == unid.as_str()) {
-            Some((_, held)) => *held |= revision,
-            None => cells.push((unid.as_str(), revision)),
+        let original = atom.comparison_unit_atom_before.is_some() || !revision;
+        match cells.iter_mut().find(|(u, _, _)| *u == unid.as_str()) {
+            Some((_, o, r)) => {
+                *o |= original;
+                *r |= revision;
+            }
+            None => cells.push((unid.as_str(), original, revision)),
         }
     }
-    cells.into_iter().map(|(_, held)| held).collect()
+    let (original, revision) = cells.into_iter().map(|(_, o, r)| (o, r)).collect();
+    CellSides { original, revision }
 }
 
 /// Word gives a cell only the original holds the live properties of the
@@ -2641,7 +2674,8 @@ mod merged_row_width_tests {
             atom(vec![tr, mark], Some(&["r", "m"]), Inserted),
         ];
         let refs: Vec<&ComparisonUnitAtom> = atoms.iter().collect();
-        assert_eq!(revision_cells(&dom, &refs, 0), [true, false]);
+        assert_eq!(cell_sides(&dom, &refs, 0).revision, [true, false]);
+        assert_eq!(cell_sides(&dom, &refs, 0).original, [true, true]);
     }
 
     #[test]

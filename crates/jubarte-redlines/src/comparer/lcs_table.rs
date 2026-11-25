@@ -292,6 +292,53 @@ fn contains_merged(dom: &Dom, tbl: NodeId) -> bool {
         || !dom.descendants(tbl, Some(&W::grid_span())).is_empty()
 }
 
+/// #152 — Windows Word 2024 pairs a paired row's cells by their content,
+/// wherever the extra cell sits: the cells whose words match pair across
+/// positions (a surviving cell pairs with its twin, even when a middle cell
+/// was inserted or deleted before it), and only the gaps between those
+/// anchors fill positionally, which is where a repartition's boundaries
+/// still mesh. So the extra cell stays its own `w:tc` — the wholly
+/// inserted or wholly deleted one — instead of folding its text into a
+/// positional neighbour. Mac Word 16 meshes the whole row positionally
+/// (#1817), and a row whose cells carry no words gives the alignment no
+/// signal: both keep the positional route (`None`).
+pub(crate) fn shared_word_cell_sequences(
+    dom: &Dom,
+    cells1: &[ComparisonUnit],
+    cells2: &[ComparisonUnit],
+    settings: &WmlComparerSettings,
+) -> Option<Vec<CorrelatedSequence>> {
+    if settings.word_platform != super::WordPlatform::Windows {
+        return None;
+    }
+    if cells1.is_empty() || cells2.is_empty() {
+        return None;
+    }
+    let old: Vec<_> = cells1.iter().map(|c| row_word_tokens(dom, c)).collect();
+    let new: Vec<_> = cells2.iter().map(|c| row_word_tokens(dom, c)).collect();
+    if !old.iter().any(|t| !t.is_empty()) || !new.iter().any(|t| !t.is_empty()) {
+        return None;
+    }
+    let contents = |u: &ComparisonUnit| match u {
+        ComparisonUnit::Group(g) => g.contents.clone(),
+        ComparisonUnit::Word(_) => vec![],
+    };
+    Some(
+        align_rows_by_shared_words(&old, &new)
+            .into_iter()
+            .map(|op| match op {
+                WordRowOp::Pair(a, b) => CorrelatedSequence::paired(
+                    CorrelationStatus::Unknown,
+                    vec![cells1[a].clone()],
+                    vec![cells2[b].clone()],
+                ),
+                WordRowOp::Delete(a) => CorrelatedSequence::deleted(contents(&cells1[a])),
+                WordRowOp::Insert(b) => CorrelatedSequence::inserted(contents(&cells2[b])),
+            })
+            .collect(),
+    )
+}
+
 fn positional_rows(rows1: &[ComparisonUnit], rows2: &[ComparisonUnit]) -> Vec<CorrelatedSequence> {
     rows1
         .iter()
@@ -1386,6 +1433,137 @@ mod horizontal_partition_tests {
         );
     }
 
+    /// #152 — Windows Word 2024 marks the cell a middle insertion added,
+    /// wherever it sits: a 2-cell row against the same row with a cell
+    /// inserted between the two carries `cellIns` on the inserted cell
+    /// alone; the unchanged tail cell stays unmarked, its own text equal.
+    /// Mac Word 16 writes no cell mark (#1817).
+    #[test]
+    fn word_windows_marks_the_wholly_inserted_middle_cell_of_a_two_to_three_meshed_row() {
+        assert_pair(
+            &[PAIRING_TEXT, "Second cell tail."],
+            &[
+                PAIRING_TEXT,
+                "Inserted middle cell here.",
+                "Second cell tail.",
+            ],
+            &[&[], &["cellIns"], &[]],
+            "2 -> 3 middle",
+        );
+    }
+
+    /// #152 — the reverse: a 3-cell row against the same row with its
+    /// middle cell removed carries `cellDel` on the deleted cell alone; the
+    /// surviving tail cell stays unmarked, its own text equal. Mac Word 16
+    /// writes no cell mark (#1817).
+    #[test]
+    fn word_windows_marks_the_wholly_deleted_middle_cell_of_a_three_to_two_meshed_row() {
+        assert_pair(
+            &[
+                PAIRING_TEXT,
+                "Doomed middle cell here.",
+                "Second cell tail.",
+            ],
+            &[PAIRING_TEXT, "Second cell tail."],
+            &[&[], &["cellDel"], &[]],
+            "3 -> 2 middle",
+        );
+    }
+
+    /// #152 — a deleted middle cell stays its own `w:tc` carrying its text
+    /// as `w:del` runs, and an inserted one its own as `w:ins` runs: the
+    /// surviving cells keep their own text unmarked, with no folding of the
+    /// extra cell's text into a neighbour.
+    #[test]
+    fn word_windows_keeps_a_mid_row_extra_cell_whole_without_folding_it_into_a_neighbour() {
+        let cases = [
+            (
+                "2 -> 3 middle",
+                &[PAIRING_TEXT, "Second cell tail."][..],
+                &[
+                    PAIRING_TEXT,
+                    "Inserted middle cell here.",
+                    "Second cell tail.",
+                ][..],
+                "Inserted middle cell here.",
+                W::ins(),
+            ),
+            (
+                "3 -> 2 middle",
+                &[
+                    PAIRING_TEXT,
+                    "Doomed middle cell here.",
+                    "Second cell tail.",
+                ][..],
+                &[PAIRING_TEXT, "Second cell tail."][..],
+                "Doomed middle cell here.",
+                W::del(),
+            ),
+        ];
+        for (case, original, revised, extra, wrapper) in cases {
+            let settings = word_windows();
+            let compared = crate::document_comparer::compare_documents_with_settings(
+                &package(&text_row(original)),
+                &package(&text_row(revised)),
+                &settings,
+            )
+            .unwrap();
+            let (dom, root, cells) = meshed_cells(&compared, 3, &format!("word-windows, {case}"));
+            let row = dom
+                .elements(dom.descendants(root, Some(&W::tbl()))[0], Some(&W::tr()))
+                .into_iter()
+                .next()
+                .unwrap();
+            let tcs: Vec<NodeId> = dom.elements(row, Some(&W::tc()));
+            let texts: Vec<String> = tcs
+                .iter()
+                .map(|&tc| {
+                    dom.descendants(tc, None)
+                        .into_iter()
+                        .filter(|&t| dom.name_is(t, &W::t()) || dom.name_is(t, &W::del_text()))
+                        .map(|t| dom.value(t))
+                        .collect()
+                })
+                .collect();
+            assert_eq!(
+                texts,
+                [PAIRING_TEXT, extra, "Second cell tail."],
+                "word-windows, {case}: each cell holds its own text"
+            );
+            let runs = dom.descendants(tcs[1], Some(&W::r()));
+            assert!(
+                !runs.is_empty()
+                    && runs
+                        .iter()
+                        .all(|&r| { dom.parent(r).is_some_and(|p| dom.name_is(p, &wrapper)) }),
+                "word-windows, {case}: the extra cell's runs are all inside {wrapper:?}"
+            );
+            let equal_text = |tc: NodeId| {
+                dom.descendants(tc, None)
+                    .into_iter()
+                    .filter(|&t| dom.name_is(t, &W::t()))
+                    .map(|t| dom.value(t))
+                    .collect::<String>()
+            };
+            assert_eq!(equal_text(tcs[0]), PAIRING_TEXT, "word-windows, {case}");
+            assert_eq!(
+                equal_text(tcs[2]),
+                "Second cell tail.",
+                "word-windows, {case}: the surviving tail keeps its own text"
+            );
+            let mark = if wrapper == W::ins() {
+                "cellIns"
+            } else {
+                "cellDel"
+            };
+            assert_eq!(
+                cell_marks(&cells),
+                vec![Vec::new(), vec![mark.to_string()], Vec::new(),],
+                "word-windows, {case}: the mid-row cell mark"
+            );
+        }
+    }
+
     /// #2548 — a repartition that moves a boundary but keeps the cell count
     /// (1+2 columns against 2+1) marks no cell on either Word: a mark is
     /// for a cell one side does not have.
@@ -1471,6 +1649,70 @@ mod horizontal_partition_tests {
             &two,
             &[&[], &[], &["cellDel"], &["cellDel"]],
             "4 -> 2",
+        );
+    }
+
+    /// #152 — the mid-row cell marks reconcile too: a cell inserted or
+    /// deleted in the middle of a row accepts to the revised row and
+    /// rejects to the original's, with no cell mark left in either.
+    #[test]
+    fn word_windows_mid_row_cell_marks_reconcile_on_accept_and_reject() {
+        let cells_of = |bytes: &[u8]| {
+            geometry(bytes)
+                .into_iter()
+                .next()
+                .unwrap_or_default()
+                .into_iter()
+                .next()
+                .map_or(0, |(_, cells)| cells.len())
+        };
+        let reconcile = |original: &[&str], revised: &[&str], expected: &[&[&str]], case: &str| {
+            let a = package(&text_row(original));
+            let b = package(&text_row(revised));
+            let compared =
+                assert_marks_by_platform(&a, &b, original.len().max(revised.len()), expected, case);
+            let accepted = crate::document_comparer::accept_revisions(&compared).unwrap();
+            let rejected = crate::document_comparer::reject_revisions(&compared).unwrap();
+            assert_eq!(
+                cells_of(&accepted),
+                cells_of(&b),
+                "word-windows, {case}: accept gives the revised cell count"
+            );
+            assert_eq!(
+                cells_of(&rejected),
+                cells_of(&a),
+                "word-windows, {case}: reject gives the original cell count"
+            );
+            assert_eq!(
+                cell_texts(&accepted),
+                cell_texts(&b),
+                "word-windows, {case}: accepted cell texts"
+            );
+            assert_eq!(
+                cell_texts(&rejected),
+                cell_texts(&a),
+                "word-windows, {case}: rejected cell texts"
+            );
+        };
+        reconcile(
+            &[PAIRING_TEXT, "Second cell tail."],
+            &[
+                PAIRING_TEXT,
+                "Inserted middle cell here.",
+                "Second cell tail.",
+            ],
+            &[&[], &["cellIns"], &[]],
+            "2 -> 3 middle",
+        );
+        reconcile(
+            &[
+                PAIRING_TEXT,
+                "Doomed middle cell here.",
+                "Second cell tail.",
+            ],
+            &[PAIRING_TEXT, "Second cell tail."],
+            &[&[], &["cellDel"], &[]],
+            "3 -> 2 middle",
         );
     }
 

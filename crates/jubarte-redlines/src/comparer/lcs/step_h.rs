@@ -2235,6 +2235,20 @@ pub(super) fn step_h(
         cul2.first().and_then(as_group),
     ) {
         if fl.group_type == Row && fr.group_type == Row {
+            // #152 — Windows Word 2024 pairs a paired row's cells by their
+            // content first; the positional zip below stays the mesh Mac
+            // Word 16 writes and the gap fill of a repartition whose cell
+            // texts share no anchor.
+            if let Some(cells) = crate::comparer::lcs_table::shared_word_cell_sequences(
+                dom,
+                &fl.contents,
+                &fr.contents,
+                settings,
+            ) {
+                out.extend(cells);
+                cascade(cul1[1..].to_vec(), cul2[1..].to_vec(), &mut out);
+                return out;
+            }
             let mut lc: Vec<Option<ComparisonUnit>> =
                 fl.contents.iter().cloned().map(Some).collect();
             let mut rc: Vec<Option<ComparisonUnit>> =
