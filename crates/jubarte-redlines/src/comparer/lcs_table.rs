@@ -181,10 +181,20 @@ pub(crate) fn align_rows_by_shared_words(
         }
     }
     anchors.sort_unstable();
-    // Positional gap fill between anchors (and around them).
+    fill_positional_gaps(anchors, m, n)
+}
+
+/// Positional gap fill between sorted `anchors` and around them, to the
+/// last cell of each side: a gap pairs as many cells as both sides hold,
+/// then deletes the original's rest, then inserts the revision's.
+fn fill_positional_gaps(
+    anchors: Vec<(usize, usize)>,
+    old_len: usize,
+    new_len: usize,
+) -> Vec<WordRowOp> {
     let mut ops = Vec::new();
     let (mut taken_old, mut taken_new) = (0usize, 0usize);
-    for (a, b) in anchors.iter().copied().chain([(m, n)]) {
+    for (a, b) in anchors.into_iter().chain([(old_len, new_len)]) {
         let (gap_old, gap_new) = (a - taken_old, b - taken_new);
         let paired = gap_old.min(gap_new);
         for t in 0..paired {
@@ -196,7 +206,7 @@ pub(crate) fn align_rows_by_shared_words(
         for t in paired..gap_new {
             ops.push(WordRowOp::Insert(taken_new + t));
         }
-        if (a, b) != (m, n) {
+        if (a, b) != (old_len, new_len) {
             ops.push(WordRowOp::Pair(a, b));
         }
         (taken_old, taken_new) = (a + 1, b + 1);
@@ -293,15 +303,28 @@ fn contains_merged(dom: &Dom, tbl: NodeId) -> bool {
 }
 
 /// #152 — Windows Word 2024 pairs a paired row's cells by their content,
-/// wherever the extra cell sits: the cells whose words match pair across
-/// positions (a surviving cell pairs with its twin, even when a middle cell
-/// was inserted or deleted before it), and only the gaps between those
-/// anchors fill positionally, which is where a repartition's boundaries
-/// still mesh. So the extra cell stays its own `w:tc` — the wholly
-/// inserted or wholly deleted one — instead of folding its text into a
-/// positional neighbour. Mac Word 16 meshes the whole row positionally
-/// (#1817), and a row whose cells carry no words gives the alignment no
-/// signal: both keep the positional route (`None`).
+/// wherever the extra cell sits: cells of one text pair across positions
+/// (a surviving cell with its twin, even when a middle cell was inserted
+/// or deleted before it), and only the gaps between those anchors fill
+/// positionally, which is where a repartition's boundaries still mesh. So
+/// the extra cell stays its own `w:tc` — the wholly inserted or wholly
+/// deleted one — instead of folding its text into a positional neighbour.
+/// An exact match outranks a partial one ([`align_cells`]): a cell whose
+/// words another cell contains is no anchor while a cell of its own text
+/// is in the row.
+///
+/// The pairing is taken only where the cell marks can carry it. `None`
+/// leaves the row to the positional zip, the mesh Mac Word 16 writes
+/// (#1817), and that is also where these rows stay:
+///
+/// - a row whose cells carry no words, which give the alignment no signal;
+/// - two cells alike in text and properties, which leave which of them is
+///   the new or the gone one a guess ([`CellFace::twins_ambiguous`]);
+/// - a row needing both an inserted and a deleted cell: its marks are of
+///   one type, by net count, and the other type's cell would survive
+///   resolution as an empty column;
+/// - a deletion Accept All would not leave the revision's spans, where
+///   the positional pairing would ([`moves_a_span`]).
 pub(crate) fn shared_word_cell_sequences(
     dom: &Dom,
     cells1: &[ComparisonUnit],
@@ -314,9 +337,21 @@ pub(crate) fn shared_word_cell_sequences(
     if cells1.is_empty() || cells2.is_empty() {
         return None;
     }
-    let old: Vec<_> = cells1.iter().map(|c| row_word_tokens(dom, c)).collect();
-    let new: Vec<_> = cells2.iter().map(|c| row_word_tokens(dom, c)).collect();
-    if !old.iter().any(|t| !t.is_empty()) || !new.iter().any(|t| !t.is_empty()) {
+    let old: Vec<CellFace> = cells1
+        .iter()
+        .map(|c| CellFace::of(dom, c))
+        .collect::<Option<_>>()?;
+    let new: Vec<CellFace> = cells2
+        .iter()
+        .map(|c| CellFace::of(dom, c))
+        .collect::<Option<_>>()?;
+    let ops = cell_ops(&old, &new)?;
+    // Without format tracking a deleted cell keeps its own span, which
+    // [`live_row`] does not model.
+    if settings.detect_format_changes
+        && ops.iter().any(|op| matches!(op, WordRowOp::Delete(_)))
+        && moves_a_span(dom, cells1, cells2, &ops)
+    {
         return None;
     }
     let contents = |u: &ComparisonUnit| match u {
@@ -324,8 +359,7 @@ pub(crate) fn shared_word_cell_sequences(
         ComparisonUnit::Word(_) => vec![],
     };
     Some(
-        align_rows_by_shared_words(&old, &new)
-            .into_iter()
+        ops.into_iter()
             .map(|op| match op {
                 WordRowOp::Pair(a, b) => CorrelatedSequence::paired(
                     CorrelationStatus::Unknown,
@@ -337,6 +371,240 @@ pub(crate) fn shared_word_cell_sequences(
             })
             .collect(),
     )
+}
+
+/// Two rows' cells paired by content where the cell marks can carry it
+/// ([`shared_word_cell_sequences`]); `None` where they cannot.
+fn cell_ops(old: &[CellFace], new: &[CellFace]) -> Option<Vec<WordRowOp>> {
+    if !old.iter().any(|c| !c.words.is_empty()) || !new.iter().any(|c| !c.words.is_empty()) {
+        return None;
+    }
+    if CellFace::twins_ambiguous(old, new) {
+        return None;
+    }
+    let ops = align_cells(old, new);
+    let (inserted, deleted) = (
+        ops.iter().any(|op| matches!(op, WordRowOp::Insert(_))),
+        ops.iter().any(|op| matches!(op, WordRowOp::Delete(_))),
+    );
+    if inserted && deleted { None } else { Some(ops) }
+}
+
+/// What a row's cell shows a pairing: its words ([`row_word_tokens`]), its
+/// text and its properties.
+struct CellFace {
+    words: std::collections::HashSet<String>,
+    /// The cell's blocks in order, each behind a separator with its kind
+    /// and the text of each of its paragraphs: two cells of one text are
+    /// one cell only where a paragraph faces a paragraph and a nested
+    /// table a nested table.
+    text: String,
+    /// Its `w:tcPr` ([`super::produce::props_signature`]), which tells two
+    /// cells of one text apart where nothing else does.
+    props: String,
+}
+
+impl CellFace {
+    fn of(dom: &Dom, cell: &ComparisonUnit) -> Option<Self> {
+        let tc = cell_container(dom, cell)?;
+        Some(CellFace {
+            words: row_word_tokens(dom, cell),
+            text: cell_text(dom, tc),
+            props: dom
+                .element(tc, &W::tc_pr())
+                .map_or_else(String::new, |pr| super::produce::props_signature(dom, pr)),
+        })
+    }
+
+    /// How alike two cells are, the closer the higher: twins, of one text
+    /// and one properties (2); of one text (1), a blank cell's text being
+    /// no text unless the properties say so; else not at all (0).
+    fn likeness(&self, other: &CellFace) -> u32 {
+        if self.text != other.text {
+            0
+        } else if self.props == other.props {
+            2
+        } else if self.words.is_empty() {
+            0
+        } else {
+            1
+        }
+    }
+
+    /// Whether two cells of either row could each be one cell of the
+    /// other's: a cell with two twins, or with two cells of its text and
+    /// no twin. Which of them is the new or the gone cell is then not a
+    /// thing to guess, and the row keeps its positional marks.
+    fn twins_ambiguous(old: &[CellFace], new: &[CellFace]) -> bool {
+        let rivals = |cell: &CellFace, others: &[CellFace], rank: u32| {
+            others.iter().filter(|o| cell.likeness(o) == rank).count()
+        };
+        let unclear = |cell: &CellFace, others: &[CellFace]| {
+            let twins = rivals(cell, others, 2);
+            twins > 1 || (twins == 0 && rivals(cell, others, 1) > 1)
+        };
+        old.iter().any(|c| unclear(c, new)) || new.iter().any(|c| unclear(c, old))
+    }
+}
+
+/// The `w:tc` every atom of a cell group sits in. A cell's atoms can start
+/// inside a nested table, so the nearest `w:tc` of its first atom may be
+/// an inner cell's: the cell is the deepest `w:tc` they all share.
+fn cell_container(dom: &Dom, cell: &ComparisonUnit) -> Option<NodeId> {
+    let atoms = cell.descendant_atoms();
+    let first = atoms.first()?;
+    first.ancestor_elements.iter().rev().copied().find(|&a| {
+        dom.name_is(a, &W::tc()) && atoms.iter().all(|atom| atom.ancestor_elements.contains(&a))
+    })
+}
+
+/// A cell's text, block by block and paragraph by paragraph.
+fn cell_text(dom: &Dom, tc: NodeId) -> String {
+    let mut text = String::new();
+    for block in dom.elements(tc, None) {
+        if dom.name_is(block, &W::tc_pr()) {
+            continue;
+        }
+        text.push('\u{1}');
+        if let Some(name) = dom.name(block) {
+            text.push_str(name.local_name());
+        }
+        let paragraphs = if dom.name_is(block, &W::p()) {
+            vec![block]
+        } else {
+            dom.descendants(block, Some(&W::p()))
+        };
+        for p in paragraphs {
+            text.push('\u{2}');
+            for t in dom.descendants(p, Some(&W::t())) {
+                text.push_str(&dom.value_str(t));
+            }
+        }
+    }
+    text
+}
+
+/// The cells' alignment: anchors where cells pair by content, the gaps
+/// between them positionally. As [`align_rows_by_shared_words`] over the
+/// pairs by (likeness, shared words), ranked as a pair: one exact match
+/// outranks any number of shared words.
+fn align_cells(old: &[CellFace], new: &[CellFace]) -> Vec<WordRowOp> {
+    let (m, n) = (old.len(), new.len());
+    let score = |i: usize, j: usize| {
+        (
+            u64::from(old[i].likeness(&new[j])),
+            old[i].words.intersection(&new[j].words).count() as u64,
+        )
+    };
+    let mut best = vec![vec![(0u64, 0u64); n + 1]; m + 1];
+    for i in 1..=m {
+        for j in 1..=n {
+            let (twins, words) = score(i - 1, j - 1);
+            let (a, b) = best[i - 1][j - 1];
+            best[i][j] = best[i - 1][j]
+                .max(best[i][j - 1])
+                .max((a + twins, b + words));
+        }
+    }
+    let mut anchors = Vec::new();
+    let (mut i, mut j) = (m, n);
+    while i > 0 && j > 0 {
+        if best[i - 1][j] == best[i][j] {
+            i -= 1;
+        } else if best[i][j - 1] == best[i][j] {
+            j -= 1;
+        } else {
+            if score(i - 1, j - 1) != (0, 0) {
+                anchors.push((i - 1, j - 1));
+            }
+            i -= 1;
+            j -= 1;
+        }
+    }
+    anchors.sort_unstable();
+    fill_positional_gaps(anchors, m, n)
+}
+
+/// A row's cells as `ops` pair them: the live `gridSpan` of each, before
+/// the fit, and whether it carries `cellDel`. A deleted cell takes the
+/// live properties of the cell before it and loses its own span
+/// ([`super::produce::take_revision_cell_props`]).
+fn live_row(ops: &[WordRowOp], new_spans: &[u64]) -> (Vec<u64>, Vec<bool>) {
+    ops.iter()
+        .map(|op| match op {
+            WordRowOp::Pair(_, b) | WordRowOp::Insert(b) => {
+                (new_spans.get(*b).copied().unwrap_or(1), false)
+            }
+            WordRowOp::Delete(_) => (1, true),
+        })
+        .unzip()
+}
+
+/// The `gridSpan`s Accept All leaves a meshed row with. The live spans are
+/// fitted to the revision's grid as [`super::produce::fit_spans`] fits
+/// them, the later cells giving up theirs first. Then each deleted cell's
+/// column joins the cell before it, as `accept_deleted_cells_transform`
+/// joins it; a deleted cell at the row's head simply goes.
+fn accepted_spans(live: &[u64], deleted: &[bool], columns: u64) -> Vec<u64> {
+    let mut used = 0u64;
+    let mut accepted: Vec<u64> = Vec::with_capacity(live.len());
+    for (i, (&span, &gone)) in live.iter().zip(deleted).enumerate() {
+        let after = (live.len() - i - 1) as u64;
+        let fitted = span.min(columns.saturating_sub(used).saturating_sub(after).max(1));
+        used += fitted;
+        if !gone {
+            accepted.push(fitted);
+        } else if let Some(before) = accepted.last_mut() {
+            *before += 1;
+        }
+    }
+    accepted
+}
+
+/// Whether the content pairing's deletion would not leave Accept All the
+/// revision's spans, where the positional pairing's would. The live spans
+/// are fitted to the revision's grid, which the deleted cell's column
+/// makes trimmer, and Accept All joins each deleted cell's column to the
+/// cell before it: a deleted cell before a spanning survivor widens the
+/// wrong cell, and one at the row's head leaves a column of the survivor's
+/// trimmed away. The row then keeps the positional mesh, whose accept does
+/// give the revised row.
+fn moves_a_span(
+    dom: &Dom,
+    cells1: &[ComparisonUnit],
+    cells2: &[ComparisonUnit],
+    ops: &[WordRowOp],
+) -> bool {
+    let Some(new_row) = row_container(dom, &cells2[0]) else {
+        return false;
+    };
+    let new_spans = row_spans(dom, new_row);
+    let Some(columns) = super::produce::row_grid_columns(dom, new_row) else {
+        return false;
+    };
+    let leaves = |ops: &[WordRowOp]| {
+        let (live, deleted) = live_row(ops, &new_spans);
+        accepted_spans(&live, &deleted, u64::from(columns))
+    };
+    leaves(ops) != new_spans
+        && leaves(&fill_positional_gaps(
+            Vec::new(),
+            cells1.len(),
+            cells2.len(),
+        )) == new_spans
+}
+
+/// A row's cells' `gridSpan`s, in order.
+fn row_spans(dom: &Dom, tr: NodeId) -> Vec<u64> {
+    let mut edge = 0u64;
+    row_partition(dom, tr)
+        .into_iter()
+        .map(|next| {
+            let span = next - edge;
+            edge = next;
+            span
+        })
+        .collect()
 }
 
 fn positional_rows(rows1: &[ComparisonUnit], rows2: &[ComparisonUnit]) -> Vec<CorrelatedSequence> {
@@ -2667,6 +2935,191 @@ mod shared_word_alignment_tests {
             row_word_tokens(&dom, &table.contents[0]),
             toks(&["alpha", "beta", "gamma", "delta"])
         );
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+mod cell_pairing_tests {
+    //! #152: a row's cells paired by content — an exact match outranks a
+    //! partial one, cells alike in text and properties leave nothing to
+    //! guess, and the marks' resolution decides a deletion's pairing.
+    use super::*;
+
+    fn face(words: &[&str], text: &str, props: &str) -> CellFace {
+        CellFace {
+            words: words.iter().map(|w| w.to_lowercase()).collect(),
+            text: text.to_string(),
+            props: props.to_string(),
+        }
+    }
+
+    fn pair(a: usize, b: usize) -> WordRowOp {
+        WordRowOp::Pair(a, b)
+    }
+
+    fn gone(a: usize) -> WordRowOp {
+        WordRowOp::Delete(a)
+    }
+
+    fn new(b: usize) -> WordRowOp {
+        WordRowOp::Insert(b)
+    }
+
+    fn h() -> CellFace {
+        face(
+            &["the", "first", "party"],
+            "\u{1}p\u{2}The first party",
+            "a",
+        )
+    }
+
+    fn base(props: &str) -> CellFace {
+        face(&["base", "rent"], "\u{1}p\u{2}Base rent", props)
+    }
+
+    fn adjustment() -> CellFace {
+        face(
+            &["base", "rent", "adjustment"],
+            "\u{1}p\u{2}Base rent adjustment",
+            "b",
+        )
+    }
+
+    fn end() -> CellFace {
+        face(&["end"], "\u{1}p\u{2}End", "c")
+    }
+
+    fn tail(props: &str) -> CellFace {
+        face(&["tail"], "\u{1}p\u{2}Tail", props)
+    }
+
+    fn blank(props: &str) -> CellFace {
+        face(&[], "\u{1}p\u{2}", props)
+    }
+
+    /// "Base rent" shares its words with "Base rent adjustment", which
+    /// contains them: the cell of its own text is the match, in the
+    /// middle of the row and before an unchanged tail.
+    #[test]
+    fn cells_of_one_text_pair_over_a_partial_word_match() {
+        assert_eq!(
+            cell_ops(&[h(), base("a")], &[h(), adjustment(), base("a")]),
+            Some(vec![pair(0, 0), new(1), pair(1, 2)])
+        );
+        assert_eq!(
+            cell_ops(
+                &[h(), base("a"), end()],
+                &[h(), adjustment(), base("a"), end()]
+            ),
+            Some(vec![pair(0, 0), new(1), pair(1, 2), pair(2, 3)])
+        );
+    }
+
+    /// The other way round: "Base rent adjustment" goes, and the deleted
+    /// cell is that one, not the "Base rent" a word-set score would pair.
+    #[test]
+    fn a_deleted_cell_whose_words_another_cell_contains_keeps_its_place() {
+        assert_eq!(
+            cell_ops(&[h(), adjustment(), base("a")], &[h(), base("a")]),
+            Some(vec![pair(0, 0), gone(1), pair(2, 1)])
+        );
+        assert_eq!(
+            cell_ops(
+                &[h(), adjustment(), base("a"), end()],
+                &[h(), base("a"), end()]
+            ),
+            Some(vec![pair(0, 0), gone(1), pair(2, 1), pair(3, 2)])
+        );
+    }
+
+    /// Two cells of one text and one property are one cell to the
+    /// comparer too: which is new or gone is not guessed, and the row
+    /// keeps the positional mesh. Two properties tell them apart.
+    #[test]
+    fn cells_alike_in_text_and_properties_leave_the_row_positional() {
+        assert_eq!(
+            cell_ops(&[h(), tail("one")], &[h(), tail("one"), tail("one")]),
+            None
+        );
+        assert_eq!(
+            cell_ops(&[h(), tail("one"), tail("one")], &[h(), tail("one")]),
+            None
+        );
+        // Of one text, no twin, twice over.
+        assert_eq!(
+            cell_ops(&[h(), tail("one")], &[h(), tail("two"), tail("three")]),
+            None
+        );
+        // A blank cell is a twin by its properties alone.
+        assert_eq!(
+            cell_ops(&[h(), blank("one")], &[h(), blank("one"), blank("one")]),
+            None
+        );
+        assert_eq!(cell_ops(&[blank("one")], &[blank("two")]), None);
+        assert_eq!(
+            cell_ops(&[h(), tail("green")], &[h(), tail("pink"), tail("green")]),
+            Some(vec![pair(0, 0), new(1), pair(1, 2)])
+        );
+        assert_eq!(
+            cell_ops(&[h(), tail("pink"), tail("green")], &[h(), tail("green")]),
+            Some(vec![pair(0, 0), gone(1), pair(2, 1)])
+        );
+        assert_eq!(
+            cell_ops(
+                &[h(), blank("green")],
+                &[h(), blank("pink"), blank("green")]
+            ),
+            Some(vec![pair(0, 0), new(1), pair(1, 2)])
+        );
+    }
+
+    /// One cell goes and another comes: a row's marks are of one type.
+    #[test]
+    fn a_row_needing_an_inserted_and_a_deleted_cell_keeps_the_positional_mesh() {
+        let remove = || face(&["remove", "me"], "\u{1}p\u{2}Remove me", "b");
+        let keep = || face(&["keep", "exactly"], "\u{1}p\u{2}Keep exactly", "c");
+        let fresh = || face(&["fresh", "two"], "\u{1}p\u{2}Fresh two", "d");
+        assert_eq!(
+            cell_ops(&[h(), remove(), keep()], &[h(), keep(), fresh()]),
+            None
+        );
+        assert_eq!(
+            cell_ops(&[h(), keep(), fresh()], &[h(), remove(), keep()]),
+            None
+        );
+    }
+
+    /// What Accept All leaves, cell for cell: the fit trims from the last
+    /// cell back, then a deleted cell's column joins the cell before it.
+    #[test]
+    fn accepted_cell_spans_fit_the_grid_then_join_the_cell_before() {
+        // A deleted middle cell: its column joins the first cell.
+        assert_eq!(accepted_spans(&[1, 1, 2], &[false, true, false], 3), [2, 1]);
+        // The positional mesh of that row: the deleted tail cell's column
+        // joins the cell holding the revised two-column cell.
+        assert_eq!(accepted_spans(&[1, 2, 1], &[false, false, true], 3), [1, 2]);
+        // A deleted tail cell (#2548), and one at the row's head.
+        assert_eq!(accepted_spans(&[1, 1, 1], &[false, false, true], 2), [1, 2]);
+        assert_eq!(accepted_spans(&[1, 1, 1], &[true, false, false], 2), [1, 1]);
+        // Nothing deleted: the fit alone, a row that fits staying as it is.
+        assert_eq!(accepted_spans(&[1, 2, 1], &[false; 3], 4), [1, 2, 1]);
+        assert_eq!(accepted_spans(&[1, 2, 1], &[false; 3], 3), [1, 1, 1]);
+    }
+
+    /// A cell holding a nested table is no cell of a paragraph with the
+    /// same words.
+    #[test]
+    fn a_nested_table_cell_is_no_paragraph_cell_of_the_same_words() {
+        let mut dom = Dom::new();
+        let doc = dom.parse_xdocument(&format!(
+            "<w:tr xmlns:w=\"{}\"><w:tc><w:tbl><w:tr><w:tc><w:p><w:r><w:t>inside nested</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/></w:tc><w:tc><w:p><w:r><w:t>inside nested</w:t></w:r></w:p></w:tc></w:tr>",
+            W::URI
+        ));
+        let tr = dom.root(doc).unwrap();
+        let cells = dom.elements(tr, Some(&W::tc()));
+        assert_eq!(cells.len(), 2);
+        assert_ne!(cell_text(&dom, cells[0]), cell_text(&dom, cells[1]));
     }
 }
 

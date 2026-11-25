@@ -1848,14 +1848,16 @@ fn mesh_repartitioned_row(
 
 /// #2548 / #152: Windows Word 2024 marks the cells of a meshed row that
 /// one side does not have — the original's `w:cellDel`, the revision's
-/// `w:cellIns` — chosen by content, not position: the cells whose atoms
-/// the marking side alone holds, wherever the row put them. A cell
-/// inserted or deleted in the middle carries the mark there; the trailing
-/// cells a positional count would pick are the wrong ones as soon as the
-/// extra cell is not at the tail. Mac Word 16 writes none (#1817), and
-/// equal counts mark nothing. `lives` are the row's `tcPr`s; `old` and
-/// `new` the original's and the revision's row; `sides` says which cells
-/// each side holds. A flag list that does not match the cells marks
+/// `w:cellIns` — chosen by content, not position: the cells the marking
+/// side alone holds, wherever the row put them. A cell inserted or
+/// deleted in the middle carries the mark there; the trailing cells a
+/// positional count would pick are the wrong ones as soon as the extra
+/// cell is not at the tail. A row whose cells paired positionally (the
+/// tail cells past the other side's count are then the ones alone held)
+/// marks as it always did. Mac Word 16 writes none (#1817), and equal
+/// counts mark nothing. `lives` are the row's `tcPr`s; `old` and `new`
+/// the original's and the revision's row; `sides` says which cells each
+/// side alone holds. A flag list that does not match the cells marks
 /// nothing: which cell one side alone holds is not a thing to guess
 /// positionally.
 ///
@@ -1881,19 +1883,18 @@ fn mark_extra_cells(
         std::cmp::Ordering::Less => W::cell_del(),
         std::cmp::Ordering::Equal => return,
     };
-    if lives.len() != sides.original.len() || lives.len() != sides.revision.len() {
+    if lives.len() != sides.deleted.len() || lives.len() != sides.inserted.len() {
         return;
     }
-    // The insertion marks the cells the original does not hold (all of
-    // whose atoms are inserted); the deletion the cells the revision does
-    // not (all deleted).
-    let held = if new_cells > old_cells {
-        &sides.original
+    // The insertion marks the cells the revision alone holds; the deletion
+    // the cells the original alone holds.
+    let alone = if new_cells > old_cells {
+        &sides.inserted
     } else {
-        &sides.revision
+        &sides.deleted
     };
     for (i, &live) in lives.iter().enumerate() {
-        if held[i]
+        if !alone[i]
             || [W::cell_ins(), W::cell_del(), W::cell_merge()]
                 .iter()
                 .any(|carried| dom.element(live, carried).is_some())
@@ -1915,41 +1916,131 @@ fn mark_extra_cells(
 /// Which cells of a merged row each side holds, in the row's coalescing
 /// order (its `tc` groups by first atom): the original holds a cell an
 /// atom of which it owns — a deleted atom, or one with a before — the
-/// revision a cell an atom of which survived. A cell all of whose atoms
-/// are deleted is the original's alone; one all of whose atoms are
-/// inserted the revision's alone.
+/// revision a cell an atom of which survived.
+///
+/// `revision` says so over every atom, a paragraph mark included, and
+/// decides the live properties. `deleted` and `inserted` say which cells
+/// one side alone holds, and decide the cell marks: a cell is the
+/// original's alone when no atom of the revision is in it, the revision's
+/// alone when no atom of the original is. One surviving paragraph mark is
+/// not the revision's: Word's Compare pairs a row's two closing marks
+/// whatever their cells pair by (#1669), which leaves a surviving
+/// paragraph's mark in a deleted cell its text is not in. Where the atoms
+/// of one cell land in two cells of the row that way, the mark holds only
+/// the cell the text is in, so a wholly deleted cell keeps its `cellDel`
+/// beside it. A cell of a paragraph mark alone, a blank cell, goes by
+/// that mark.
 struct CellSides {
-    original: Vec<bool>,
     revision: Vec<bool>,
+    deleted: Vec<bool>,
+    inserted: Vec<bool>,
+}
+
+/// What one atom says of the cell it sits in, or every atom of one cell
+/// taken together.
+#[derive(Clone, Copy)]
+struct CellHold {
+    revision: bool,
+    /// The original's content is in the cell: a deleted atom, or one with
+    /// a before.
+    content_original: bool,
+    content_revision: bool,
+    /// The original's paragraph mark is: deleted, or paired with the
+    /// revision's.
+    mark_original: bool,
+    /// The revision's paragraph mark is, and its paragraph is this cell's.
+    mark_revision: bool,
+}
+
+impl CellHold {
+    /// What `self` and `other` say together, of one cell.
+    fn both(self, other: CellHold) -> CellHold {
+        CellHold {
+            revision: self.revision || other.revision,
+            content_original: self.content_original || other.content_original,
+            content_revision: self.content_revision || other.content_revision,
+            mark_original: self.mark_original || other.mark_original,
+            mark_revision: self.mark_revision || other.mark_revision,
+        }
+    }
+
+    fn original_alone(&self) -> bool {
+        !(self.content_revision || self.mark_revision)
+    }
+
+    fn revision_alone(&self) -> bool {
+        !(self.content_original || self.mark_original)
+    }
 }
 
 fn cell_sides(dom: &Dom, g: &[&ComparisonUnitAtom], level: usize) -> CellSides {
-    let mut cells: Vec<(&str, bool, bool)> = Vec::new();
-    for atom in g {
-        let Some(&anc) = atom.ancestor_elements.get(level + 1) else {
-            continue;
-        };
-        let Some(unid) = atom.ancestor_unids.as_ref().and_then(|u| u.get(level + 1)) else {
-            continue;
-        };
-        if unid.is_empty() || !dom.name_is(anc, &W::tc()) {
-            continue;
-        }
-        let revision = !matches!(
-            atom.correlation_status,
-            CorrelationStatus::Deleted | CorrelationStatus::MovedSource
-        );
-        let original = atom.comparison_unit_atom_before.is_some() || !revision;
-        match cells.iter_mut().find(|(u, _, _)| *u == unid.as_str()) {
-            Some((_, o, r)) => {
-                *o |= original;
-                *r |= revision;
+    // Each atom with a cell at this level: the cell's Unid, the cell the
+    // atom sits in on its own side, and whether the atom is deleted, has
+    // a before and is a paragraph mark.
+    let atoms: Vec<(&str, NodeId, (bool, bool, bool))> = g
+        .iter()
+        .filter_map(|atom| {
+            let own = *atom.ancestor_elements.get(level + 1)?;
+            let unid = atom
+                .ancestor_unids
+                .as_ref()
+                .and_then(|u| u.get(level + 1))?;
+            if unid.is_empty() || !dom.name_is(own, &W::tc()) {
+                return None;
             }
-            None => cells.push((unid.as_str(), original, revision)),
+            Some((
+                unid.as_str(),
+                own,
+                (
+                    matches!(
+                        atom.correlation_status,
+                        CorrelationStatus::Deleted | CorrelationStatus::MovedSource
+                    ),
+                    atom.comparison_unit_atom_before.is_some(),
+                    dom.name_is(atom.content_element, &W::p_pr()),
+                ),
+            ))
+        })
+        .collect();
+    // The cells of one side whose atoms land in two cells of the row.
+    let mut side_of: std::collections::HashMap<NodeId, &str> = std::collections::HashMap::new();
+    let split: std::collections::HashSet<NodeId> = atoms
+        .iter()
+        .filter_map(|&(unid, own, _)| match side_of.entry(own) {
+            std::collections::hash_map::Entry::Occupied(side) => {
+                (side.get() != &unid).then_some(own)
+            }
+            std::collections::hash_map::Entry::Vacant(side) => {
+                side.insert(unid);
+                None
+            }
+        })
+        .collect();
+    let mut cells: Vec<(&str, CellHold)> = Vec::new();
+    for &(unid, own, (deleted, before, mark)) in &atoms {
+        let revision = !deleted;
+        let original = before || deleted;
+        // A surviving mark of a split cell holds only the cell its text is
+        // in.
+        let here = !mark || deleted || !split.contains(&own);
+        let hold = CellHold {
+            revision,
+            content_original: original && !mark,
+            content_revision: revision && !mark,
+            mark_original: original && mark,
+            mark_revision: revision && mark && here,
+        };
+        match cells.iter_mut().find(|(u, _)| *u == unid) {
+            Some((_, held)) => *held = held.both(hold),
+            None => cells.push((unid, hold)),
         }
     }
-    let (original, revision) = cells.into_iter().map(|(_, o, r)| (o, r)).collect();
-    CellSides { original, revision }
+    let holds: Vec<CellHold> = cells.into_iter().map(|(_, hold)| hold).collect();
+    CellSides {
+        revision: holds.iter().map(|hold| hold.revision).collect(),
+        inserted: holds.iter().map(CellHold::revision_alone).collect(),
+        deleted: holds.iter().map(CellHold::original_alone).collect(),
+    }
 }
 
 /// Word gives a cell only the original holds the live properties of the
@@ -2012,7 +2103,7 @@ fn take_revision_cell_props(dom: &mut Dom, lives: &[NodeId], revision: &[bool]) 
 
 /// The grid columns a source row's cells can span: its table's `gridCol`s
 /// less the row's `gridBefore` and `gridAfter`.
-fn row_grid_columns(dom: &Dom, tr: NodeId) -> Option<u32> {
+pub(super) fn row_grid_columns(dom: &Dom, tr: NodeId) -> Option<u32> {
     let tbl = dom.ancestors(tr, Some(&W::tbl())).into_iter().next()?;
     let grid = dom.element(tbl, &W::tbl_grid())?;
     let columns = u32::try_from(dom.elements(grid, Some(&W::grid_col())).len()).ok()?;
@@ -2075,7 +2166,7 @@ fn fit_spans(dom: &mut Dom, prs: &[NodeId], columns: Option<u32>) {
 /// clones of the same `w:tcW` compare equal whatever Unid each carries.
 /// Names keep their namespace and each attribute is delimited, so no two
 /// different property sets share a signature.
-fn props_signature(dom: &Dom, n: NodeId) -> String {
+pub(super) fn props_signature(dom: &Dom, n: NodeId) -> String {
     let Some(name) = dom.name(n) else {
         return String::new();
     };
@@ -2674,8 +2765,94 @@ mod merged_row_width_tests {
             atom(vec![tr, mark], Some(&["r", "m"]), Inserted),
         ];
         let refs: Vec<&ComparisonUnitAtom> = atoms.iter().collect();
-        assert_eq!(cell_sides(&dom, &refs, 0).revision, [true, false]);
-        assert_eq!(cell_sides(&dom, &refs, 0).original, [true, true]);
+        let sides = cell_sides(&dom, &refs, 0);
+        assert_eq!(sides.revision, [true, false]);
+        assert_eq!(sides.inserted, [false, false]);
+        assert_eq!(sides.deleted, [false, true], "a cell of deletions only");
+    }
+
+    /// #152 — which cells one side alone holds. Word's Compare pairs a
+    /// row's two closing marks whatever their cells pair by (#1669), which
+    /// leaves a surviving paragraph's mark in the deleted cell its text is
+    /// not in: that mark holds only the cell the text is in, so the wholly
+    /// deleted cell is the original's alone and keeps its `cellDel`. A
+    /// mark that is its own cell's holds it, a blank cell's included, and
+    /// a paired mark keeps a cell the other side filled or blanked.
+    #[test]
+    fn a_borrowed_closing_mark_does_not_hold_a_deleted_cell() {
+        let mut dom = Dom::new();
+        let root = parse(
+            &mut dom,
+            "<w:tr><w:tc><w:pPr/></w:tc><w:tc><w:pPr/></w:tc><w:tc><w:pPr/></w:tc></w:tr>",
+        );
+        let tr = dom.element(root, &W::tr()).unwrap();
+        let cells: Vec<NodeId> = dom.elements(tr, Some(&W::tc()));
+        let marks: Vec<NodeId> = cells
+            .iter()
+            .map(|&tc| dom.descendants(tc, Some(&W::p_pr()))[0])
+            .collect();
+        let atom = |content: NodeId, own: usize, unid: &str, status: CorrelationStatus| {
+            let mut a = ComparisonUnitAtom::new(content, vec![tr, cells[own]], "x".to_string());
+            a.ancestor_unids = Some(vec!["r".to_string(), unid.to_string()].into());
+            a.correlation_status = status;
+            a
+        };
+        let paired = |mut a: ComparisonUnitAtom| {
+            a.comparison_unit_atom_before = Some(std::sync::Arc::new(ComparisonUnitAtom::new(
+                NodeId(0),
+                vec![tr, cells[0]],
+                "x".to_string(),
+            )));
+            a
+        };
+        let of = |atoms: &[ComparisonUnitAtom]| {
+            let refs: Vec<&ComparisonUnitAtom> = atoms.iter().collect();
+            cell_sides(&dom, &refs, 0)
+        };
+        use CorrelationStatus::{Deleted, Equal, Inserted};
+        // The deleted last cell: its words deleted, and the closing mark of
+        // the cell before's paragraph, whose text sits there.
+        let sides = of(&[
+            atom(NodeId(0), 0, "c0", Inserted),
+            atom(NodeId(0), 1, "c1", Inserted),
+            atom(NodeId(0), 2, "c2", Deleted),
+            atom(marks[1], 1, "c2", Equal),
+        ]);
+        assert_eq!(
+            sides.revision,
+            [true, true, true],
+            "the closing mark is the revision's, for the live properties"
+        );
+        assert_eq!(sides.deleted, [false, false, true]);
+        assert_eq!(sides.inserted, [true, true, false]);
+        // A blank cell goes by its mark alone.
+        let sides = of(&[
+            atom(NodeId(0), 0, "c0", Deleted),
+            atom(NodeId(0), 0, "c0", Inserted),
+            atom(marks[1], 1, "c1", Inserted),
+        ]);
+        assert_eq!(sides.inserted, [false, true]);
+        assert_eq!(sides.deleted, [false, false]);
+        // A cell the revision filled, or blanked, keeps the paragraph mark
+        // it shares with the original.
+        let sides = of(&[
+            atom(NodeId(0), 0, "c0", Deleted),
+            atom(NodeId(0), 0, "c0", Inserted),
+            atom(NodeId(0), 1, "c1", Inserted),
+            paired(atom(marks[1], 1, "c1", Equal)),
+            atom(NodeId(0), 2, "c2", Deleted),
+            paired(atom(marks[2], 2, "c2", Equal)),
+        ]);
+        assert_eq!(
+            sides.inserted,
+            [false, false, false],
+            "the paired marks are the original's"
+        );
+        assert_eq!(
+            sides.deleted,
+            [false, false, false],
+            "the paired marks are the revision's"
+        );
     }
 
     #[test]
