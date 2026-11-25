@@ -51,6 +51,7 @@ mod m149_formatting_rpr_change;
 mod m14_multibody;
 mod m150_unrelated_tables_no_cell_merge;
 mod m151_incomplete_spacing_normalize;
+mod m155_windows_header_footer_follows_revised;
 mod m15_coalesce_revisions;
 mod m161_unit_count;
 mod m16_relationship_ids;
