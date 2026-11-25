@@ -1839,22 +1839,56 @@ fn final_empty_paragraphs_paired(dom: &Dom, seqs: &[atoms::CorrelatedSequence]) 
 fn whole_replacement_deletions_first(
     seqs: Vec<atoms::CorrelatedSequence>,
 ) -> Vec<atoms::CorrelatedSequence> {
+    let rule = std::env::var("JUBARTE_EXP_SKIP").unwrap_or_default();
+    let kinds = |stretch: &[atoms::CorrelatedSequence], del: bool| -> (bool, bool, bool) {
+        let mut k = (false, false, false);
+        for s in stretch {
+            if s.correlation_status != if del { CorrelationStatus::Deleted } else { CorrelationStatus::Inserted } { continue; }
+            let units = if del { &s.com_units_1 } else { &s.com_units_2 };
+            for u in units.iter().flatten() {
+                match u {
+                    atoms::ComparisonUnit::Word(_) => k.0 = true,
+                    atoms::ComparisonUnit::Group(g) if g.group_type == ComparisonUnitGroupType::Table => k.2 = true,
+                    atoms::ComparisonUnit::Group(_) => k.1 = true,
+                }
+            }
+        }
+        k
+    };
+    let keep = |stretch: &[atoms::CorrelatedSequence]| -> bool {
+        let (dw, db, dt) = kinds(stretch, true);
+        let (iw, ib, it) = kinds(stretch, false);
+        let blocks_only = !dw && db && !dt && !iw && ib && !it;
+        let mixed = dw && db && !dt && iw && !it;
+        match rule.as_str() {
+            "A" => blocks_only,
+            "B" => blocks_only || mixed,
+            _ => false,
+        }
+    };
     let mut out = Vec::with_capacity(seqs.len());
-    let mut deleted = Vec::new();
-    let mut inserted = Vec::new();
+    let mut stretch: Vec<atoms::CorrelatedSequence> = Vec::new();
+    let flush = |stretch: &mut Vec<atoms::CorrelatedSequence>, out: &mut Vec<atoms::CorrelatedSequence>| {
+        if keep(stretch) {
+            out.append(stretch);
+        } else {
+            let (mut d, mut i): (Vec<_>, Vec<_>) = std::mem::take(stretch)
+                .into_iter()
+                .partition(|s| s.correlation_status == CorrelationStatus::Deleted);
+            out.append(&mut d);
+            out.append(&mut i);
+        }
+    };
     for seq in seqs {
         match seq.correlation_status {
-            CorrelationStatus::Deleted => deleted.push(seq),
-            CorrelationStatus::Inserted => inserted.push(seq),
+            CorrelationStatus::Deleted | CorrelationStatus::Inserted => stretch.push(seq),
             _ => {
-                out.append(&mut deleted);
-                out.append(&mut inserted);
+                flush(&mut stretch, &mut out);
                 out.push(seq);
             }
         }
     }
-    out.append(&mut deleted);
-    out.append(&mut inserted);
+    flush(&mut stretch, &mut out);
     out
 }
 
