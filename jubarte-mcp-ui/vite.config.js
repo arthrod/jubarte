@@ -11,6 +11,7 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { viteSingleFile } from "vite-plugin-singlefile";
+import consolePipe from "vite-plugin-console-pipe";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "..");
@@ -134,7 +135,7 @@ export default defineConfig({
   base: "./",
   publicDir: false,
   define: { "import.meta.env.JUBARTE_VERSION": JSON.stringify(version) },
-  plugins: [dropReaderFontFaces(), viteSingleFile({ removeViteModuleLoader: true }), licenceBanner()],
+  plugins: [consolePipe(), dropReaderFontFaces(), viteSingleFile({ removeViteModuleLoader: true }), licenceBanner()],
   build: {
     outDir,
     emptyOutDir: false,

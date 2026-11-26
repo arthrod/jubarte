@@ -48,6 +48,9 @@ export function createFootnoteAllocator({snapshot, composeLines, width, height, 
  }
  // A note's blocks from position `from` on: a run cut at `from` keeps its tail.
  const clipBlocks = (blocks, from) => blocks.flatMap(block => {
+  // Runless spacers still carry paragraph gaps and final space after (#138).
+  // Retain only those at or beyond the continuation cursor.
+  if (block.attrs?.spacer) return block.pmRange?.from >= from ? [block] : [];
   const runs = (block.runs || []).flatMap(run => {
    const r = run.pmRange;
    if (!r || r.from >= from) return [run];
