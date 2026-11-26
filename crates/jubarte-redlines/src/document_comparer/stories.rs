@@ -735,6 +735,10 @@ pub(super) fn final_header_footer_slots(pkg: &PartFs) -> std::collections::HashS
 /// just the final one) carries that (kind, type) ref — modeling the nearest
 /// preceding section's inherited refs (sd-2517: B's blank footer otherwise
 /// shadowed A's 19 inherited 3-line footers).
+///
+/// The reference goes on the output's final section, except for a revision
+/// with one section in a redline of several under Mac Word 16: the first
+/// section then carries it (#167, [`mac_story_section`]).
 pub(super) fn adopt_revised_header_footer(
     dom: &mut Dom,
     result_root: NodeId,
@@ -773,26 +777,29 @@ pub(super) fn adopt_revised_header_footer(
             })
             .collect()
     };
+    // The (kind, w:type) slots a sectPr carries explicitly.
+    let slots_of = |dom: &Dom, sect: NodeId| -> std::collections::HashSet<(bool, String)> {
+        dom.elements(sect, None)
+            .into_iter()
+            .filter_map(|e| {
+                let n = dom.name(e)?;
+                let is_header = if n == href {
+                    true
+                } else if n == fref {
+                    false
+                } else {
+                    return None;
+                };
+                let ty = dom
+                    .attribute(e, &W::type_())
+                    .unwrap_or("default")
+                    .to_string();
+                Some((is_header, ty))
+            })
+            .collect()
+    };
     // Slots the final sectPr already carries explicitly.
-    let final_slots: std::collections::HashSet<(bool, String)> = dom
-        .elements(out_sect, None)
-        .into_iter()
-        .filter_map(|e| {
-            let n = dom.name(e)?;
-            let is_header = if n == href {
-                true
-            } else if n == fref {
-                false
-            } else {
-                return None;
-            };
-            let ty = dom
-                .attribute(e, &W::type_())
-                .unwrap_or("default")
-                .to_string();
-            Some((is_header, ty))
-        })
-        .collect();
+    let final_slots = slots_of(dom, out_sect);
     // Whole-body occupancy (A-sourced mid-section footers, etc.).
     let body_occupied = body_slots(dom, body);
     // M66: when the FINAL sectPr lacks a (kind,type) that B's final carries,
@@ -828,6 +835,42 @@ pub(super) fn adopt_revised_header_footer(
     let Some(sect2) = sect2 else {
         return;
     };
+    // #167: a revision with one section shows its stories from its first
+    // page, so Mac Word 16 writes them on the redline's first section when it
+    // has several (see `mac_strip_inherited_final_header_footer`). Windows
+    // Word 2024 keeps them on the last section.
+    let first_sect = if settings.word_platform == WordPlatform::Windows {
+        out_sect
+    } else {
+        mac_story_section(dom, body, out_sect, &d2, b2)
+    };
+    let first_slots = if first_sect == out_sect {
+        final_slots.clone()
+    } else {
+        slots_of(dom, first_sect)
+    };
+    // #1833 reads this off the redline: a deleted table row is where Word
+    // 16.115 crashed on a deleted break with a page-number story.
+    let deletes_a_row = dom
+        .descendants(body, Some(&W::tr_pr()))
+        .into_iter()
+        .any(|pr| dom.element(pr, &W::del()).is_some());
+    // #167: the slots the sections that are not the revision's inserted
+    // breaks set, i.e. the original's own stories.
+    let mut original_slots: std::collections::HashSet<(bool, String)> =
+        std::collections::HashSet::new();
+    if settings.word_platform != WordPlatform::Windows {
+        for sect in dom.descendants(body, Some(&W::sect_pr())) {
+            let inserted = dom
+                .parent(sect)
+                .filter(|&p| dom.name_is(p, &W::p_pr()))
+                .and_then(|p| dom.element(p, &W::r_pr()))
+                .is_some_and(|r| dom.element(r, &W::ins()).is_some());
+            if !inserted {
+                original_slots.extend(slots_of(dom, sect));
+            }
+        }
+    }
     let id_to_target: std::collections::HashMap<String, String> = pkg2
         .read_rels_for(&main2)
         .map(|rels| {
@@ -868,6 +911,27 @@ pub(super) fn adopt_revised_header_footer(
         let Some(bytes) = pkg2.part_bytes(&src_part).map(<[u8]>::to_vec) else {
             continue;
         };
+        // #167: under Mac Word 16 the default header and footer of a
+        // one-section revision go to the first section of a redline with
+        // several, which always carries both. A first-page or even story
+        // fills no slot there and stays on the last section, as does every
+        // story when the first section already sets the slot.
+        //
+        // #1833: the first section is there a deleted break, and a page-number
+        // story on a deleted break, in a redline that deletes a table row, is
+        // what `move_page_story_to_final_section` takes off it (Word 16.115
+        // crashed on that shape). Such a story goes to the last section,
+        // where that pass leaves it.
+        let moved_off_a_break = deletes_a_row && story_closes_with_page_field(pkg2, &src_part);
+        let target_sect = if first_sect != out_sect
+            && ty == "default"
+            && !first_slots.contains(&slot)
+            && !moved_off_a_break
+        {
+            first_sect
+        } else {
+            out_sect
+        };
         // If body already has this slot AND an identical (or any) part with this
         // basename is already packaged, skip — mid-section A footers stay.
         // file_21: mid-body has footer/default from B inserts but final is empty
@@ -878,7 +942,14 @@ pub(super) fn adopt_revised_header_footer(
                 .parts()
                 .iter()
                 .any(|p| p.ends_with(basename) && !renamed.contains_key(p));
-        if body_occupied.contains(&slot) && part_already {
+        // #167 (Mac Word 16): the revision's last section carries its own
+        // story even when the revision's earlier sections already brought
+        // that part (p40: its last section references the footer of its
+        // sixteenth). Only a story of the original's keeps the slot.
+        if body_occupied.contains(&slot)
+            && part_already
+            && (settings.word_platform == WordPlatform::Windows || original_slots.contains(&slot))
+        {
             continue;
         }
         // name collision with an existing (different) part: copy B's content
@@ -988,7 +1059,8 @@ pub(super) fn adopt_revised_header_footer(
             out.set_part(&rels_part, rels_xml.into_bytes());
         }
 
-        // rel from the output main + reference element in the final sectPr
+        // rel from the output main + reference element in the section that
+        // receives the story
         let rel_type = if is_header {
             "http://schemas.openxmlformats.org/officeDocument/2006/relationships/header"
         } else {
@@ -1005,8 +1077,250 @@ pub(super) fn adopt_revised_header_footer(
         });
         dom.set_attribute_value(refel, &W::type_(), Some(&ty));
         dom.set_attribute_value(refel, &R::id(), Some(&new_rid));
-        dom.add_first(out_sect, refel);
+        dom.add_first(target_sect, refel);
     }
+}
+
+/// #167 — the first section of a redline with several sections under Mac
+/// Word 16, when the revision has exactly one: its default header and footer
+/// are written there (the `w:sectPr` of the original's first break: census
+/// p13 and p33, where the last section then has none of its own). The
+/// revision shows them from its first page. A revision with several
+/// sections, or a redline of one section, keeps everything on the last
+/// section; so does a first-page or even story, which fills no slot the
+/// first section carries of its own.
+fn mac_story_section(
+    dom: &Dom,
+    body: NodeId,
+    final_sect: NodeId,
+    revised: &Dom,
+    revised_body: NodeId,
+) -> NodeId {
+    if section_props(revised, revised_body).len() != 1 {
+        return final_sect;
+    }
+    section_props(dom, body)
+        .first()
+        .filter(|&&first| first != final_sect)
+        .copied()
+        .unwrap_or(final_sect)
+}
+
+/// #167 — Mac Word 16's last section keeps a header/footer reference of its
+/// own only for a story the sections before it do not already show.
+///
+/// Read the redline's sections by what ends them: an inserted break carries
+/// the revision's own references, a deleted break the original's own, and
+/// the last section both documents' last stories. A slot the last section
+/// repeats is dropped there, so a section inherits it:
+///
+/// - the nearest earlier section that sets the slot shows the same story,
+///   and the revision's last section brings no story of its own: the same
+///   part (`docx_lots_of_comments`, three sections with a header on the
+///   first: Word's redline `TFF`), or on a break both documents have, the
+///   revision's copy of it under another name ([`same_story`]);
+/// - the revision has one section: its default header and footer are on the
+///   first section, merged with the original's own where there is one, and
+///   the original's last section only inherits that (census p14, p32, p33:
+///   Word `TF`, `TF`, `TFF`).
+///
+/// A reference also stays when #1833's `move_page_story_to_final_section`
+/// would otherwise move the deleted break's off it: a page-number story a
+/// deleted break shows, in a redline that deletes a table row.
+///
+/// A reference to another story stays, although an earlier section sets the
+/// slot: beside an inserted break with the revision's header, the original's
+/// header merged with it is the last section's own (p03, p09, p10, p27, p12,
+/// p28, p29), and so is each of the original's own headers when the revision
+/// has none (p17, p20, p34). `--mode word-windows` keeps
+/// [`strip_final_sectpr_inherited_header_footer`].
+pub(super) fn mac_strip_inherited_final_header_footer(
+    dom: &mut Dom,
+    result_root: NodeId,
+    out: &PartFs,
+    main: &str,
+    original: &PartFs,
+    revised: &PartFs,
+) {
+    let (header_reference, footer_reference) = (W::header_reference(), W::footer_reference());
+    let (ty_attr, rid) = (W::type_(), R::id());
+    let Some(body) = dom.element(result_root, &W::body()) else {
+        return;
+    };
+    let Some(final_sect) = dom.element(body, &W::sect_pr()) else {
+        return;
+    };
+    let sections = section_props(dom, body);
+    let Some((&last, earlier)) = sections.split_last() else {
+        return;
+    };
+    if last != final_sect || earlier.is_empty() {
+        return;
+    }
+    let Some(rels) = out.read_rels_for(main) else {
+        return;
+    };
+    let targets: std::collections::HashMap<&str, &str> = rels
+        .items
+        .iter()
+        .map(|r| (r.id.as_str(), r.target.as_str()))
+        .collect();
+    // Each reference of a section: (its element, its slot, its part).
+    let references = |dom: &Dom, sect: NodeId| -> Vec<(NodeId, (bool, String), String)> {
+        dom.elements(sect, None)
+            .into_iter()
+            .filter_map(|r| {
+                let header = dom.name_is(r, &header_reference);
+                if !header && !dom.name_is(r, &footer_reference) {
+                    return None;
+                }
+                let ty = dom.attribute(r, &ty_attr).unwrap_or("default");
+                let target = targets.get(dom.attribute(r, &rid)?)?;
+                Some((
+                    r,
+                    (header, ty.to_string()),
+                    referenced_part(out, main, target),
+                ))
+            })
+            .collect()
+    };
+    // What ends each earlier section: its paragraph mark is inserted,
+    // deleted, or neither, when both documents have the break.
+    let kind = |dom: &Dom, sect: NodeId| {
+        let mark = dom
+            .parent(sect)
+            .filter(|&p| dom.name_is(p, &W::p_pr()))
+            .and_then(|p| dom.element(p, &W::r_pr()));
+        if mark.is_some_and(|r| dom.element(r, &W::ins()).is_some()) {
+            Break::Inserted
+        } else if mark.is_some_and(|r| dom.element(r, &W::del()).is_some()) {
+            Break::Deleted
+        } else {
+            Break::Kept
+        }
+    };
+    // The part the last earlier section that sets each slot references, and
+    // what ends that section.
+    let mut shown: std::collections::HashMap<(bool, String), (String, Break)> =
+        std::collections::HashMap::new();
+    for &sect in earlier {
+        for (_, slot, part) in references(dom, sect) {
+            shown.insert(slot, (part, kind(dom, sect)));
+        }
+    }
+    let revised_final = final_header_footer_slots(revised);
+    let (revised_sections, _) = header_footer_refs_by_section(revised);
+    // #1833: a page-number story that a deleted break shows, in a redline
+    // that deletes a table row, is what `move_page_story_to_final_section`
+    // takes off deleted breaks. The last section keeps its own reference to
+    // it: stripped, that pass would move the deleted break's reference to
+    // the last section, and the first section would lose the story.
+    let deletes_a_row = dom
+        .descendants(body, Some(&W::tr_pr()))
+        .into_iter()
+        .any(|pr| dom.element(pr, &W::del()).is_some());
+    let to_remove: Vec<NodeId> = references(dom, final_sect)
+        .into_iter()
+        .filter(|(_, slot, part)| {
+            // The nearest earlier section that sets the slot shows the same
+            // story, and the revision's last section owns none there.
+            let same = shown.get(slot).is_some_and(|(earlier, kind)| {
+                earlier == part
+                    || (*kind == Break::Kept && same_story(out, original, earlier, part))
+            });
+            let moved_off_a_break = shown.get(slot).is_some_and(|(earlier, kind)| {
+                deletes_a_row
+                    && *kind == Break::Deleted
+                    && story_closes_with_page_field(out, earlier)
+            });
+            same && !(revised_final.contains(slot) && revised_sections > 1) && !moved_off_a_break
+        })
+        .map(|(r, _, _)| r)
+        .collect();
+    for r in to_remove {
+        dom.remove(r);
+    }
+}
+
+/// #167 — whether the story a kept break shows is the one the last section
+/// references under another name.
+///
+/// A break both documents have carries the revision's copy of a story the
+/// original also holds under a name of its own (`docx_lots_of_comments`):
+/// the two parts are the same story when their words and pictures agree
+/// ([`story_signature`]), and Mac Word's last section inherits it.
+///
+/// Only a kept break's copy counts. An inserted break carries a story of the
+/// revision's own, and the last section keeps the original's although it
+/// reads alike (p12: an empty even-page header on each). Two of the
+/// original's own parts are two stories too, although they read alike: the
+/// revision drops all three of the original's letterheads, and Word's
+/// redline keeps a reference to each (p20).
+fn same_story(out: &PartFs, original: &PartFs, copy: &str, own: &str) -> bool {
+    let (Some(copy_bytes), Some(own_bytes)) = (out.part_bytes(copy), out.part_bytes(own)) else {
+        return false;
+    };
+    let from_original = |part: &str, bytes: &[u8]| original.part_bytes(part) == Some(bytes);
+    if from_original(copy, copy_bytes) || !from_original(own, own_bytes) {
+        return false;
+    }
+    match (story_signature(out, copy), story_signature(out, own)) {
+        (Some(x), Some(y)) => x == y,
+        _ => false,
+    }
+}
+
+/// What ends a section break of a redline, for [`same_story`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Break {
+    Inserted,
+    Deleted,
+    /// Both documents have the break.
+    Kept,
+}
+
+/// What a header/footer part shows, as far as two parts that show the same
+/// story must agree: its words, field codes, tabs and breaks in order, each
+/// followed by what its relationships bring in (a picture by the bytes of
+/// the part it resolves to, a hyperlink by its address). None when a
+/// relationship does not resolve: such a part is another story.
+fn story_signature(pkg: &PartFs, part: &str) -> Option<Vec<u8>> {
+    let xml = pkg.part_string(part)?;
+    let mut dom = Dom::new();
+    let document = dom.parse_xdocument(&xml);
+    let root = dom.root(document)?;
+    let rels = pkg.read_rels_for(part);
+    let mut out = Vec::new();
+    for node in dom.descendants(root, None) {
+        let Some(name) = dom.name(node) else {
+            continue;
+        };
+        if name.namespace_name() == W::URI {
+            match name.local_name() {
+                "t" | "delText" | "instrText" | "delInstrText" => {
+                    out.extend_from_slice(dom.value(node).as_bytes());
+                }
+                "tab" => out.push(b'\t'),
+                "br" | "cr" => out.push(b'\n'),
+                _ => {}
+            }
+        }
+        for (attr, rid) in dom.attributes(node) {
+            if !crate::comparer::tables::S_RELATIONSHIP_ATTRIBUTE_NAMES.contains(&attr) {
+                continue;
+            }
+            let rel = rels.and_then(|rels| rels.items.iter().find(|r| r.id == rid))?;
+            out.push(0);
+            out.extend_from_slice(rel.rel_type.as_bytes());
+            out.push(0);
+            match rel.target_mode.as_deref() {
+                Some("External") => out.extend_from_slice(rel.target.as_bytes()),
+                _ => out
+                    .extend_from_slice(pkg.part_bytes(&pkg.resolve_rel_target(part, &rel.target))?),
+            }
+        }
+    }
+    Some(out)
 }
 
 /// M378 — wrap body content of a newly adopted B-only header/footer as pure-I.

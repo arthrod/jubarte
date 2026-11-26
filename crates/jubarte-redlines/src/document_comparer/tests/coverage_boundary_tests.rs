@@ -2286,11 +2286,404 @@ fn a_renamed_header_copy_never_hides_another_header_of_the_revision() {
         .map(|(d, root)| d.value(root))
         .collect();
     assert_eq!(texts, ["B default", "B even"]);
-    let final_refs = dom.elements(
-        child(&dom, child(&dom, r, "body"), "sectPr"),
-        Some(&W::header_reference()),
+    let target_of = |dom: &Dom, n: NodeId| {
+        let rid = dom.attribute(n, &R::id()).unwrap();
+        let rels = out.read_rels_for(MAIN).unwrap();
+        let rel = rels.items.iter().find(|r| r.id == rid).unwrap();
+        out.resolve_rel_target(MAIN, &rel.target)
+    };
+    // #167: a revision with one section writes a story on the redline's
+    // first section when that section shows none for the slot, here the
+    // default header. A slot the first section already sets, here the even
+    // header, takes its story on the last section.
+    let body = child(&dom, r, "body");
+    let first = child(&dom, child(&dom, child(&dom, body, "p"), "pPr"), "sectPr");
+    let first_refs = dom.elements(first, Some(&W::header_reference()));
+    assert_eq!(first_refs.len(), 2);
+    assert_eq!(dom.attribute(first_refs[0], &W::type_()), Some("default"));
+    assert_eq!(target_of(&dom, first_refs[0]), "word/header3.xml");
+    assert_eq!(target_of(&dom, first_refs[1]), "word/header2.xml");
+    let final_refs = dom.elements(child(&dom, body, "sectPr"), Some(&W::header_reference()));
+    assert_eq!(final_refs.len(), 1);
+    assert_eq!(dom.attribute(final_refs[0], &W::type_()), Some("even"));
+    assert_eq!(target_of(&dom, final_refs[0]), "word/header4.xml");
+}
+
+/// #167: Mac Word 16 writes the default header of a one-section revision on
+/// the first section of a redline with several, where the original's first
+/// section shows none for the slot. A first-page story fills no slot there
+/// and stays on the last section. Windows Word 2024 keeps everything on the
+/// last section, and so does a redline of one section.
+#[test]
+fn a_one_section_revisions_story_lands_on_the_first_section_under_mac_word() {
+    let hdr =
+        |text: &str| xml("hdr", &format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")).into_bytes();
+    let break_ = "<w:p><w:pPr><w:sectPr><w:pgSz/></w:sectPr></w:pPr></w:p>";
+    let last = "<w:sectPr><w:pgSz/></w:sectPr>";
+    let mut revised = package("<w:body/>");
+    revised.set_part("word/header1.xml", hdr("B default"));
+    revised.set_part("word/header2.xml", hdr("B first page"));
+    let id = revised.add_document_relationship(MAIN, &format!("{REL}header"), "header1.xml");
+    let first_page =
+        revised.add_document_relationship(MAIN, &format!("{REL}header"), "header2.xml");
+    let references = format!(
+        "<w:headerReference r:id='{id}'/><w:headerReference w:type='first' r:id='{first_page}'/>"
     );
-    assert_eq!(final_refs.len(), 2);
+    revised.set_part(
+        MAIN,
+        xml(
+            "document",
+            &format!("<w:body><w:p/><w:sectPr>{references}<w:pgSz/></w:sectPr></w:body>"),
+        )
+        .into_bytes(),
+    );
+    // (platform, the redline's first section, the header references expected
+    // on the first section and then on the last, as (default, first-page))
+    for (platform, first, expected) in [
+        (WordPlatform::Mac, break_, vec![(1, 0), (0, 1)]),
+        (WordPlatform::Mac, "", vec![(1, 1)]),
+        (WordPlatform::Windows, break_, vec![(0, 0), (1, 1)]),
+    ] {
+        let settings = WmlComparerSettings {
+            word_platform: platform,
+            ..settings()
+        };
+        let mut out = package(&format!("<w:body>{first}{last}</w:body>"));
+        let mut dom = Dom::new();
+        let r = root(&mut dom, &out.part_string(MAIN).unwrap());
+        adopt_revised_header_footer(&mut dom, r, &revised, &mut out, MAIN, &settings);
+        let body = child(&dom, r, "body");
+        // (default, first-page) header references of a section.
+        let count = |dom: &Dom, sect: NodeId| {
+            let refs = dom.elements(sect, Some(&W::header_reference()));
+            let of_type = |ty: &str| {
+                refs.iter()
+                    .filter(|&&n| dom.attribute(n, &W::type_()).unwrap_or("default") == ty)
+                    .count()
+            };
+            (of_type("default"), of_type("first"))
+        };
+        let mut got = Vec::new();
+        if !first.is_empty() {
+            got.push(count(
+                &dom,
+                child(&dom, child(&dom, child(&dom, body, "p"), "pPr"), "sectPr"),
+            ));
+        }
+        got.push(count(&dom, child(&dom, body, "sectPr")));
+        assert_eq!(got, expected, "{platform:?}");
+    }
+}
+
+/// #167 with #1833: a one-section revision's page-number story goes to the
+/// last section, not the first, when the redline deletes a table row. The
+/// first section is there a deleted break, and #1833 moves a page-number
+/// story off deleted breaks; the last section is where it stays.
+#[test]
+fn a_page_number_story_stays_on_the_last_section_when_a_row_is_deleted() {
+    let page_number = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+    let deleted_row = "<w:tbl><w:tr><w:trPr><w:del w:id='3' w:author='a' w:date='2001-02-03T04:05:06Z'/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+    for (closing, body, expected) in [
+        (page_number, deleted_row, (0, 1)),
+        (page_number, "", (1, 0)),
+        (
+            "<w:p><w:r><w:t>No field</w:t></w:r></w:p>",
+            deleted_row,
+            (1, 0),
+        ),
+    ] {
+        let break_ = "<w:p><w:pPr><w:sectPr><w:pgSz/></w:sectPr></w:pPr></w:p>";
+        let mut out = package(&format!(
+            "<w:body>{body}{break_}<w:sectPr><w:pgSz/></w:sectPr></w:body>"
+        ));
+        let mut revised = package("<w:body/>");
+        revised.set_part(
+            "word/footer1.xml",
+            xml(
+                "ftr",
+                &format!("<w:p><w:r><w:t>Page </w:t></w:r></w:p>{closing}"),
+            )
+            .into_bytes(),
+        );
+        let id = revised.add_document_relationship(MAIN, &format!("{REL}footer"), "footer1.xml");
+        revised.set_part(
+            MAIN,
+            xml(
+                "document",
+                &format!(
+                    "<w:body><w:p/><w:sectPr><w:footerReference r:id='{id}'/><w:pgSz/></w:sectPr></w:body>"
+                ),
+            )
+            .into_bytes(),
+        );
+        let mut dom = Dom::new();
+        let r = root(&mut dom, &out.part_string(MAIN).unwrap());
+        adopt_revised_header_footer(&mut dom, r, &revised, &mut out, MAIN, &settings());
+        let body = child(&dom, r, "body");
+        let on_first = dom
+            .elements(
+                child(&dom, child(&dom, child(&dom, body, "p"), "pPr"), "sectPr"),
+                Some(&W::footer_reference()),
+            )
+            .len();
+        let on_last = dom
+            .elements(child(&dom, body, "sectPr"), Some(&W::footer_reference()))
+            .len();
+        assert_eq!((on_first, on_last), expected, "story: {closing}");
+    }
+}
+
+/// #167: under Mac Word 16 the last section keeps a header/footer reference
+/// only for a story the sections before it do not already show. It inherits
+/// the story of the nearest earlier section that sets the slot, unless the
+/// revision has several sections and its last one owns a story there.
+#[test]
+fn mac_last_section_inherits_the_story_an_earlier_section_shows() {
+    let hdr =
+        |text: &str| xml("hdr", &format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>")).into_bytes();
+    let deleted_break = |rid: &str| {
+        let mut paragraph = String::from(
+            "<w:p><w:pPr><w:rPr><w:del w:id='1' w:author='a' w:date='2001-02-03T04:05:06Z'/></w:rPr>",
+        );
+        paragraph.push_str(&format!(
+            "<w:sectPr><w:headerReference r:id='{rid}'/><w:pgSz/></w:sectPr></w:pPr></w:p>"
+        ));
+        paragraph
+    };
+    let last =
+        |rid: &str| format!("<w:sectPr><w:headerReference r:id='{rid}'/><w:pgSz/></w:sectPr>");
+    // (earlier sections, the last section's story, the revision's body,
+    // references left on the last section)
+    let plain = "<w:p><w:pPr><w:sectPr><w:pgSz/></w:sectPr></w:pPr></w:p>";
+    let no_story = "<w:body><w:sectPr/></w:body>";
+    let one_section = "<w:body><w:sectPr><w:headerReference r:id='rIdB'/></w:sectPr></w:body>";
+    let two_sections = concat!(
+        "<w:body><w:p><w:pPr><w:sectPr/></w:pPr></w:p>",
+        "<w:sectPr><w:headerReference r:id='rIdB'/></w:sectPr></w:body>"
+    );
+    for (earlier, last_story, revised_body, expected) in [
+        // The original's last section shows what its first one does.
+        (deleted_break("{FIRST}"), last("{FIRST}"), no_story, 0),
+        // The same, with a revision of one section that owns a story for the
+        // slot: it is on the first section, merged.
+        (deleted_break("{FIRST}"), last("{FIRST}"), one_section, 0),
+        // A revision of two sections whose last one owns the story.
+        (deleted_break("{FIRST}"), last("{FIRST}"), two_sections, 1),
+        // The original's last section has a story of its own.
+        (deleted_break("{FIRST}"), last("{LAST}"), no_story, 1),
+        // No section before sets the slot.
+        (plain.to_string(), last("{LAST}"), no_story, 1),
+    ] {
+        let mut out = package("<w:body/>");
+        out.set_part("word/header1.xml", hdr("A first"));
+        out.set_part("word/header2.xml", hdr("A last"));
+        let first = out.add_document_relationship(MAIN, &format!("{REL}header"), "header1.xml");
+        let own = out.add_document_relationship(MAIN, &format!("{REL}header"), "header2.xml");
+        let with = |s: &str| s.replace("{FIRST}", &first).replace("{LAST}", &own);
+        out.set_part(
+            MAIN,
+            xml(
+                "document",
+                &format!("<w:body>{}{}</w:body>", with(&earlier), with(&last_story)),
+            )
+            .into_bytes(),
+        );
+        let revised = package(revised_body);
+        let mut dom = Dom::new();
+        let r = root(&mut dom, &out.part_string(MAIN).unwrap());
+        let before = dom.serialize_element(r);
+        let references_on =
+            |dom: &Dom, sect: NodeId| dom.elements(sect, Some(&W::header_reference())).len();
+        let body = child(&dom, r, "body");
+        let first_sect = child(&dom, child(&dom, child(&dom, body, "p"), "pPr"), "sectPr");
+        let on_first = references_on(&dom, first_sect);
+        mac_strip_inherited_final_header_footer(&mut dom, r, &out, MAIN, &out, &revised);
+        assert_eq!(
+            references_on(&dom, first_sect),
+            on_first,
+            "an earlier section keeps its reference"
+        );
+        assert_eq!(
+            references_on(&dom, child(&dom, body, "sectPr")),
+            expected,
+            "{revised_body}"
+        );
+        if expected == 1 {
+            assert_eq!(dom.serialize_element(r), before, "nothing else moves");
+        }
+    }
+    // The same story twice in the package: the last section inherits it
+    // when a break both documents have carries the revision's copy of it.
+    // Other words are another story, and so is another picture, by its
+    // bytes, or a picture whose relationship is missing.
+    let picture = |rid: &str| {
+        let data =
+            format!("<v:imagedata xmlns:v=\"urn:schemas-microsoft-com:vml\" r:id=\"{rid}\"/>");
+        format!("<w:p><w:r><w:pict>{data}</w:pict></w:r></w:p>")
+    };
+    let words = "<w:p><w:r><w:t>A first</w:t></w:r></w:p>";
+    // … with the revision's copy on a break both documents have. On a break
+    // only the revision has, the copy is a story of its own and the last
+    // section keeps the original's.
+    for (last_words, last_image, inserted, expected) in [
+        (words, Some("media/logo_a.png"), false, 0),
+        (
+            "<w:p><w:r><w:t>A last</w:t></w:r></w:p>",
+            Some("media/logo_a.png"),
+            false,
+            1,
+        ),
+        (words, Some("media/logo_b.png"), false, 1),
+        (words, None, false, 1),
+        (words, Some("missing"), false, 1),
+        (words, Some("media/logo_a.png"), true, 1),
+    ] {
+        let earlier_break = |rid: &str| {
+            let mark = if inserted {
+                "<w:rPr><w:ins w:id='2' w:author='a' w:date='2001-02-03T04:05:06Z'/></w:rPr>"
+            } else {
+                ""
+            };
+            format!(
+                "<w:p><w:pPr>{mark}<w:sectPr><w:headerReference r:id='{rid}'/><w:pgSz/></w:sectPr></w:pPr></w:p>"
+            )
+        };
+        let mut out = package("<w:body/>");
+        out.set_part("word/media/logo_a.png", vec![1, 2, 3]);
+        out.set_part("word/media/logo_b.png", vec![3, 2, 1]);
+        let logo = out.add_document_relationship(
+            "word/header1.xml",
+            &format!("{REL}image"),
+            "media/logo_a.png",
+        );
+        out.set_part(
+            "word/header1.xml",
+            xml("hdr", &format!("{words}{}", picture(&logo))).into_bytes(),
+        );
+        let image = last_image.map(|target| {
+            out.add_document_relationship("word/header2.xml", &format!("{REL}image"), target)
+        });
+        let last_story = match image {
+            Some(id) => format!("{last_words}{}", picture(&id)),
+            None if last_image.is_some() => format!("{last_words}{}", picture("missing")),
+            None => last_words.to_string(),
+        };
+        let last_story_xml = xml("hdr", &last_story);
+        out.set_part("word/header2.xml", last_story_xml.as_bytes().to_vec());
+        // The last section's story is the original's; the first section's
+        // part is the revision's copy of it, which the original lacks.
+        let mut original = package("<w:body/>");
+        original.set_part("word/header2.xml", last_story_xml.into_bytes());
+        let first = out.add_document_relationship(MAIN, &format!("{REL}header"), "header1.xml");
+        let own = out.add_document_relationship(MAIN, &format!("{REL}header"), "header2.xml");
+        out.set_part(
+            MAIN,
+            xml(
+                "document",
+                &format!(
+                    "<w:body>{}<w:sectPr><w:headerReference r:id='{own}'/><w:pgSz/></w:sectPr></w:body>",
+                    earlier_break(&first)
+                ),
+            )
+            .into_bytes(),
+        );
+        let revised = package("<w:body><w:sectPr/></w:body>");
+        let mut dom = Dom::new();
+        let r = root(&mut dom, &out.part_string(MAIN).unwrap());
+        mac_strip_inherited_final_header_footer(&mut dom, r, &out, MAIN, &original, &revised);
+        let body = child(&dom, r, "body");
+        assert_eq!(
+            dom.elements(child(&dom, body, "sectPr"), Some(&W::header_reference()))
+                .len(),
+            expected,
+            "{last_story}"
+        );
+    }
+    // Two of the original's own parts are two stories although they read
+    // alike (census p20: the revision drops each of the original's three
+    // letterheads, and Word keeps a reference to each).
+    let mut out = package("<w:body/>");
+    out.set_part("word/header1.xml", hdr("Alike"));
+    out.set_part("word/header2.xml", hdr("Alike"));
+    let first = out.add_document_relationship(MAIN, &format!("{REL}header"), "header1.xml");
+    let own = out.add_document_relationship(MAIN, &format!("{REL}header"), "header2.xml");
+    out.set_part(
+        MAIN,
+        xml(
+            "document",
+            &format!(
+                "<w:body>{}<w:sectPr><w:headerReference r:id='{own}'/><w:pgSz/></w:sectPr></w:body>",
+                deleted_break(&first)
+            ),
+        )
+        .into_bytes(),
+    );
+    let revised = package("<w:body><w:sectPr/></w:body>");
+    let mut dom = Dom::new();
+    let r = root(&mut dom, &out.part_string(MAIN).unwrap());
+    mac_strip_inherited_final_header_footer(&mut dom, r, &out, MAIN, &out, &revised);
+    let body = child(&dom, r, "body");
+    assert_eq!(
+        dom.elements(child(&dom, body, "sectPr"), Some(&W::header_reference()))
+            .len(),
+        1,
+        "the original's last section keeps its own story"
+    );
+    // A page-number story a deleted break shows is the one #1833 moves off
+    // deleted breaks (`move_page_story_to_final_section`, when the redline
+    // deletes a table row). The last section keeps its own reference to it,
+    // or that pass pulls the deleted break's off and the first section
+    // loses the story. Without a deleted row, or without a page field, the
+    // last section inherits as usual.
+    let page_number = "<w:p><w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+    let deleted_row = "<w:tbl><w:tr><w:trPr><w:del w:id='3' w:author='a' w:date='2001-02-03T04:05:06Z'/></w:trPr><w:tc><w:p/></w:tc></w:tr></w:tbl>";
+    for (closing, body, expected) in [
+        (page_number, deleted_row, 1),
+        (page_number, "", 0),
+        ("<w:p><w:r><w:t>No field</w:t></w:r></w:p>", deleted_row, 0),
+    ] {
+        let has_row = !body.is_empty();
+        let mut out = package("<w:body/>");
+        out.set_part(
+            "word/footer1.xml",
+            xml(
+                "ftr",
+                &format!("<w:p><w:r><w:t>Page </w:t></w:r></w:p>{closing}"),
+            )
+            .into_bytes(),
+        );
+        let id = out.add_document_relationship(MAIN, &format!("{REL}footer"), "footer1.xml");
+        out.set_part(
+            MAIN,
+            xml(
+                "document",
+                &format!(
+                    "<w:body>{body}<w:p><w:pPr><w:rPr><w:del w:id='1' w:author='a' w:date='2001-02-03T04:05:06Z'/></w:rPr><w:sectPr><w:footerReference r:id='{id}'/><w:pgSz/></w:sectPr></w:pPr></w:p><w:sectPr><w:footerReference r:id='{id}'/><w:pgSz/></w:sectPr></w:body>"
+                ),
+            )
+            .into_bytes(),
+        );
+        let revised = package("<w:body><w:sectPr/></w:body>");
+        let mut dom = Dom::new();
+        let r = root(&mut dom, &out.part_string(MAIN).unwrap());
+        mac_strip_inherited_final_header_footer(&mut dom, r, &out, MAIN, &out, &revised);
+        let body = child(&dom, r, "body");
+        assert_eq!(
+            dom.elements(child(&dom, body, "sectPr"), Some(&W::footer_reference()))
+                .len(),
+            expected,
+            "deleted row: {has_row}; story: {closing}"
+        );
+    }
+    // A redline of one section has nothing to inherit from.
+    let out =
+        package("<w:body><w:sectPr><w:headerReference r:id='x'/><w:pgSz/></w:sectPr></w:body>");
+    let revised = package("<w:body><w:sectPr/></w:body>");
+    let mut dom = Dom::new();
+    let r = root(&mut dom, &out.part_string(MAIN).unwrap());
+    let before = dom.serialize_element(r);
+    mac_strip_inherited_final_header_footer(&mut dom, r, &out, MAIN, &out, &revised);
+    assert_eq!(dom.serialize_element(r), before);
 }
 
 #[test]

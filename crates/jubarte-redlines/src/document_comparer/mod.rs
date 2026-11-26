@@ -788,11 +788,26 @@ fn compare_documents_impl(
         adopt_revised_header_footer(&mut dom, result_root, &pkg2, &mut out, &main1, settings);
         // Word inheritance: drop body-final HF slots already set on an earlier
         // mid-section break (dual chrome otherwise). Mid multi-section copies stay.
-        strip_final_sectpr_inherited_header_footer(
-            &mut dom,
-            result_root,
-            &final_header_footer_slots(&pkg2),
-        );
+        if settings.word_platform == WordPlatform::Windows {
+            strip_final_sectpr_inherited_header_footer(
+                &mut dom,
+                result_root,
+                &final_header_footer_slots(&pkg2),
+            );
+        } else {
+            // #167: Mac Word keeps a story of its own on the last section
+            // when an earlier section shows another (the original's merged
+            // header beside the revision's inserted break), and drops it
+            // when the revision has one section.
+            mac_strip_inherited_final_header_footer(
+                &mut dom,
+                result_root,
+                &out,
+                &main1,
+                &pkg1,
+                &pkg2,
+            );
+        }
     }
     if needs_unmerged_section_story_cleanup(settings) {
         strip_final_a_only_deleted_break_stories(&mut dom, result_root, &out, &pkg2, &main1);
