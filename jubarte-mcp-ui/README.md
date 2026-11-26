@@ -45,11 +45,12 @@ serialized UTF-8 preview response must each fit 2 MiB. Documents above a
 preview budget remain available through `docx_text`.
 
 Automatic discovery uses descriptor-relative, no-follow directory traversal
-where available. Otherwise it scans by path, checking each folder's real
-path before and after listing and dropping its entries if it has left root.
-Each file's real path must also be inside root; file links are skipped.
-A swap between those checks can expose names, sizes and dates only. It cannot
-read content, because reads go through the native root capability. Directory
+where available. Otherwise it scans by path, checking each folder's identity
+and containment before and after listing. Every non-link entry must still
+exist inside root with the identity seen during the scan before any entries
+from that folder are published or traversed. A mismatch drops the whole
+folder and marks the result incomplete; file links are skipped. Content
+reads go through the native root capability. Directory
 or entry permission errors mark a discovery result as incomplete
 (`truncated: true`), while files deleted during enumeration are skipped.
 

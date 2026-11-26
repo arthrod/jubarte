@@ -316,10 +316,18 @@ def _scan(root: Path, top: int | None, rel: str) -> Generator[Any]:
     duplicate and never closes it."""
     if top is None:
         folder = root / rel
-        if not folder.resolve().is_relative_to(root):
+        if not folder.resolve(strict=True).is_relative_to(root):
+            raise NotADirectoryError(rel)
+        before = os.stat(folder, follow_symlinks=False)
+        if not stat.S_ISDIR(before.st_mode):
             raise NotADirectoryError(rel)
         with os.scandir(folder) as it:
             yield it
+        after = os.stat(folder, follow_symlinks=False)
+        if (before.st_dev, before.st_ino) != (after.st_dev, after.st_ino) or not folder.resolve(
+            strict=True
+        ).is_relative_to(root):
+            raise NotADirectoryError(rel)
         return
     fd = _open_below(top, rel)
     if fd is None:
@@ -340,10 +348,11 @@ def list_documents(root: Path) -> tuple[list[dict[str, Any]], bool]:
     shut and the walk cannot leave root. Entries are counted as they are
     read, so a wide folder is read only up to the budget. File links are
     skipped; unreadable folders make the result incomplete. Without
-    descriptor traversal, resolve each folder before and after scanning,
-    dropping its entries if it leaves root, and check each file's real path.
-    A swap between checks can still expose names, sizes and dates only;
-    content reads use the native root capability."""
+    descriptor traversal, check folder identity and containment before and
+    after scanning, then strictly resolve and match every non-link entry's
+    identity before publishing any of that folder's entries. A mismatch
+    drops the whole folder and marks the listing incomplete. Content reads
+    use the native root capability."""
     files: list[dict[str, Any]] = []
     visits = 0
     truncated = False
@@ -367,16 +376,32 @@ def list_documents(root: Path) -> tuple[list[dict[str, Any]], bool]:
                             spent = True
                             break
                         try:
-                            entries.append((entry.name, entry.stat(follow_symlinks=False)))
+                            # Windows DirEntry.stat may report zero device/inode
+                            # fields; os.stat supplies the identity for the fallback.
+                            st = (
+                                os.stat(root / rel / entry.name, follow_symlinks=False)
+                                if top is None
+                                else entry.stat(follow_symlinks=False)
+                            )
+                            entries.append((entry.name, st))
                         except FileNotFoundError:
                             # Gone since enumeration: there is no longer a file to list.
                             continue
                         except OSError:
                             truncated = True
                             continue
-                if top is None and not (root / rel).resolve().is_relative_to(root):
-                    truncated = True
-                    continue
+                if top is None:
+                    # Validate the entire batch before exposing metadata or queuing
+                    # children: a swap-back restores the folder, not its entries.
+                    for name, st in entries:
+                        if stat.S_ISLNK(st.st_mode):
+                            continue
+                        path = root / rel / name
+                        if not path.resolve(strict=True).is_relative_to(root):
+                            raise NotADirectoryError(rel)
+                        current = os.stat(path, follow_symlinks=False)
+                        if (st.st_dev, st.st_ino, st.st_mode) != (current.st_dev, current.st_ino, current.st_mode):
+                            raise NotADirectoryError(rel)
             except OSError:
                 truncated = True
                 continue
@@ -391,14 +416,6 @@ def list_documents(root: Path) -> tuple[list[dict[str, Any]], bool]:
                     else:
                         truncated = True
                 elif stat.S_ISREG(st.st_mode) and name.lower().endswith(".docx"):
-                    if top is None:
-                        try:
-                            if not (root / path).resolve().is_relative_to(root):
-                                truncated = True
-                                continue
-                        except OSError:
-                            truncated = True
-                            continue
                     if len(files) >= _LIST_FILES:
                         files.sort(key=lambda f: f["path"])
                         return files, True

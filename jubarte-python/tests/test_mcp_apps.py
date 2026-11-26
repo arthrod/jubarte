@@ -508,6 +508,94 @@ def test_listing_fallback_refuses_a_swap_after_containment_check(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("entry_kind", ["missing", "file", "directory"])
+def test_listing_fallback_refuses_swap_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry_kind: str) -> None:
+    """K53: restored paths must not authorize cached outside entry metadata."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    (root / "sub").mkdir(parents=True)
+    outside.mkdir()
+    # An earlier valid entry must also be discarded when the folder fails.
+    (root / "sub" / "a.docx").write_bytes(b"inside")
+    (outside / "a.docx").hardlink_to(root / "sub" / "a.docx")
+    if entry_kind == "directory":
+        (outside / "private.docx").mkdir()
+        (root / "sub" / "private.docx").mkdir()
+        (root / "sub" / "private.docx" / "child.docx").write_bytes(b"inside")
+    else:
+        (outside / "private.docx").write_bytes(b"outside")
+        if entry_kind == "file":
+            (root / "sub" / "private.docx").write_bytes(b"inside")
+    real_scandir = os.scandir
+
+    class SwapBackScan:
+        def __enter__(self) -> Any:
+            (root / "sub").rename(root / "saved")
+            (root / "sub").symlink_to(outside, target_is_directory=True)
+            self.it = real_scandir(root / "sub")
+            return self.it
+
+        def __exit__(self, *exc: Any) -> None:
+            self.it.close()
+            (root / "sub").unlink()
+            (root / "saved").rename(root / "sub")
+
+    monkeypatch.setattr(server, "_FD_WALK", False)
+    monkeypatch.setattr(
+        os, "scandir", lambda target: SwapBackScan() if target == root / "sub" else real_scandir(target)
+    )
+    assert server.list_documents(root) == ([], True)
+
+
+@pytest.mark.integration
+def test_listing_fallback_refuses_replaced_empty_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even an empty scan is incomplete when the directory identity changes."""
+    (tmp_path / "sub").mkdir()
+    real_scandir = os.scandir
+
+    class ReplaceOnExit:
+        def __enter__(self) -> Any:
+            self.it = real_scandir(tmp_path / "sub")
+            return self.it
+
+        def __exit__(self, *exc: Any) -> None:
+            self.it.close()
+            (tmp_path / "sub").rename(tmp_path / "saved")
+            (tmp_path / "sub").mkdir()
+
+    monkeypatch.setattr(server, "_FD_WALK", False)
+    monkeypatch.setattr(
+        os, "scandir", lambda target: ReplaceOnExit() if target == tmp_path / "sub" else real_scandir(target)
+    )
+    assert server.list_documents(tmp_path) == ([], True)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("location", ["inside", "outside"])
+def test_listing_fallback_scan_refuses_directory_links(tmp_path: Path, location: str) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    target = root / "target" if location == "inside" else tmp_path / "outside"
+    target.mkdir()
+    (root / "sub").symlink_to(target, target_is_directory=True)
+    with pytest.raises(NotADirectoryError), server._scan(root, None, "sub"):
+        pytest.fail("directory link reached enumeration")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("descriptor_walk", [False, True])
+def test_listing_marks_depth_limit_incomplete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, descriptor_walk: bool
+) -> None:
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "a.docx").write_bytes(b"inside")
+    monkeypatch.setattr(server, "_FD_WALK", descriptor_walk)
+    monkeypatch.setattr(server, "_LIST_DEPTH", 1)
+    files, truncated = server.list_documents(tmp_path)
+    assert [f["path"] for f in files] == ["a.docx"]
+    assert truncated is True
+
+
+@pytest.mark.integration
 def test_listing_marks_an_unreadable_child_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """K56: a readable result does not make a skipped directory complete."""
     import contextlib
