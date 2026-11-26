@@ -843,6 +843,45 @@ def test_docx_image_refuses_an_unknown_id_a_path_outside_and_a_picture_too_big(
     assert big.is_error and "too large" in big.content[0].text
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("size", [8_388_607, 8_388_608, 8_388_609])
+def test_docx_image_limit_counts_decoded_bytes(tmp_path: Path, size: int) -> None:
+    """K123: padding must not reject pictures at or just below 8 MiB."""
+    import base64
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    # A deterministic, valid one-pixel PNG. An ancillary text chunk sets its
+    # exact byte length without relying on random pixels or compression ratios.
+    header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    pixels = chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00"))
+    end = chunk(b"IEND", b"")
+    fixed = b"\x89PNG\r\n\x1a\n" + header
+    text_size = size - len(fixed + pixels + end) - 12
+    picture = fixed + chunk(b"tEXt", b"Comment\x00" + b"x" * (text_size - 8)) + pixels + end
+    assert len(picture) == size
+    payload = base64.b64encode(picture).decode()
+    docx = _native.markdown_to_docx(f"![boundary](data:image/png;base64,{payload})\n")
+    data = bytes(docx[0] if isinstance(docx, tuple) else docx)
+    # Confirm the engine preserved the fixture before exercising the limit.
+    markdown = _native.read_view(data, page_markers=False)[0]
+    assert server._image_definition(markdown, "image1") == ("image/png", payload)
+    (tmp_path / "boundary.docx").write_bytes(data)
+
+    (result,) = call(tmp_path, ("docx_image", {"path": "boundary.docx", "id": "image1"}))
+    if size > 8 * 1024 * 1024:
+        assert result.is_error
+        assert "too large" in result.content[0].text
+    else:
+        assert not result.is_error, result.content[0].text
+        (content,) = result.content
+        assert content.type == "image" and content.mime_type == "image/png"
+        assert base64.b64decode(content.data, validate=True) == picture
+
+
 def test_docx_image_ignores_a_definition_inside_code(tmp_path: Path) -> None:
     # The shape inside a fence is the document's text, not a picture (#31).
     literal = "[image1]: <data:image/png;base64,QUJD>"

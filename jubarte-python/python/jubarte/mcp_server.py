@@ -812,7 +812,7 @@ def build_server(*, root: Path) -> MCPServer:
         if found is None:
             raise ToolError(f"no picture {id} in {Path(path).name}")
         mime, payload = found
-        if len(payload) * 3 // 4 > _IMAGE_LIMIT:
+        if len(payload) * 3 // 4 - payload[-2:].count("=") > _IMAGE_LIMIT:
             raise ToolError(f"picture {id} is too large to send")
         return CallToolResult(content=[ImageContent(type="image", data=payload, mime_type=mime)])
 
