@@ -2409,3 +2409,52 @@ def test_r7_oversized_reply_is_bounded(tmp_path: Path, monkeypatch: pytest.Monke
         assert "hi" in good.content[0].text
         with _server._WORKER_LOCK:
             _server._stop_all_locked()
+
+
+@pytest.mark.integration
+def test_r7_sigkill_midcall_reports_crash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 4: a worker killed mid-call reports a crash, then recovers."""
+    import os as _os
+    import threading as _threading
+    import time as _time
+    from xml.sax.saxutils import escape as _escape
+
+    import jubarte.mcp_server as _server
+
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "30")
+    monkeypatch.delenv("JUBARTE_MCP_WORKERS", raising=False)
+    t = _escape("word " * (1024 * 1024 // 5))
+    (tmp_path / "slow.docx").write_bytes(
+        package(f"<w:p><w:pPr/><w:r><w:t>{t}</w:t></w:r></w:p>")
+    )
+    (tmp_path / "small.docx").write_bytes(make_document("hello"))
+    with _within():
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
+        pids = _server._worker_pids()
+        assert pids, "no worker after warm call"
+        outcome: dict[str, object] = {}
+
+        def run_slow() -> None:
+            start = _time.monotonic()
+            (result,) = call(tmp_path, ("docx_text", {"path": "slow.docx"}))
+            outcome["elapsed"] = round(_time.monotonic() - start, 3)
+            outcome["err"] = result.is_error
+            outcome["text"] = result.content[0].text
+
+        th = _threading.Thread(target=run_slow)
+        th.start()
+        _time.sleep(0.5)
+        for pid in _server._worker_pids():
+            with _os.popen(f"kill -9 {pid}"):
+                pass
+        th.join(30)
+        assert not th.is_alive(), outcome
+    assert outcome["err"] is True, outcome
+    text = str(outcome["text"])
+    assert "crashed" in text, text[:200]
+    assert len(text.strip()) > len("crashed"), text[:200]
+    with _within():
+        (recovered,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+    assert not recovered.is_error, recovered.content[0].text[:200]
+    assert "hello" in recovered.content[0].text

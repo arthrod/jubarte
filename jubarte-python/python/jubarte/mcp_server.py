@@ -458,6 +458,16 @@ def _stop_worker_locked() -> None:
     _stop_all_locked()
 
 
+def _crash_message(name: str, proc: Any) -> str:
+    """A dead worker says so: name the crash and its exit code (finding 4)."""
+    code: Any = None
+    try:
+        code = proc.exitcode if proc is not None else None
+    except Exception:
+        code = None
+    return f"{name} engine worker crashed (exit code {code})"
+
+
 def _worker_pids() -> list[int]:
     """Live worker pids (best effort)."""
     with _WORKER_LOCK:
@@ -553,20 +563,24 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
                 pass
             with _WORKER_LOCK:
                 _drop_worker_locked(proc, conn)
-            raise ToolError(f"{name} engine worker crashed")
+            raise ToolError(_crash_message(name, proc))
     try:
         cap = _reply_cap_bytes()
         raw = conn.recv_bytes(maxlength=cap + _REPLY_MARGIN)
     except Exception as exc:
         with _WORKER_LOCK:
             _drop_worker_locked(proc, conn)
+        if isinstance(exc, _mp.BufferTooShort):
+            raise ToolError(_reply_too_large_message(cap)) from exc
+        if isinstance(exc, (EOFError, ConnectionResetError, BrokenPipeError)):
+            raise ToolError(_crash_message(name, proc)) from exc
         raise ToolError(f"{name} engine worker failed: {exc}") from exc
     try:
         got_seq, ok, payload = pickle.loads(raw)
     except Exception as exc:
         with _WORKER_LOCK:
             _drop_worker_locked(proc, conn)
-        raise ToolError(f"{name} engine worker failed: {exc}") from exc
+        raise ToolError(_crash_message(name, proc)) from exc
     if time.monotonic() > end:
         # The deadline covers the whole call: poll, read, and decode.
         with _WORKER_LOCK:
