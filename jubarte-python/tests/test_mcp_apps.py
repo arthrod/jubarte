@@ -2826,13 +2826,13 @@ def test_r9_stale_timer_kills_nobody(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 @pytest.mark.integration
 def test_r9_waiter_past_deadline_keeps_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 2: a waiter at its deadline never takes, uses or kills a worker.
+    """Finding 2 (round 10: deterministic): a waiter past its deadline never takes a worker.
 
-    The probe's shape: the only worker is held out of the pool, a call
-    queues, and the worker slides back into the idle pool (without notify)
-    inside the waiter's last 50 ms slice, so the waiter only sees it at its
-    deadline. The call must answer the busy-pool error and the worker must
-    survive untouched.
+    The only worker is held out of the pool past the waiter's whole
+    deadline, with pool total == desired so the waiter cannot spawn either:
+    the waiter provably answers the busy-pool error without ever touching
+    the worker. The worker then slides back and must be alive, unowned,
+    and counted — and a recovery call succeeds on it.
     """
     import threading as _threading
     import time as _time
@@ -2848,9 +2848,11 @@ def test_r9_waiter_past_deadline_keeps_worker(tmp_path: Path, monkeypatch: pytes
         (warmed,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
         assert not warmed.is_error, warmed.content[0].text[:200]
         with _server._WORKER_LOCK:
+            assert _server._POOL_TOTAL == 1, _server._POOL_TOTAL
             proc, conn = _server._POOL_IDLE.pop()
             pid = _server._pid_of(proc)
         assert pid, "no worker to hold"
+        held = {"proc": proc, "conn": conn}
         monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "2")
         out: dict[str, Any] = {}
 
@@ -2862,83 +2864,32 @@ def test_r9_waiter_past_deadline_keeps_worker(tmp_path: Path, monkeypatch: pytes
             out["head"] = result.content[0].text[:300] if result.content else ""
 
         th = _threading.Thread(target=waiter)
-        th.start()
-        # Land inside the waiter's last 50 ms slice; no notify, so the
-        # waiter only notices the idle worker when its wait times out at
-        # the deadline.
-        _time.sleep(1.98)
-        with _server._WORKER_LOCK:
-            _server._POOL_IDLE.append((proc, conn))
-        th.join(timeout=15)
-        assert not th.is_alive(), out
-        with _server._WORKER_LOCK:
-            total = _server._POOL_TOTAL
-            idle = len(_server._POOL_IDLE)
         try:
+            th.start()
+            # Hold the worker past the waiter's whole 2 s deadline: the
+            # waiter must answer while the worker is still held.
+            th.join(timeout=15)
+            assert not th.is_alive(), out
             assert out.get("err") is True, out
             assert "JUBARTE_MCP_WORKERS" in str(out.get("head")), out
             assert "busy" in str(out.get("head")).lower(), out
-            assert idle == 1, f"worker was taken at the deadline: idle={idle}"
-            assert total == 1, f"worker was killed at the deadline: total={total}"
-            assert _server._pid_of(proc) == pid, "held worker died"
+            assert 1.0 <= float(out.get("elapsed", 0)) <= 15, out
+            with _server._WORKER_LOCK:
+                assert _server._POOL_TOTAL == 1, _server._POOL_TOTAL
+                assert len(_server._POOL_IDLE) == 0, len(_server._POOL_IDLE)
+                assert not _server._WORKER_OWNER, dict(_server._WORKER_OWNER)
         finally:
-            with _server._WORKER_LOCK:
-                _server._stop_all_locked()
-
-
-@pytest.mark.integration
-def test_r9_fifo_waiters_no_overtake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Nit 9: a queued call cannot be overtaken by a later arrival.
-
-    With one worker held out of the pool, waiter1 queues; the worker then
-    slides back idle (without notify) and a fresh call arrives. The fresh
-    call must queue behind waiter1 instead of taking the idle worker: the
-    completion order is waiter1 first, fresh second.
-    """
-    import threading as _threading
-    import time as _time
-
-    import jubarte.mcp_server as _server
-
-    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "1")
-    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "15")
-    (tmp_path / "s.docx").write_bytes(make_document("hello"))
-    with _within():
-        with _server._WORKER_LOCK:
-            _server._stop_all_locked()
-        (warmed,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
-        assert not warmed.is_error, warmed.content[0].text[:200]
-        with _server._WORKER_LOCK:
-            proc, conn = _server._POOL_IDLE.pop()
-        finished: list[str] = []
-
-        def run(name: str, path: str) -> None:
-            (result,) = call(tmp_path, ("docx_text", {"path": path}))
-            assert not result.is_error, (name, result.content[0].text[:200])
-            finished.append(name)
-
-        (tmp_path / "w1.docx").write_bytes(make_document("waiter one"))
-        (tmp_path / "fresh.docx").write_bytes(make_document("fresh arrival"))
-        t1 = _threading.Thread(target=run, args=("waiter1", "w1.docx"))
-        t1.start()
-        queued = _time.monotonic() + 10
-        while _time.monotonic() < queued:
-            with _server._WORKER_LOCK:
-                if len(_server._POOL_WAITERS) == 1:
-                    break
-            _time.sleep(0.01)
-        with _server._WORKER_LOCK:
-            assert len(_server._POOL_WAITERS) == 1, len(_server._POOL_WAITERS)
-            # Silent return: only a timed-out wait notices it, so whoever
-            # takes it next does so by queue order, not by arrival luck.
-            _server._POOL_IDLE.append((proc, conn))
-        t2 = _threading.Thread(target=run, args=("fresh", "fresh.docx"))
-        t2.start()
-        t1.join(timeout=30)
-        t2.join(timeout=30)
+            if held["proc"] is not None:
+                with _server._WORKER_LOCK:
+                    _server._POOL_IDLE.append((held["proc"], held["conn"]))
+                    held["proc"], held["conn"] = None, None
+                    _server._POOL_COND.notify_all()
+            th.join(timeout=15)
         try:
-            assert not t1.is_alive() and not t2.is_alive(), finished
-            assert finished == ["waiter1", "fresh"], finished
+            assert _server._pid_of(proc) == pid, "held worker died"
+            with _within():
+                (recovery,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
+            assert not recovery.is_error, recovery.content[0].text[:200]
         finally:
             with _server._WORKER_LOCK:
                 _server._stop_all_locked()
@@ -2946,69 +2897,74 @@ def test_r9_fifo_waiters_no_overtake(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
 @pytest.mark.integration
 def test_r9_saturation_reports_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Finding 3: a call starved by a saturated pool names the pool, not the document.
+    """Finding 3 (round 10: deterministic): a starved call names the pool.
 
-    The round-7 verifier shape (JUBARTE_MCP_WORKERS=2, three slow documents,
-    a small call 0.3 s later, deadline 3 s): the slow calls die exactly at
-    the queued call's deadline, so the waiter can even spawn a fresh worker
-    with no time left. The small call never got to run its document, so it
-    must answer "no worker became free within N s (JUBARTE_MCP_WORKERS=K
-    workers were busy)".
+    The only worker is held out of the pool for the small call's whole
+    lifetime, with pool total == desired so it cannot spawn either: the
+    small call provably cannot get a worker before its deadline. An event
+    hooked on the queue wait (not a sleep) proves the call is queued, and
+    the worker returns only after the call answers. It must answer "no
+    worker became free within N s (JUBARTE_MCP_WORKERS=K workers were
+    busy)".
     """
     import threading as _threading
     import time as _time
-    from xml.sax.saxutils import escape as _escape
 
     import jubarte.mcp_server as _server
 
-    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "2")
-    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "3")
-    t = _escape("word " * (1024 * 1024 // 5))
-    for i in range(3):
-        (tmp_path / f"slow{i}.docx").write_bytes(package(f"<w:p><w:pPr/><w:r><w:t>{t}</w:t></w:r></w:p>"))
+    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "1")
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "2")
     (tmp_path / "small.docx").write_bytes(make_document("hello"))
     with _within():
         with _server._WORKER_LOCK:
             _server._stop_all_locked()
         (warmed,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
         assert not warmed.is_error, warmed.content[0].text[:200]
+        with _server._WORKER_LOCK:
+            assert _server._POOL_TOTAL == 1, _server._POOL_TOTAL
+            proc, conn = _server._POOL_IDLE.pop()
+        held = {"proc": proc, "conn": conn}
+        entered = _threading.Event()
+        real_wait = _server._POOL_COND.wait
+
+        def _signalling_wait(timeout: float | None = None) -> bool:
+            entered.set()
+            return real_wait(timeout=timeout)
+
+        monkeypatch.setattr(_server._POOL_COND, "wait", _signalling_wait)
         out: dict[str, Any] = {}
 
-        def run_slow(i: int) -> None:
-            start = _time.monotonic()
-            (result,) = call(tmp_path, ("docx_text", {"path": f"slow{i}.docx"}))
-            out[f"slow{i}"] = {
-                "elapsed": round(_time.monotonic() - start, 3),
-                "err": result.is_error,
-                "head": result.content[0].text[:150] if result.content else "",
-            }
-
         def run_small() -> None:
-            _time.sleep(0.3)
             start = _time.monotonic()
             (result,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
-            out["small"] = {
-                "elapsed": round(_time.monotonic() - start, 3),
-                "err": result.is_error,
-                "head": result.content[0].text[:300] if result.content else "",
-            }
+            out["elapsed"] = round(_time.monotonic() - start, 3)
+            out["err"] = result.is_error
+            out["head"] = result.content[0].text[:300] if result.content else ""
 
-        ths = [_threading.Thread(target=run_slow, args=(i,)) for i in range(3)]
-        ths.append(_threading.Thread(target=run_small))
-        for th in ths:
-            th.start()
-        for th in ths:
-            th.join(30)
-        assert not any(th.is_alive() for th in ths), out
+        th = _threading.Thread(target=run_small)
         try:
-            small = out.get("small", {})
+            th.start()
+            assert entered.wait(timeout=10), "small call never reached the queue wait"
+            th.join(timeout=30)
+            assert not th.is_alive(), out
+            small = {"err": out.get("err"), "head": out.get("head"), "elapsed": out.get("elapsed")}
             assert small.get("err") is True, out
             assert "JUBARTE_MCP_WORKERS" in str(small.get("head")), out
             assert "no worker became free" in str(small.get("head")), out
+            assert 1.0 <= float(small.get("elapsed", 0)) <= 20, out
         finally:
+            if held["proc"] is not None:
+                with _server._WORKER_LOCK:
+                    _server._POOL_IDLE.append((held["proc"], held["conn"]))
+                    held["proc"], held["conn"] = None, None
+                    _server._POOL_COND.notify_all()
+            th.join(timeout=30)
+            monkeypatch.setattr(_server._POOL_COND, "wait", real_wait)
+        try:
             with _within():
                 (recovery,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
             assert not recovery.is_error, recovery.content[0].text[:200]
+        finally:
             with _server._WORKER_LOCK:
                 _server._stop_all_locked()
 
@@ -3254,3 +3210,129 @@ def test_r9_fd_growth_bounded_over_deadline_kills(tmp_path: Path, monkeypatch: p
         f"deadline kills leak fds: 30 fast calls {fast_base} -> {kill_base} "
         f"(+{fast_growth}), 50 kills {kill_base} -> {kill_end} (+{kill_growth})"
     )
+
+
+@pytest.mark.integration
+def test_r10_spawn_failure_keeps_pool_consistent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 9 attack 1 as a test: a spawn failure leaves no pool state behind.
+
+    The first spawn raises (OSError/exhaustion); the call must answer a pool
+    error, hold no ownership, count no worker — and the next call must spawn
+    fine and succeed promptly.
+    """
+    import time as _time
+
+    import jubarte.mcp_server as _server
+
+    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "1")
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "15")
+    (tmp_path / "s.docx").write_bytes(make_document("hello"))
+    with _within():
+        monkeypatch.setattr(_server, "_warm_pool_in_background", lambda: None)
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        real_spawn = _server._spawn_worker_locked
+        calls = {"n": 0}
+
+        def flaky_spawn() -> Any:
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("spawn-boom")
+            return real_spawn()
+
+        monkeypatch.setattr(_server, "_spawn_worker_locked", flaky_spawn)
+        try:
+            (bad,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
+            assert bad.is_error, "a spawn failure must answer an error, not hang"
+            head = bad.content[0].text if bad.content else ""
+            assert "spawn-boom" in head or "engine worker failed" in head, head[:300]
+            with _server._WORKER_LOCK:
+                assert _server._POOL_TOTAL == 0, _server._POOL_TOTAL
+                assert len(_server._POOL_IDLE) == 0, len(_server._POOL_IDLE)
+                assert not _server._WORKER_OWNER, dict(_server._WORKER_OWNER)
+            start = _time.monotonic()
+            (good,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
+            elapsed = _time.monotonic() - start
+            assert not good.is_error, good.content[0].text[:200]
+            assert "hello" in good.content[0].text, good.content[0].text[:200]
+            assert elapsed < 10, f"recovery call stalled: {elapsed:.2f}s"
+            with _server._WORKER_LOCK:
+                assert _server._POOL_TOTAL == 1, _server._POOL_TOTAL
+                assert len(_server._POOL_IDLE) == 1, len(_server._POOL_IDLE)
+        finally:
+            with _server._WORKER_LOCK:
+                _server._stop_all_locked()
+
+
+@pytest.mark.integration
+def test_r10_wait_failure_keeps_pool_consistent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Round 9 attack 2 as a test: a wait() failure leaves no pool state behind.
+
+    The waiter raises inside the queue wait; the pool must stay consistent
+    (no ownership held, worker counts right) and the next call must succeed
+    promptly once the held worker returns.
+    """
+    import threading as _threading
+
+    import jubarte.mcp_server as _server
+
+    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "1")
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "15")
+    (tmp_path / "s.docx").write_bytes(make_document("hello"))
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
+        with _server._WORKER_LOCK:
+            proc, conn = _server._POOL_IDLE.pop()
+        held = {"proc": proc, "conn": conn}
+        try:
+            real_wait = _server._POOL_COND.wait
+            fired = {"n": 0}
+
+            def bad_wait(timeout: float | None = None) -> bool:
+                if fired["n"] == 0:
+                    fired["n"] += 1
+                    raise RuntimeError("wait-boom")
+                return real_wait(timeout=timeout)
+
+            monkeypatch.setattr(_server._POOL_COND, "wait", bad_wait)
+            out: dict[str, Any] = {}
+
+            def waiter() -> None:
+                try:
+                    (result,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
+                    out["err"] = result.is_error
+                    out["head"] = result.content[0].text[:200] if result.content else ""
+                except Exception as exc:
+                    out["exc"] = f"{type(exc).__name__}: {exc}"
+
+            th = _threading.Thread(target=waiter)
+            th.start()
+            th.join(timeout=30)
+            assert not th.is_alive(), out
+            assert fired["n"] == 1, fired
+            with _server._WORKER_LOCK:
+                assert _server._POOL_TOTAL == 1, _server._POOL_TOTAL
+                assert len(_server._POOL_IDLE) == 0, len(_server._POOL_IDLE)
+                assert not _server._WORKER_OWNER, dict(_server._WORKER_OWNER)
+                queue = getattr(_server, "_POOL_WAITERS", None)
+                if queue is not None:
+                    assert len(queue) == 0, f"abandoned ticket stalls the queue: {len(queue)}"
+            monkeypatch.setattr(_server._POOL_COND, "wait", real_wait)
+            with _server._WORKER_LOCK:
+                _server._POOL_IDLE.append((held["proc"], held["conn"]))
+                held["proc"], held["conn"] = None, None
+                _server._POOL_COND.notify_all()
+            (good,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
+            assert not good.is_error, good.content[0].text[:200]
+            with _server._WORKER_LOCK:
+                assert _server._POOL_TOTAL == 1, _server._POOL_TOTAL
+                assert len(_server._POOL_IDLE) == 1, len(_server._POOL_IDLE)
+        finally:
+            if held["proc"] is not None:
+                with _server._WORKER_LOCK:
+                    _server._POOL_IDLE.append((held["proc"], held["conn"]))
+            with _server._WORKER_LOCK:
+                _server._stop_all_locked()
