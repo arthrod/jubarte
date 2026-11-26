@@ -364,6 +364,19 @@ def _check_preview_budget(data: bytes, name: str) -> bytes:
     return _admitted_view(data, name)[0]
 
 
+_SHA_LINE = re.compile(r"(?m)^sha256: [0-9a-fA-F]+")
+
+
+def _with_original_sha(markdown: str, original_sha: str) -> str:
+    """The view's frontmatter with the user's file sha, not the rebuild's.
+
+    Admission rebuilds the package with binary stand-ins, so the engine's
+    `read_view` sha is the rebuild's. The frontmatter must name the file
+    the user gave.
+    """
+    return _SHA_LINE.sub(f"sha256: {original_sha}", markdown, count=1)
+
+
 def _image_stand_ins(markdown: str) -> str:
     """`[image1]: <data:image/png;base64,…>` as `[image1]: <image/png, 412 KB>`.
 
@@ -815,7 +828,8 @@ def build_server(*, root: Path) -> MCPServer:
         """
         from . import _native
 
-        p, rebuilt, _data, xml_total = admitted(path)
+        p, rebuilt, data, xml_total = admitted(path)
+        original_sha = engine(lambda: _native.source_sha256(data))
         if xml_total > _TEXT_PAGE_MARKER_LIMIT:
             markdown, warnings = engine(lambda: _native.read_view(rebuilt, source=p.name, page_markers=False))
             notice = (
@@ -823,8 +837,10 @@ def build_server(*, root: Path) -> MCPServer:
                 f"(XML {xml_total // (1024 * 1024)} MiB exceeds "
                 f"page-marker budget {_TEXT_PAGE_MARKER_LIMIT // (1024 * 1024)} MiB); text is complete.\n"
             )
+            markdown = _with_original_sha(markdown, original_sha)
             return notice + _image_stand_ins(markdown) + "".join(f"warning: {w}\n" for w in warnings)
         markdown, warnings = engine(lambda: _native.read_view(rebuilt, source=p.name))
+        markdown = _with_original_sha(markdown, original_sha)
         return _image_stand_ins(markdown) + "".join(f"warning: {w}\n" for w in warnings)
 
     @mcp.tool(annotations=_READ)
@@ -1122,13 +1138,14 @@ def build_server(*, root: Path) -> MCPServer:
         _p, rebuilt, data, _xml_total = admitted(relative(p))
         track = {"tracked": None, "accepted": "accept", "original": "reject"}[view]
         markdown, warnings = engine(lambda: _native.read_view(rebuilt, track_changes=track, page_markers=False))
-        markdown = _image_stand_ins(markdown)
+        original_sha = engine(lambda: _native.source_sha256(data))
+        markdown = _image_stand_ins(_with_original_sha(markdown, original_sha))
         if len(markdown.encode("utf-8")) > _PREVIEW_LIMIT:
             raise ToolError(f"{p.name} is too large to preview or read through MCP; use a smaller document")
         preview = {
             "path": relative(p),
             "name": p.name,
-            "sha256": engine(lambda: _native.source_sha256(data)),
+            "sha256": original_sha,
             "view": view,
             "markdown": markdown,
             "warnings": list(warnings),

@@ -1745,3 +1745,53 @@ def test_r5_corpus_all_read_tools_pass(tmp_path: Path) -> None:
             results = call(tmp_path, *[(t, {"path": doc.name}) for t in tools])
         for tool, result in zip(tools, results):
             assert not result.is_error, (str(doc), tool, result.content[0].text[:200])
+
+
+@pytest.mark.integration
+def test_r5_text_frontmatter_sha_is_original(tmp_path: Path) -> None:
+    """F3: docx_text frontmatter sha256 is the user's file, not the rebuild."""
+    import re as _re
+
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "tests/corpus/fresh_docx_fixtures_and_redlines/docx_lots_of_comments_addition_removal.docx"
+    )
+    data = fixture.read_bytes()
+    (tmp_path / "pictures.docx").write_bytes(data)
+    with _within():
+        (result,) = call(tmp_path, ("docx_text", {"path": "pictures.docx"}))
+        (preview,) = call(tmp_path, ("docx_preview", {"path": "pictures.docx"}))
+    assert not result.is_error, result.content[0].text[:200]
+    assert not preview.is_error, preview.content[0].text[:200]
+    expect = _native.source_sha256(data)
+    found = _re.search(r"(?m)^sha256: ([0-9a-fA-F]+)", result.content[0].text)
+    assert found, result.content[0].text[:500]
+    assert found.group(1) == expect
+    pfound = _re.search(r"(?m)^sha256: ([0-9a-fA-F]+)", preview.structured_content["markdown"])
+    assert pfound, preview.structured_content["markdown"][:500]
+    assert pfound.group(1) == expect
+    assert preview.structured_content["sha256"] == expect
+
+
+@pytest.mark.integration
+def test_r5_gif_picture_keeps_mime(tmp_path: Path) -> None:
+    """F3: a non-PNG picture keeps its MIME type; only the size changes."""
+    import base64 as _b64
+
+    gif = (
+        b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff"
+        b"!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"
+    )
+    uri = _b64.b64encode(gif).decode()
+    raw = _native.markdown_to_docx(f"hi ![p](data:image/gif;base64,{uri})")
+    raw = bytes(raw[0] if isinstance(raw, tuple) else raw)
+    (tmp_path / "g.docx").write_bytes(raw)
+    with _within():
+        (text,) = call(tmp_path, ("docx_text", {"path": "g.docx"}))
+        (preview,) = call(tmp_path, ("docx_preview", {"path": "g.docx"}))
+    assert not text.is_error, text.content[0].text[:200]
+    assert not preview.is_error, preview.content[0].text[:200]
+    assert "[image1]: <image/gif," in text.content[0].text, text.content[0].text[-500:]
+    assert "[image1]: <image/gif," in preview.structured_content["markdown"]
+    assert "base64" not in text.content[0].text
+    assert "base64" not in preview.structured_content["markdown"]
