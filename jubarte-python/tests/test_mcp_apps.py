@@ -2489,3 +2489,92 @@ def test_r7_build_server_warms_a_worker(tmp_path: Path) -> None:
         assert pids, "no worker warmed by build_server"
         with _server._WORKER_LOCK:
             _server._stop_all_locked()
+
+
+# -- round 8: close the last worker gaps -------------------------------------
+
+
+@pytest.mark.integration
+def test_r8_deadline_covers_recv_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 1: a stalled reply read still hits the deadline, then recovers."""
+    import pickle as _pickle
+    import threading as _threading
+    import time as _time
+
+    import jubarte.mcp_server as _server
+
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "3")
+    (tmp_path / "small.docx").write_bytes(make_document("hello"))
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        closed = _threading.Event()
+        captured: dict[str, object] = {}
+        orig_spawn = _server._spawn_worker_locked
+
+        class _FakeProc:
+            exitcode: object = None
+            pid: object = 999999
+
+            def is_alive(self) -> bool:
+                return True
+
+            def terminate(self) -> None:
+                closed.set()
+
+            def kill(self) -> None:
+                closed.set()
+
+            def join(self, timeout: float | None = None) -> None:
+                return None
+
+        class _FakeConn:
+            def send(self, obj: object) -> None:
+                captured["obj"] = obj
+
+            def poll(self, timeout: float | None = None) -> bool:
+                return True
+
+            def recv_bytes(self, maxlength: int | None = None) -> bytes:
+                seq = captured["obj"][0] if "obj" in captured else 1  # type: ignore[index]
+                # Drip-feed for 8 s: long past the 3 s deadline. A close
+                # (the deadline kill) interrupts the stall with EOF.
+                waited = 0.0
+                while waited < 8.0:
+                    if closed.is_set():
+                        raise EOFError("closed")
+                    _time.sleep(0.05)
+                    waited += 0.05
+                return _pickle.dumps((seq, True, ("hello", [])))
+
+            def close(self) -> None:
+                closed.set()
+
+        def _fake_spawn() -> Any:
+            # Called with _WORKER_LOCK held (like the real spawn).
+            _server._POOL_TOTAL += 1
+            proc, conn = _FakeProc(), _FakeConn()
+            _server._POOL_ALL.add(proc)  # type: ignore[arg-type]
+            return proc, conn
+
+        monkeypatch.setattr(_server, "_spawn_worker_locked", _fake_spawn)
+        start = _time.monotonic()
+        (bad,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+        elapsed = _time.monotonic() - start
+        assert bad.is_error, bad.content
+        text = bad.content[0].text
+        assert "3 s" in text, text[:200]
+        assert "#189" in text or "issue #189" in text, text[:200]
+        assert elapsed < 5.0, f"read not deadline-bound: {elapsed:.2f}s: {text[:100]}"
+        # The next call runs on a real worker and succeeds.
+        monkeypatch.setattr(_server, "_spawn_worker_locked", orig_spawn)
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+            _server._POOL_ALL.clear()
+            _server._POOL_TOTAL = 0
+        (tmp_path / "after.docx").write_bytes(make_document("hello after deadline"))
+        (good,) = call(tmp_path, ("docx_text", {"path": "after.docx"}))
+        assert not good.is_error, good.content[0].text[:200]
+        assert "hello after deadline" in good.content[0].text
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()

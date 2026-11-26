@@ -392,7 +392,10 @@ def _spawn_worker_locked() -> tuple[Any, Any]:
 
 
 def _drop_worker_locked(proc: Any, conn: Any) -> None:
-    """Kill one worker and stop counting it; only its own call pays (lock held)."""
+    """Kill one worker and stop counting it; only its own call pays (lock held).
+
+    Idempotent: the deadline timer and the reader can both reach it.
+    """
     global _POOL_TOTAL
     if conn is not None:
         try:
@@ -409,8 +412,9 @@ def _drop_worker_locked(proc: Any, conn: Any) -> None:
                     proc.join(timeout=1)
         except Exception:
             pass
-        _POOL_ALL.discard(proc)
-        _POOL_TOTAL = max(0, _POOL_TOTAL - 1)
+        if proc in _POOL_ALL:
+            _POOL_ALL.discard(proc)
+            _POOL_TOTAL = max(0, _POOL_TOTAL - 1)
     _POOL_COND.notify_all()
 
 
@@ -585,16 +589,49 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
                 _drop_worker_locked(proc, conn)
             raise ToolError(_crash_message(name, proc))
     cap = _reply_cap_bytes()
+    # The deadline covers the read too: arm a kill for the remaining time
+    # before blocking in recv_bytes(). A stalled worker (header sent, body
+    # drip-fed) would otherwise block past the deadline. The kill closes
+    # the pipe, so the blocked read returns with EOF/OSError, which maps
+    # to the deadline error below, not to "crashed".
+    remaining = end - time.monotonic()
+    if remaining <= 0:
+        with _WORKER_LOCK:
+            if proc in _POOL_ALL:
+                _drop_worker_locked(proc, conn)
+        raise ToolError(_deadline_message(name, deadline))
+    timed_out = threading.Event()
+
+    def _kill_on_timeout() -> None:
+        timed_out.set()
+        with contextlib.suppress(Exception):
+            with _WORKER_LOCK:
+                if proc in _POOL_ALL:
+                    _drop_worker_locked(proc, conn)
+
+    timer = threading.Timer(remaining, _kill_on_timeout)
+    timer.daemon = True
+    timer.start()
     try:
         raw = conn.recv_bytes(maxlength=cap + _REPLY_MARGIN)
     except Exception as exc:
         with _WORKER_LOCK:
-            _drop_worker_locked(proc, conn)
+            if proc in _POOL_ALL:
+                _drop_worker_locked(proc, conn)
+        if timed_out.is_set():
+            raise ToolError(_deadline_message(name, deadline)) from exc
         if isinstance(exc, _mp.BufferTooShort):
             raise ToolError(_reply_too_large_message(cap)) from exc
         if isinstance(exc, (EOFError, ConnectionResetError, BrokenPipeError)):
             raise ToolError(_crash_message(name, proc)) from exc
         raise ToolError(f"{name} engine worker failed: {exc}") from exc
+    finally:
+        timer.cancel()
+    if timed_out.is_set():
+        with _WORKER_LOCK:
+            if proc in _POOL_ALL:
+                _drop_worker_locked(proc, conn)
+        raise ToolError(_deadline_message(name, deadline))
     try:
         got_seq, ok, payload = pickle.loads(raw)
     except Exception as exc:
