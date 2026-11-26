@@ -953,3 +953,12 @@ def test_docx_image_refuses_a_document_changed_since_its_preview(tmp_path: Path)
     _two_pictures(tmp_path)  # new random pixels: a different file
     (stale,) = call(tmp_path, ("docx_image", {"path": "p.docx", "id": "image1", "sha256": sha}))
     assert stale.is_error and "changed" in stale.content[0].text
+
+
+@pytest.mark.parametrize(("payload", "size"), [("", 0), ("QQ==", 1), ("QUI=", 2), ("QUJD", 3), ("QUJDRA==", 4)])
+def test_decoded_size_is_the_one_size_both_the_stand_in_and_docx_image_use(payload: str, size: int) -> None:
+    import base64
+
+    from jubarte import mcp_server
+
+    assert mcp_server._decoded_size(payload) == size == len(base64.b64decode(payload))

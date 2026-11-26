@@ -119,6 +119,15 @@ def _outside_code(markdown: str) -> Generator[tuple[str, bool], None, None]:
         yield line, False
 
 
+def _decoded_size(payload: str) -> int:
+    """The byte count a standard base64 payload decodes to.
+
+    One formula for the preview's stand-in and docx_image's limit, so the size the
+    card advertises is the size the tool checks (#120 K123).
+    """
+    return len(payload) * 3 // 4 - payload[-2:].count("=")
+
+
 def _image_stand_ins(markdown: str) -> str:
     """`[image1]: <data:image/png;base64,…>` as `[image1]: <image/png, 412 KB>`.
 
@@ -127,7 +136,7 @@ def _image_stand_ins(markdown: str) -> str:
 
     def stand_in(found: re.Match[str]) -> str:
         payload = found.group(3)
-        size = len(payload) * 3 // 4 - payload[-2:].count("=")
+        size = _decoded_size(payload)
         pixels = _raster_size(found.group(2), payload)
         extent = f", {pixels[0]}x{pixels[1]} px" if pixels else ""
         return f"{found.group(1)}<{found.group(2)}, {round(size / 1024)} KB{extent}>"
@@ -812,7 +821,7 @@ def build_server(*, root: Path) -> MCPServer:
         if found is None:
             raise ToolError(f"no picture {id} in {Path(path).name}")
         mime, payload = found
-        if len(payload) * 3 // 4 - payload[-2:].count("=") > _IMAGE_LIMIT:
+        if _decoded_size(payload) > _IMAGE_LIMIT:
             raise ToolError(f"picture {id} is too large to send")
         return CallToolResult(content=[ImageContent(type="image", data=payload, mime_type=mime)])
 
