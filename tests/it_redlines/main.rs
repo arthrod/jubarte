@@ -60,6 +60,7 @@ mod m165_replaced_tail_keeps_deleted_block;
 mod m16_relationship_ids;
 mod m1709_dangling_story_relationship;
 mod m171_final_mark_pairs;
+mod m173_missing_ppr_default;
 mod m17_replace_order;
 mod m18_ppr_first;
 mod m1914_merged_row_widths;
