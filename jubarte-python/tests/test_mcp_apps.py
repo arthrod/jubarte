@@ -2615,3 +2615,42 @@ def test_r8_pool_wait_counts_against_deadline(tmp_path: Path, monkeypatch: pytes
         assert "busy" in text.lower(), text[:300]
         with _server._WORKER_LOCK:
             _server._stop_all_locked()
+
+
+def test_r8_sigterm_handler_only_from_main(tmp_path: Path) -> None:
+    """Finding 3: build_server and worker spawn install no signal handlers."""
+    import signal as _signal
+    import time as _time
+
+    import jubarte.mcp_server as _server
+
+    with _within():
+        previous = _signal.getsignal(_signal.SIGTERM)
+        old_flag = _server._SHUTDOWN_INSTALLED
+        old_sig_flag = getattr(_server, "_SIGTERM_INSTALLED", False)
+        try:
+            _signal.signal(_signal.SIGTERM, _signal.SIG_DFL)
+            _server._SHUTDOWN_INSTALLED = False
+            if hasattr(_server, "_SIGTERM_INSTALLED"):
+                _server._SIGTERM_INSTALLED = False
+            before = _signal.getsignal(_signal.SIGTERM)
+            with _server._WORKER_LOCK:
+                _server._stop_all_locked()
+            _server.build_server(root=tmp_path)
+            # Let the background warm thread run its spawn, if any.
+            _time.sleep(1.0)
+            (tmp_path / "s.docx").write_bytes(make_document("hi"))
+            (result,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
+            assert not result.is_error, result.content[0].text[:200]
+            after = _signal.getsignal(_signal.SIGTERM)
+            assert after == before, f"build_server/spawn changed SIGTERM: {before!r} -> {after!r}"
+        finally:
+            with _server._WORKER_LOCK:
+                _server._stop_all_locked()
+            _server._SHUTDOWN_INSTALLED = old_flag
+            if hasattr(_server, "_SIGTERM_INSTALLED"):
+                _server._SIGTERM_INSTALLED = old_sig_flag
+            try:
+                _signal.signal(_signal.SIGTERM, previous)  # type: ignore[arg-type]
+            except Exception:
+                pass

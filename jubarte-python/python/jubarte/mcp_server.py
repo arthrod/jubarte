@@ -336,13 +336,12 @@ def _pool_size() -> int:
 
 
 def _install_shutdown_hooks() -> None:
-    """Kill the workers on clean shutdown and on SIGTERM (finding 1)."""
+    """Kill idle workers on clean shutdown (atexit only; no signal handlers)."""
     global _SHUTDOWN_INSTALLED
     if _SHUTDOWN_INSTALLED:
         return
     _SHUTDOWN_INSTALLED = True
     import atexit
-    import signal as _signal
 
     def _shutdown() -> None:
         with contextlib.suppress(Exception):
@@ -351,6 +350,19 @@ def _install_shutdown_hooks() -> None:
 
     with contextlib.suppress(Exception):
         atexit.register(_shutdown)
+
+
+_SIGTERM_INSTALLED = False
+
+
+def _install_sigterm_handler() -> None:
+    """Kill the workers on SIGTERM; only `main()` installs this (finding 3)."""
+    global _SIGTERM_INSTALLED
+    if _SIGTERM_INSTALLED:
+        return
+    _SIGTERM_INSTALLED = True
+    import signal as _signal
+
     try:
         previous = _signal.getsignal(_signal.SIGTERM)
     except Exception:
@@ -1664,6 +1676,8 @@ def build_server(*, root: Path) -> MCPServer:
 
 def main(argv: list[str] | None = None) -> int:
     """Serve the tools over stdio until the client closes the stream."""
+    _install_shutdown_hooks()
+    _install_sigterm_handler()
     parser = argparse.ArgumentParser(prog="jubarte-mcp", description=__doc__.splitlines()[0])
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="directory every path must sit under")
     args = parser.parse_args(argv)
