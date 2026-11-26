@@ -468,6 +468,22 @@ def _crash_message(name: str, proc: Any) -> str:
     return f"{name} engine worker crashed (exit code {code})"
 
 
+def _warm_pool_in_background() -> None:
+    """Start one pool worker without blocking server startup (finding 5)."""
+
+    def _warm() -> None:
+        with contextlib.suppress(Exception):
+            with _WORKER_LOCK:
+                if _POOL_TOTAL > 0:
+                    return
+                proc, conn = _spawn_worker_locked()
+                _POOL_IDLE.append((proc, conn))
+                _POOL_COND.notify_all()
+
+    thread = threading.Thread(target=_warm, daemon=True)
+    thread.start()
+
+
 def _worker_pids() -> list[int]:
     """Live worker pids (best effort)."""
     with _WORKER_LOCK:
@@ -1154,6 +1170,7 @@ def _card_html() -> str:
 def build_server(*, root: Path) -> MCPServer:
     """An MCP server whose tools only touch files under ``root``."""
     _install_shutdown_hooks()
+    _warm_pool_in_background()
     root = Path(root).expanduser().resolve()
     from . import _native
 

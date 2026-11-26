@@ -1705,6 +1705,10 @@ def test_r6_single_paragraph_hits_deadline(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "2")
     raw = _r5_single_para_docx(1024)
     (tmp_path / "one.docx").write_bytes(raw)
+    (tmp_path / "warm.docx").write_bytes(make_document("warm"))
+    with _within():
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "warm.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
     start = _time.monotonic()
     with _within():
         (result,) = call(tmp_path, ("docx_text", {"path": "one.docx"}))
@@ -2007,6 +2011,10 @@ def test_r6_bypass_shapes_hit_deadline(tmp_path: Path, monkeypatch: pytest.Monke
 
     monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "2")
     (tmp_path / "one.docx").write_bytes(_r6_bypass_docx(case))
+    (tmp_path / "warm.docx").write_bytes(make_document("warm"))
+    with _within():
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "warm.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
     start = _time.monotonic()
     with _within():
         (result,) = call(tmp_path, (tool, {"path": "one.docx"}))
@@ -2028,6 +2036,10 @@ def test_r6_many_small_paragraphs_hit_deadline(tmp_path: Path, monkeypatch: pyte
     t = _escape(_r6_text(127))
     body = "".join(f"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>" for _ in range(24))
     (tmp_path / "many.docx").write_bytes(package(body))
+    (tmp_path / "warm.docx").write_bytes(make_document("warm"))
+    with _within():
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "warm.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
     start = _time.monotonic()
     with _within():
         (result,) = call(tmp_path, (tool, {"path": "many.docx"}))
@@ -2458,3 +2470,26 @@ def test_r7_sigkill_midcall_reports_crash(tmp_path: Path, monkeypatch: pytest.Mo
         (recovered,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
     assert not recovered.is_error, recovered.content[0].text[:200]
     assert "hello" in recovered.content[0].text
+
+
+@pytest.mark.integration
+def test_r7_build_server_warms_a_worker(tmp_path: Path) -> None:
+    """Finding 5: build_server starts one worker in the background."""
+    import time as _time
+
+    import jubarte.mcp_server as _server
+
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        _server.build_server(root=tmp_path)
+        end = _time.monotonic() + 10
+        pids: list[int] = []
+        while _time.monotonic() < end:
+            pids = _server._worker_pids()
+            if pids:
+                break
+            _time.sleep(0.1)
+        assert pids, "no worker warmed by build_server"
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
