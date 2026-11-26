@@ -34,29 +34,31 @@ changing anything here, rebuild and commit `document.html` with the change.
 
 ## Server budgets and discovery
 
-Before reading via `docx_text`, `docx_view(path)` or `docx_preview`, the
-server admits at most 64 MiB of compressed
-DOCX bytes, 4,096 ZIP entries and 32 MiB of total declared uncompressed
-XML or unknown-part bytes, regardless of extension. Declared binary fonts,
-OLE objects and non-media images have a separate 256 MiB ceiling. Binary
-images under `word/media/` (PNG, JPEG, GIF, BMP, TIFF, WebP, x-emf and x-wmf)
-have aggregate limits of 32 MiB and 256 parts. The available local corpus
-and examples (86 DOCX; benchmark submodule absent) peaked at 136,608 media
-bytes and one picture, leaving over 245 times byte headroom. The native read
-API currently materializes images before Python replaces them with stand-ins;
-these admission limits bound that work. Unknown formats
-and SVG count conservatively as markup. XML named `word/media/main.png`
-still counts when its content type or a relationship identifies its XML
-role. XML and relationship suffixes are case-insensitive. These are input
-budgets, separate from the resulting Markdown size. Before engine work,
-the server bounds content-type and relationship metadata before parsing it.
-Metadata DTDs are refused. The engine still validates the package. Rendered Markdown and the
-serialized UTF-8 preview response must each fit 2 MiB. `docx_text` also
-returns picture stand-ins and limits its UTF-8 text (including warnings) to
-2 MiB. Text uses the same input limits because the native reader currently
-materializes pictures there too. `docx_view(path)` checks admission before
-reading revisions or advertising a preview. A refused document must be made
-smaller outside these MCP tools; switching read tools does not bypass admission.
+Before reading via any read tool (`docx_text`, `docx_view(path)`,
+`docx_preview`, `docx_changes`, `docx_comments`, `docx_validate`,
+`docx_audit`, `docx_inspect`), the server admits at most 64 MiB of
+compressed DOCX bytes, 4,096 ZIP entries, 32 MiB of total declared
+uncompressed XML bytes, and 1 GiB of total declared binary bytes. Which
+side a part falls on is sniffed from its content, never trusted by name
+or declared type: XML is bytes starting with an optional BOM or
+whitespace, then `<`. Every binary part is then replaced in memory by a
+tiny stand-in of the same name — a 1x1 PNG for image-typed parts (the
+reader embeds pictures however small they are), empty bytes for other
+binary parts larger than 1 MiB; small non-image binaries are kept, so
+tools that read them keep their fidelity — while content types and
+relationships are
+kept, so the engine still sees each picture and the picture placeholders
+keep working. Only the first 512 bytes of each part's zip stream are
+sniffed, so a binary part never costs engine work however large it
+declares itself. The available local corpus and examples (86 DOCX;
+benchmark submodule absent) peaked at 136,608 media bytes and one
+picture. These are input budgets, separate from the resulting Markdown
+size. Only the content types are parsed before the engine runs, with
+DTDs refused; relationships are never parsed. The engine still
+validates the package. Rendered Markdown and the serialized UTF-8
+preview response must each fit 2 MiB. `docx_text` also returns picture
+stand-ins. A refused document must be made smaller outside these MCP
+tools; switching read tools does not bypass admission.
 
 Automatic discovery uses descriptor-relative, no-follow directory traversal
 where available. Otherwise it scans by path, checking each folder's identity

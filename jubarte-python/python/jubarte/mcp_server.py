@@ -17,7 +17,6 @@ import argparse
 import contextlib
 import json
 import os
-import posixpath
 import re
 import stat
 import sys
@@ -89,18 +88,23 @@ _VIEW_META = {
 _PREVIEW_LIMIT = 2 * 1024 * 1024
 _TEXT_LIMIT = 2 * 1024 * 1024
 # Admission budgets, independent of the serialized response limit: inspect
-# ZIP metadata before any engine operation. XML and unknown parts share a
-# markup budget regardless of extension. Declared binary fonts, OLE objects
-# and pictures have a separate budget; card pictures get stand-ins.
-# Bound the structural metadata before parsing its types and relationships.
+# ZIP metadata before any engine operation, then rebuild the package in
+# memory with every non-XML part replaced by a tiny stand-in of the same
+# name (a 1x1 PNG for image-typed parts, empty bytes for other binaries
+# over 1 MiB; small non-image binaries are kept). Content is sniffed first
+# and the declared type second: a part counts as XML when its bytes look
+# like XML (optional BOM or whitespace, then `<`) or its content type
+# names XML. Content types and relationships are kept, so the engine still
+# sees each picture (as a 1x1 stand-in) and the picture placeholders keep
+# working.
+# What is still really read is bounded: the compressed size, the entry
+# count, the declared size of the XML parts, and the total declared size
+# of the binary parts (at a high ceiling: they are only streamed to sniff
+# their first bytes, never inflated whole).
 # The engine still validates the package itself.
 _PREVIEW_COMPRESSED_LIMIT = 64 * 1024 * 1024
-_PREVIEW_UNCOMPRESSED_LIMIT = 32 * 1024 * 1024
-_PREVIEW_BINARY_LIMIT = 256 * 1024 * 1024
-# Available corpus/examples: 86 DOCX, at most 136,608 media bytes / one
-# picture. Leave wide headroom, but bound base64 materialization by read_view.
-_PREVIEW_MEDIA_LIMIT = 32 * 1024 * 1024
-_PREVIEW_MEDIA_COUNT = 256
+_PREVIEW_XML_LIMIT = 32 * 1024 * 1024
+_PREVIEW_BINARY_LIMIT = 1024 * 1024 * 1024
 _PREVIEW_ENTRIES = 4096
 # A picture's reference definition as the engine writes it. The card draws a
 # picture as a chip whose tooltip is this address, so it is sent its type and
@@ -114,25 +118,16 @@ class _PreviewXmlBuilder(ElementTree.TreeBuilder):
         raise ValueError("DOCTYPE is not allowed in preview metadata")
 
 
-def _preview_binary_parts(package: zipfile.ZipFile, parts: list[zipfile.ZipInfo]) -> tuple[set[str], set[str]]:
-    """Classify declared binary parts that the package does not also use as XML.
-
-    Call only after the metadata's total declared expansion fits the budget.
-    DTDs are refused so declarations cannot amplify that bound via entities.
-    """
-    if "[Content_Types].xml" not in package.namelist():
-        return set(), set()
-
-    def parse(part: str | zipfile.ZipInfo) -> ElementTree.Element:
-        return ElementTree.fromstring(package.read(part), parser=ElementTree.XMLParser(target=_PreviewXmlBuilder()))
-
-    types = parse("[Content_Types].xml")
-    defaults = {item.get("Extension", "").lower(): item.get("ContentType", "") for item in types.findall("{*}Default")}
-    overrides = {
-        unquote(item.get("PartName", "")).lstrip("/").lower(): item.get("ContentType", "")
-        for item in types.findall("{*}Override")
-    }
-    binary_images = {
+# The stand-in for image-typed binary parts: a 1x1 PNG. An empty image part
+# makes the engine fall back to a `[dN]: drawing:…` shape instead of the
+# `[imageN]: <data:…>` one the placeholders expect; the 1x1 keeps the current
+# output shape (byte-compared against HEAD for a real picture fixture).
+_STAND_IN_PNG = (
+    b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x02\x00\x00\x00\x90wS\xde"
+    b"\x00\x00\x00\x0cIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xa3\x81\x8b\x00\x00\x00\x00IEND\xaeB`\x82"
+)
+_IMAGE_CONTENT_TYPES = frozenset(
+    {
         "image/png",
         "image/jpeg",
         "image/gif",
@@ -142,43 +137,74 @@ def _preview_binary_parts(package: zipfile.ZipFile, parts: list[zipfile.ZipInfo]
         "image/x-emf",
         "image/x-wmf",
     }
-    binary_types = binary_images | {
-        "application/vnd.openxmlformats-officedocument.obfuscatedfont",
-        "application/x-fontdata",
-        "application/vnd.openxmlformats-officedocument.oleobject",
+)
+# How many leading bytes of the zip stream are sniffed. Reading only the
+# head never inflates a whole part, however large it declares itself.
+_SNIFF_BYTES = 512
+# Non-image binary parts at or under this size are kept byte for byte, so
+# tools that read them (validate, comments) keep their fidelity; larger
+# ones become empty. Image-typed parts always become the 1x1 stand-in,
+# because the reader embeds them however small they are.
+_KEEP_BINARY_BYTES = 1024 * 1024
+
+
+def _declared_is_xml(content_type: str) -> bool:
+    """Whether a declared content type names XML, in any form (`*/xml`, `*+xml`).
+
+    A substring is not enough: every OOXML type contains `openxmlformats`.
+    """
+    base = content_type.lower().split(";", 1)[0].strip()
+    return base.endswith("/xml") or base.endswith("+xml")
+
+
+def _sniff_is_xml(sample: bytes) -> bool:
+    """Whether leading bytes look like XML: optional BOM/whitespace, then `<`."""
+    if sample.startswith(b"\xef\xbb\xbf"):
+        sample = sample[3:]
+    stripped = sample.lstrip(b" \t\r\n")
+    if not stripped:
+        # All whitespace so far: treat as XML. Binary rarely leads with 512
+        # spaces, and guessing XML keeps the part on the bounded side.
+        return True
+    return stripped.startswith(b"<")
+
+
+def _image_content_types(package: zipfile.ZipFile) -> tuple[dict[str, str], dict[str, str]]:
+    """Declared content types (DTD-free parse): overrides, then defaults by extension."""
+    try:
+        raw = package.read("[Content_Types].xml")
+    except KeyError:
+        return {}, {}
+    types = ElementTree.fromstring(raw, parser=ElementTree.XMLParser(target=_PreviewXmlBuilder()))
+    defaults = {item.get("Extension", "").lower(): item.get("ContentType", "") for item in types.findall("{*}Default")}
+    overrides = {
+        unquote(item.get("PartName", "")).lstrip("/").lower(): item.get("ContentType", "")
+        for item in types.findall("{*}Override")
     }
-    binaries = set()
-    media = set()
-    for part in parts:
-        name = part.filename.lower()
-        content_type = overrides.get(name, defaults.get(name.rsplit(".", 1)[-1], "")).lower()
-        # Unknown declarations remain conservative. Extensions cannot override
-        # an XML content type, nor can a binary declaration hide XML metadata.
-        if name.endswith((".xml", ".rels")) or content_type not in binary_types:
-            continue
-        binaries.add(name)
-        if name.startswith("word/media/") and content_type in binary_images:
-            media.add(name)
-    for part in parts:
-        if not part.filename.lower().endswith(".rels"):
-            continue
-        # word/_rels/document.xml.rels resolves targets relative to word/.
-        base = posixpath.dirname(posixpath.dirname(part.filename))
-        for rel in parse(part).findall("{*}Relationship"):
-            if rel.get("TargetMode") == "External":
-                continue
-            kind = rel.get("Type", "").rsplit("/", 1)[-1]
-            if kind in {"image", "font", "oleObject", "package", "thumbnail"}:
-                continue
-            target = unquote(rel.get("Target", "").split("#", 1)[0])
-            name = posixpath.normpath(posixpath.join(base, target)).lstrip("/").lower()
-            media.discard(name)
-            binaries.discard(name)
-    return binaries, media
+    return overrides, defaults
 
 
-def _check_preview_budget(data: bytes, name: str) -> None:
-    """Refuse oversized packages before generating their Markdown view."""
+def _admitted_view(data: bytes, name: str, xml_limit: int | None = None) -> tuple[bytes, int]:
+    """The admitted package with its declared XML size.
+
+    The package with every non-XML part replaced by a tiny stand-in (see
+    the admission budgets above), and the total declared size of the parts
+    that counted as XML. A part counts as XML when its first bytes look
+    like XML (optional BOM or whitespace, then `<`) or when its declared
+    content type names XML; the engine parses by declaration, so whatever
+    it could read as markup stays on the bounded side. XML parts are kept
+    byte for byte, image-typed binary parts become a 1x1 PNG (the reader
+    embeds pictures however small they are) and other binary parts larger
+    than 1 MiB become empty; small non-image binaries are kept, so tools
+    that read them keep their fidelity. Names and declared types are kept
+    throughout. Refuses before the engine runs when the compressed size,
+    entry count, declared XML size or declared binary size exceeds its
+    budget.
+    """
+    if xml_limit is None:
+        # Resolved here, not in the signature default, so tests can
+        # monkeypatch the budget and callers need not repeat it.
+        xml_limit = _PREVIEW_XML_LIMIT
     too_large = f"{name} is too large to preview or read through MCP; use a smaller document"
     if len(data) > _PREVIEW_COMPRESSED_LIMIT:
         raise ToolError(too_large)
@@ -187,33 +213,59 @@ def _check_preview_budget(data: bytes, name: str) -> None:
             parts = package.infolist()
             if len(parts) > _PREVIEW_ENTRIES:
                 raise ToolError(too_large)
-            # Bound precisely the metadata we parse before trusting its types.
-            metadata = [
-                part
-                for part in parts
-                if part.filename == "[Content_Types].xml" or part.filename.lower().endswith(".rels")
-            ]
-            if sum(part.file_size for part in metadata) > _PREVIEW_UNCOMPRESSED_LIMIT:
+            try:
+                overrides, defaults = _image_content_types(package)
+            except (ElementTree.ParseError, ValueError) as exc:
+                raise ToolError(f"{name} is not a valid DOCX package") from exc
+            xml_total = 0
+            binary_total = 0
+            kinds: list[tuple[zipfile.ZipInfo, bool, str]] = []
+            for info in parts:
+                if info.filename.endswith("/"):
+                    kinds.append((info, True, ""))
+                    continue
+                try:
+                    with package.open(info) as stream:
+                        sample = stream.read(_SNIFF_BYTES)
+                except (zipfile.BadZipFile, RuntimeError) as exc:
+                    # An unsupported compression method surfaces from read();
+                    # it joins the other open failures below.
+                    raise ToolError(f"{name} is not a valid DOCX package") from exc
+                lowered = info.filename.lower()
+                declared = overrides.get(lowered, defaults.get(lowered.rsplit(".", 1)[-1], ""))
+                is_xml = _sniff_is_xml(sample) or _declared_is_xml(declared)
+                kinds.append((info, is_xml, declared.lower()))
+                if is_xml:
+                    xml_total += info.file_size
+                else:
+                    binary_total += info.file_size
+            if xml_total > xml_limit or binary_total > _PREVIEW_BINARY_LIMIT:
                 raise ToolError(too_large)
-            binaries, media = _preview_binary_parts(package, parts)
-            media_parts = [part for part in parts if part.filename.lower() in media]
-            if (
-                len(media_parts) > _PREVIEW_MEDIA_COUNT
-                or sum(part.file_size for part in media_parts) > _PREVIEW_MEDIA_LIMIT
-            ):
-                raise ToolError(too_large)
-            if (
-                sum(part.file_size for part in parts if part.filename.lower() not in binaries)
-                > _PREVIEW_UNCOMPRESSED_LIMIT
-            ):
-                raise ToolError(too_large)
-            if (
-                sum(part.file_size for part in parts if part.filename.lower() in binaries - media)
-                > _PREVIEW_BINARY_LIMIT
-            ):
-                raise ToolError(too_large)
-    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, ElementTree.ParseError, ValueError) as exc:
+            if binary_total == 0:
+                # Nothing to replace: hand the engine the untouched bytes so
+                # the view (including its sha256) is byte-identical.
+                return data, xml_total
+            out = BytesIO()
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dest:
+                for info, is_xml, declared in kinds:
+                    if info.filename.endswith("/"):
+                        dest.writestr(info.filename, b"")
+                    elif is_xml:
+                        dest.writestr(info.filename, package.read(info))
+                    elif declared in _IMAGE_CONTENT_TYPES or declared.startswith("image/"):
+                        dest.writestr(info.filename, _STAND_IN_PNG)
+                    elif info.file_size <= _KEEP_BINARY_BYTES:
+                        dest.writestr(info.filename, package.read(info))
+                    else:
+                        dest.writestr(info.filename, b"")
+            return out.getvalue(), xml_total
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
         raise ToolError(f"{name} is not a valid DOCX package") from exc
+
+
+def _check_preview_budget(data: bytes, name: str) -> bytes:
+    """Refuse oversized packages before the engine runs; return the admitted view."""
+    return _admitted_view(data, name)[0]
 
 
 def _image_stand_ins(markdown: str) -> str:
@@ -629,6 +681,18 @@ def build_server(*, root: Path) -> MCPServer:
     def missing(feature: str) -> ToolError:
         return ToolError(f"this engine build lacks {feature}; upgrade jubarte-docx")
 
+    def admitted(path: str, xml_limit: int = _PREVIEW_XML_LIMIT) -> tuple[Path, bytes, bytes]:
+        """The contained path, the admitted (rebuilt) bytes and the source bytes.
+
+        Every read tool passes through here before the engine runs, so
+        switching read tools cannot bypass admission.
+        """
+        doc = load(path)
+        p = contained(path)
+        data = doc.to_bytes()
+        rebuilt, _xml_total = _admitted_view(data, p.name, xml_limit)
+        return p, rebuilt, data
+
     @mcp.tool(annotations=_READ)
     def docx_capabilities() -> dict[str, Any]:
         """What this engine build can do: operations, edit kinds, limits, runtime."""
@@ -646,16 +710,13 @@ def build_server(*, root: Path) -> MCPServer:
         """
         from . import _native
 
-        doc = load(path)
-        data = doc.to_bytes()
-        _check_preview_budget(data, Path(path).name)
-        markdown, warnings = engine(lambda: _native.read_view(data, source=Path(path).name))
+        p, rebuilt, _data = admitted(path)
+        markdown, warnings = engine(lambda: _native.read_view(rebuilt, source=p.name))
         text = _image_stand_ins(markdown) + "".join(f"warning: {w}\n" for w in warnings)
         if len(text.encode("utf-8")) > _TEXT_LIMIT:
             raise ToolError(f"{Path(path).name} is too large to read through MCP; use a smaller document")
         return text
 
-    @mcp.tool(annotations=_READ)
     def docx_inspect(path: str) -> dict[str, Any]:
         """The engine snapshot: summary, paragraphs with ids, styles, runs and limitations, stories."""
         doc = load(path)
@@ -922,10 +983,9 @@ def build_server(*, root: Path) -> MCPServer:
                 content=[TextContent(type="text", text=text)],
                 structured_content={"files": files, "truncated": truncated},
             )
-        doc = load(path)
         p = contained(path)
-        _check_preview_budget(doc.to_bytes(), p.name)
-        changes = engine(doc.changes)
+        _p, rebuilt, _data = admitted(relative(p))
+        changes = engine(Document(rebuilt, p.name).changes)
         counts = change_counts(changes)
         summary = ", ".join(f"{n} {k}" for k, n in counts.items() if n) or "no tracked changes"
         return CallToolResult(
@@ -938,12 +998,10 @@ def build_server(*, root: Path) -> MCPServer:
         """The document card's own read (hidden from the model in MCP Apps hosts): Markdown for the paginated reader, move kinds and change counts; `view` accepted or original is the engine's own accept or reject of every change. A model should call docx_text instead."""
         from . import _native
 
-        doc = load(path)
         p = contained(path)
-        data = doc.to_bytes()
-        _check_preview_budget(data, p.name)
+        _p, rebuilt, data = admitted(relative(p))
         track = {"tracked": None, "accepted": "accept", "original": "reject"}[view]
-        markdown, warnings = engine(lambda: _native.read_view(data, track_changes=track, page_markers=False))
+        markdown, warnings = engine(lambda: _native.read_view(rebuilt, track_changes=track, page_markers=False))
         markdown = _image_stand_ins(markdown)
         if len(markdown.encode("utf-8")) > _PREVIEW_LIMIT:
             raise ToolError(f"{p.name} is too large to preview or read through MCP; use a smaller document")
@@ -954,8 +1012,8 @@ def build_server(*, root: Path) -> MCPServer:
             "view": view,
             "markdown": markdown,
             "warnings": list(warnings),
-            "revision_kinds": move_kinds(data) if view == "tracked" else {},
-            "counts": change_counts(engine(doc.changes)),
+            "revision_kinds": move_kinds(rebuilt) if view == "tracked" else {},
+            "counts": change_counts(engine(Document(rebuilt, p.name).changes)),
         }
         if len(json.dumps(preview, ensure_ascii=False).encode()) > _PREVIEW_LIMIT:
             raise ToolError(f"{p.name} is too large to preview or read through MCP; use a smaller document")

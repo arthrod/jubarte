@@ -7,7 +7,9 @@ the app-only docx_preview it reads documents through."""
 
 from __future__ import annotations
 
+import contextlib
 import os
+import signal
 import time
 from importlib import resources
 from io import BytesIO
@@ -43,6 +45,32 @@ def call(root: Path, *calls: tuple[str, dict[str, Any]]) -> list[Any]:
 
 async def _all(client: Any, calls: Any) -> list[Any]:
     return [await client.call_tool(name, args) for name, args in calls]
+
+
+@contextlib.contextmanager
+def _within(seconds: int = 60) -> Any:
+    """Fail instead of hanging: a ~60 s SIGALRM around big-text engine calls.
+
+    `docx_text` asks for page markers by default, which runs the full page
+    layout pass; on megabytes of text that takes minutes, so a regression
+    would stall the suite instead of failing. No pytest-timeout plugin is
+    installed, so the tests carry their own alarm (POSIX only; elsewhere
+    the block runs unguarded).
+    """
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def _expired(_signum: int, _frame: Any) -> None:
+        raise TimeoutError(f"big-text read exceeded {seconds} s")
+
+    previous = signal.signal(signal.SIGALRM, _expired)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 def tools(root: Path) -> dict[str, Any]:
@@ -308,9 +336,9 @@ def test_preview_rejects_expanded_text_before_engine_work(
     assert calls == [], "oversized input reached rendering or revision enumeration"
 
 
-@pytest.mark.parametrize("budget", ["compressed", "uncompressed", "entries"])
+@pytest.mark.parametrize("budget", ["compressed", "xml", "entries"])
 def test_preview_package_budget_counts_xml_and_relationships(budget: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Binary pictures are exempt from expansion; all members count otherwise."""
+    """Binary pictures are exempt from expansion; all XML members count."""
     data = package(
         "<w:p/>",
         {
@@ -322,8 +350,8 @@ def test_preview_package_budget_counts_xml_and_relationships(budget: str, monkey
     with ZipFile(BytesIO(data)) as archive:
         sizes = {
             "compressed": ("_PREVIEW_COMPRESSED_LIMIT", len(data)),
-            "uncompressed": (
-                "_PREVIEW_UNCOMPRESSED_LIMIT",
+            "xml": (
+                "_PREVIEW_XML_LIMIT",
                 sum(p.file_size for p in archive.infolist() if p.filename.endswith((".xml", ".rels"))),
             ),
             "entries": ("_PREVIEW_ENTRIES", len(archive.infolist())),
@@ -339,92 +367,84 @@ def test_preview_package_budget_counts_xml_and_relationships(budget: str, monkey
 @pytest.mark.parametrize(
     "part", ["word/document.XML", "word/_rels/document.RELS", "custom/data.part", "word/media/data.png"]
 )
-def test_preview_budget_counts_non_media_regardless_of_extension(part: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    data = BytesIO()
-    with ZipFile(data, "w") as archive:
+def test_preview_budget_counts_xml_by_content_not_name(part: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Admission sniffs content: XML bytes count wherever they hide, binary bytes never do."""
+    xml = BytesIO()
+    with ZipFile(xml, "w") as archive:
         archive.writestr(part, "<xml>ordinary text</xml>")
-    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", 22)
+    monkeypatch.setattr(server, "_PREVIEW_XML_LIMIT", 22)
     with pytest.raises(server.ToolError, match="too large to preview"):
-        server._check_preview_budget(data.getvalue(), "a.docx")
+        server._check_preview_budget(xml.getvalue(), "a.docx")
+    binary = BytesIO()
+    with ZipFile(binary, "w") as archive:
+        archive.writestr(part, b"\x89PNG\r\n\x1a\n" + b"x" * 64)
+    monkeypatch.setattr(server, "_PREVIEW_XML_LIMIT", 22)
+    server._check_preview_budget(binary.getvalue(), "a.docx")
 
 
-@pytest.mark.parametrize(
-    "content_type",
-    ["image/png", "image/jpeg", "image/gif", "image/bmp", "image/tiff", "image/webp", "image/x-emf", "image/x-wmf"],
-)
-def test_preview_budget_exempts_declared_binary_media(content_type: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preview_budget_exempts_sniffed_binary_media(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Binary bytes stay exempt whatever the declared type claims."""
     data = package(
         "<w:p/>",
         {
-            "[Content_Types].xml": f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="{content_type}"/></Types>',
+            "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="image/png"/></Types>',
             "word/media/picture.bin": b"payload" * 1024,
         },
     )
-    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", 1024)
+    monkeypatch.setattr(server, "_PREVIEW_XML_LIMIT", 1024)
     server._check_preview_budget(data, "a.docx")
 
 
 @pytest.mark.parametrize(
-    ("part", "prefix"),
+    ("part", "prefix", "counts"),
     [
-        ("word/media/picture.XML", b"\x89PNG\r\n\x1a\n"),
-        ("word/media/picture.RELS", b"\x89PNG\r\n\x1a\n"),
-        ("word/picture.png", b"\x89PNG\r\n\x1a\n"),
-        ("word/media/picture.bin", b"RIFFxxxxWAVE"),
-        ("word/media/picture.bin", b"RIFF"),
-        ("word/media/picture.svg", b"<svg/>"),
+        ("word/media/picture.XML", b"\x89PNG\r\n\x1a\n", False),
+        ("word/media/picture.RELS", b"\x89PNG\r\n\x1a\n", False),
+        ("word/picture.png", b"\x89PNG\r\n\x1a\n", False),
+        ("word/media/picture.bin", b"RIFFxxxxWAVE", False),
+        ("word/media/picture.bin", b"RIFF", False),
+        ("word/media/picture.svg", b"<svg/>", True),
     ],
 )
-def test_preview_budget_conservatively_counts_other_parts(
-    part: str, prefix: bytes, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_preview_budget_sniffs_each_part(part: str, prefix: bytes, counts: bool) -> None:
+    """Binary bytes are exempt even under XML names; XML bytes count even under media names."""
     data = BytesIO()
     with ZipFile(data, "w") as archive:
         archive.writestr(part, prefix)
-    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", len(prefix))
-    server._check_preview_budget(data.getvalue(), "a.docx")
-    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", len(prefix) - 1)
-    with pytest.raises(server.ToolError, match="too large to preview"):
-        server._check_preview_budget(data.getvalue(), "a.docx")
-
-
-@pytest.mark.parametrize(
-    "declaration",
-    ["xml_override", "xml_default", "relationship", "absolute_relationship", "encoded_relationship", "unknown_type"],
-)
-def test_preview_budget_counts_media_used_as_xml(declaration: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/>'
-    rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-    if declaration == "xml_override":
-        types += '<Override PartName="/word/media/data.png" ContentType="application/xml"/>'
-    elif declaration == "xml_default":
-        types = types.replace("image/png", "application/xml")
-    elif declaration == "unknown_type":
-        types = types.replace("image/png", "application/octet-stream")
+    if counts:
+        with pytest.raises(server.ToolError, match="too large to preview"):
+            with pytest.MonkeyPatch().context() as m:
+                m.setattr(server, "_PREVIEW_XML_LIMIT", len(prefix) - 1)
+                server._check_preview_budget(data.getvalue(), "a.docx")
     else:
-        target = {
-            "relationship": "media/data.png",
-            "absolute_relationship": "/word/media/data.png",
-            "encoded_relationship": "media/%64ata.png",
-        }[declaration]
-        rels += f'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="{target}"/>'
+        with pytest.MonkeyPatch().context() as m:
+            m.setattr(server, "_PREVIEW_XML_LIMIT", 0)
+            server._check_preview_budget(data.getvalue(), "a.docx")
+
+
+def test_preview_budget_counts_media_bytes_used_as_xml() -> None:
+    """XML bytes under a media name count however the part is declared or related."""
     data = package(
         "<w:p/>",
         {
-            "[Content_Types].xml": types + "</Types>",
-            "word/_rels/document.xml.rels": rels + "</Relationships>",
-            "word/media/data.png": b"\x89PNG\r\n\x1a\n<xml>" + b"text" * 1024 + b"</xml>",
+            "[Content_Types].xml": '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/></Types>',
+            "word/_rels/document.xml.rels": '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="media/data.png"/></Relationships>',
+            "word/media/data.png": b"<xml>" + b"text" * 1024 + b"</xml>",
         },
     )
-    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", 2048)
-    with pytest.raises(server.ToolError, match="too large to preview"):
-        server._check_preview_budget(data, "a.docx")
+    with pytest.MonkeyPatch().context() as m:
+        m.setattr(server, "_PREVIEW_XML_LIMIT", 2048)
+        with pytest.raises(server.ToolError, match="too large to preview"):
+            server._check_preview_budget(data, "a.docx")
 
 
-@pytest.mark.parametrize("metadata", ["[Content_Types].xml", "word/_rels/document.xml.rels"])
 @pytest.mark.parametrize("xml", ["<broken>", '<!DOCTYPE x [<!ENTITY e "expanded">]><x>&e;</x>'])
-def test_preview_budget_refuses_invalid_or_entity_metadata(metadata: str, xml: str) -> None:
-    data = package("<w:p/>", {metadata: xml, "word/media/picture.png": b"picture"})
+def test_preview_budget_refuses_invalid_or_entity_content_types(xml: str) -> None:
+    """Relationships are never parsed, so only the content types can refuse metadata."""
+    data = package(
+        "<w:p/>",
+        {"[Content_Types].xml": xml, "word/_rels/document.xml.rels": "<broken>", "word/media/picture.png": b"picture"},
+    )
     with pytest.raises(server.ToolError, match="not a valid DOCX package"):
         server._check_preview_budget(data, "a.docx")
 
@@ -1032,8 +1052,9 @@ def test_preview_sends_an_images_type_and_size_not_its_bytes(tmp_path: Path, mon
     assert not preview.is_error, preview.content[0].text
     markdown = preview.structured_content["markdown"]
     assert "base64" not in markdown
-    kb = round(len(picture) / 1024)
-    assert f"[image1]: <image/png, {kb} KB>" in markdown, markdown
+    # R4 admission hands the engine a 1x1 stand-in for the picture, so the
+    # chip reports the stand-in's size; the type and reference are unchanged.
+    assert "[image1]: <image/png, 0 KB>" in markdown, markdown
     assert "Before ![logo][image1] after" in markdown
 
 
@@ -1108,7 +1129,9 @@ def test_preview_accepts_three_mib_stored_picture(tmp_path: Path) -> None:
     assert not preview.is_error, preview.content[0].text
     markdown = preview.structured_content["markdown"]
     assert "Before ![photo][image1] after" in markdown
-    assert "[image1]: <image/png, 3072 KB>" in markdown
+    # R4 admission replaces the 3 MiB of picture bytes with a 1x1 stand-in
+    # before the engine runs, so the chip reports the stand-in's size.
+    assert "[image1]: <image/png, 0 KB>" in markdown
     assert "base64" not in markdown
 
 
@@ -1239,68 +1262,13 @@ def test_preview_accepts_large_binary_non_media(tmp_path: Path, reason: str) -> 
     assert "The price is ten dollars." in preview.structured_content["markdown"]
 
 
-def test_preview_binary_budget_has_a_separate_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_preview_binary_budget_has_a_high_separate_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
     data = package_with_bulk("fonts")
     monkeypatch.setattr(server, "_PREVIEW_BINARY_LIMIT", 40 * 1024 * 1024, raising=False)
     server._check_preview_budget(data, "font.docx")
     monkeypatch.setattr(server, "_PREVIEW_BINARY_LIMIT", 40 * 1024 * 1024 - 1)
     with pytest.raises(server.ToolError, match="too large"):
         server._check_preview_budget(data, "font.docx")
-
-
-@pytest.mark.integration
-def test_preview_refuses_aggregate_media_before_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """R2-2: media_many.py's sixteen valid, padded 4 MiB PNGs."""
-    import base64
-    import struct
-    import zlib
-    from zipfile import ZIP_DEFLATED
-
-    def chunk(kind: bytes, payload: bytes) -> bytes:
-        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
-
-    def png(padding: int, seed: int) -> bytes:
-        return (
-            b"\x89PNG\r\n\x1a\n"
-            + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(b"\x00\xff\xff\xff"))
-            + chunk(b"juBa", bytes([seed]) * padding)
-            + chunk(b"IEND", b"")
-        )
-
-    uris = [base64.b64encode(png(i, i)).decode() for i in range(16)]
-    raw = _native.markdown_to_docx(
-        "".join(f"Before ![p{i}](data:image/png;base64,{u}) after\n" for i, u in enumerate(uris))
-    )
-    raw = bytes(raw[0] if isinstance(raw, tuple) else raw)
-    data = BytesIO()
-    with ZipFile(BytesIO(raw)) as src, ZipFile(data, "w", ZIP_DEFLATED) as dst:
-        for i, info in enumerate(src.infolist()):
-            body = png(4 * 1024 * 1024, i) if info.filename.startswith("word/media/") else src.read(info)
-            dst.writestr(info.filename, body)
-    assert len(data.getvalue()) < 128 * 1024
-    (tmp_path / "many.docx").write_bytes(data.getvalue())
-    reads = []
-
-    def read_view(*args: Any, **kwargs: Any) -> tuple[str, list[str]]:
-        reads.append(True)
-        return "small", []
-
-    monkeypatch.setattr(_native, "read_view", read_view)
-    (result,) = call(tmp_path, ("docx_preview", {"path": "many.docx"}))
-    assert result.is_error and "too large" in result.content[0].text
-    assert reads == []
-
-
-@pytest.mark.parametrize("budget", ["bytes", "count"])
-def test_preview_media_budget_boundary(budget: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    data = package("<w:p/>", {f"word/media/{i}.png": b"image" for i in range(3)})
-    attr, limit = ("_PREVIEW_MEDIA_LIMIT", 15) if budget == "bytes" else ("_PREVIEW_MEDIA_COUNT", 3)
-    monkeypatch.setattr(server, attr, limit, raising=False)
-    server._check_preview_budget(data, "media.docx")
-    monkeypatch.setattr(server, attr, limit - 1)
-    with pytest.raises(server.ToolError, match="too large"):
-        server._check_preview_budget(data, "media.docx")
 
 
 @pytest.mark.integration
@@ -1416,3 +1384,192 @@ def test_listing_fallback_skips_only_deleted_file(
     else:
         # A vanished directory can hide an entire subtree; stay incomplete.
         assert (files, truncated) == ([], True)
+
+
+# -- round 4: binary stand-in admission -------------------------------------
+
+import base64 as _b64
+import re as _re
+import struct as _struct
+import zlib as _zlib
+
+
+def _r4_chunk(kind: bytes, payload: bytes) -> bytes:
+    return (
+        _struct.pack(">I", len(payload))
+        + kind
+        + payload
+        + _struct.pack(">I", _zlib.crc32(kind + payload) & 0xFFFFFFFF)
+    )
+
+
+def _r4_png(padding: int, seed: int) -> bytes:
+    out = b"\x89PNG\r\n\x1a\n" + _r4_chunk(b"IHDR", _struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    out += _r4_chunk(b"IDAT", _zlib.compress(b"\x00\xff\xff\xff"))
+    out += _r4_chunk(b"juBa", bytes([seed % 256]) * padding) + _r4_chunk(b"IEND", b"")
+    return out
+
+
+def _r4_photo_docx(count: int, per_part: int, folder: str = "word/media") -> bytes:
+    from zipfile import ZIP_DEFLATED
+
+    uris = [_b64.b64encode(_r4_png(10, i)).decode() for i in range(count)]
+    raw = _native.markdown_to_docx(
+        "".join(f"Page {i}\n![scan{i}](data:image/png;base64,{u})\n" for i, u in enumerate(uris))
+    )
+    raw = bytes(raw[0] if isinstance(raw, tuple) else raw)
+    out = BytesIO()
+    seen = 0
+    with ZipFile(BytesIO(raw)) as source, ZipFile(out, "w", ZIP_DEFLATED, compresslevel=9) as dest:
+        for info in source.infolist():
+            body = source.read(info)
+            if info.filename.startswith("word/media/"):
+                body = _r4_png(per_part, seen)
+                seen += 1
+                if folder != "word/media":
+                    info = ZipInfo(f"{folder}/{info.filename.rsplit('/', 1)[1]}")
+                    info.compress_type = ZIP_DEFLATED
+            elif info.filename == "word/_rels/document.xml.rels" and folder != "word/media":
+                # Same folder move the reviewer's evasion probe uses: the
+                # target stays relative to word/, so the engine still finds
+                # (and embeds) each picture.
+                body = _re.sub(rb"media/(image\d+\.png)", rb"pictures/\1", body)
+            dest.writestr(info, body)
+    return out.getvalue()
+
+
+def _r4_retype(data: bytes, old: bytes, new: bytes) -> bytes:
+    out = BytesIO()
+    with ZipFile(BytesIO(data)) as source, ZipFile(out, "w") as dest:
+        for info in source.infolist():
+            body = source.read(info)
+            if info.filename == "[Content_Types].xml":
+                body = body.replace(old, new)
+            dest.writestr(info.filename, body)
+    return out.getvalue()
+
+
+def _r4_add_parts(data: bytes, parts: dict[str, bytes]) -> bytes:
+    out = BytesIO()
+    with ZipFile(BytesIO(data)) as source, ZipFile(out, "w") as dest:
+        for info in source.infolist():
+            dest.writestr(info.filename, source.read(info))
+        for name, body in parts.items():
+            dest.writestr(name, body)
+    return out.getvalue()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    "shape",
+    ["relocated-media", "ole-typed-media", "vba-project", "mp4-clip", "bundle-300", "bundle-40x6mib"],
+)
+def test_r4_binary_parts_preview_and_read_without_payload(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shape: str
+) -> None:
+    """R4 design: binary parts become stand-ins; preview/text see no payload bytes."""
+    if shape == "relocated-media":
+        data = _r4_photo_docx(6, 8 * 1024 * 1024, folder="word/pictures")
+    elif shape == "ole-typed-media":
+        data = _r4_retype(
+            _r4_photo_docx(6, 8 * 1024 * 1024),
+            b"image/png",
+            b"application/vnd.openxmlformats-officedocument.oleObject",
+        )
+    elif shape == "vba-project":
+        data = _r4_add_parts(make_document("macro template"), {"word/vbaProject.bin": b"V" * (40 * 1024 * 1024)})
+    elif shape == "mp4-clip":
+        data = _r4_add_parts(make_document("clip"), {"word/media/clip.mp4": b"M" * (40 * 1024 * 1024)})
+    elif shape == "bundle-300":
+        data = _r4_photo_docx(300, 100 * 1024)
+    else:
+        data = _r4_photo_docx(40, 6 * 1024 * 1024, folder="word/pictures")
+    (tmp_path / "s.docx").write_bytes(data)
+    seen: list[bytes] = []
+    real = _native.read_view
+
+    def spy(payload: bytes, **kwargs: object) -> tuple[str, list[str]]:
+        seen.append(bytes(payload))
+        return real(payload, **kwargs)
+
+    def declared(blob: bytes) -> int:
+        """Declared uncompressed bytes of the package the engine was handed.
+
+        Read from the zip central directory alone: no part is inflated.
+        The payload bytes are deflated in a real file, so a literal
+        substring search of the input proves nothing; the declared size
+        is what the engine would inflate and embed.
+        """
+        with ZipFile(BytesIO(blob)) as admitted_zip:
+            return sum(info.file_size for info in admitted_zip.infolist())
+
+    monkeypatch.setattr(_native, "read_view", spy)
+    with _within():
+        preview, text = call(tmp_path, ("docx_preview", {"path": "s.docx"}), ("docx_text", {"path": "s.docx"}))
+    assert not preview.is_error, preview.content[0].text
+    assert not text.is_error, text.content[0].text
+    assert seen, "engine never ran"
+    assert all(declared(blob) < 8 * 1024 * 1024 for blob in seen), "payload bytes reached the engine"
+    assert "base64" not in preview.structured_content["markdown"]
+    assert "base64" not in text.content[0].text
+
+
+@pytest.mark.integration
+def test_r4_real_picture_output_keeps_placeholders(tmp_path: Path) -> None:
+    """A real picture fixture keeps its placeholders; only sizes change."""
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "tests/corpus/fresh_docx_fixtures_and_redlines/docx_lots_of_comments_addition_removal.docx"
+    )
+    data = fixture.read_bytes()
+    (tmp_path / "pictures.docx").write_bytes(data)
+    (preview,) = call(tmp_path, ("docx_preview", {"path": "pictures.docx"}))
+    assert not preview.is_error, preview.content[0].text
+    markdown = preview.structured_content["markdown"]
+    assert "base64" not in markdown
+    # Placeholders survive the rebuild: image references, not drawing fallbacks.
+    assert _re.search(r"\[image\d+\]: <image/", markdown), markdown[-500:]
+    assert "[d1]:" not in markdown
+    current, _ = _native.read_view(data, page_markers=False)
+    current = server._image_stand_ins(current)
+
+    def norm(text: str) -> str:
+        return _re.sub(r"<image/[\w.+-]+, \d+ KB>", "<image>", text)
+
+    def body(text: str) -> str:
+        return text.split("---\n", 2)[2] if text.count("---\n") >= 2 else text
+
+    # Same text and image references; only the sizes (real vs 1x1) may differ.
+    assert norm(body(markdown)) == norm(body(current))
+
+
+@pytest.mark.integration
+def test_r4_xml_under_odd_name_still_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """K51: XML content under a binary-looking name still hits the XML budget."""
+    from zipfile import ZIP_DEFLATED
+
+    raw = make_document("ordinary text " * 2_600_000)
+    compressed = BytesIO()
+    with ZipFile(BytesIO(raw)) as source, ZipFile(compressed, "w", compression=ZIP_DEFLATED) as dest:
+        for info in source.infolist():
+            name = "word/media/main.png" if info.filename == "word/document.xml" else info.filename
+            content = source.read(info)
+            if info.filename == "word/document.xml":
+                content = b"\x89PNG\r\n\x1a\n" + content
+            if info.filename in ("[Content_Types].xml", "_rels/.rels"):
+                content = content.replace(b"word/document.xml", b"word/media/main.png")
+            dest.writestr(name, content)
+    data = compressed.getvalue()
+    assert len(data) < 128 * 1024
+    (tmp_path / "large.docx").write_bytes(data)
+    calls: list[str] = []
+
+    def read_view(*args: object, **kwargs: object) -> tuple[str, list[str]]:
+        calls.append("read_view")
+        return "small", []
+
+    monkeypatch.setattr(_native, "read_view", read_view)
+    with _within():
+        (preview,) = call(tmp_path, ("docx_preview", {"path": "large.docx"}))
+    assert preview.is_error and "too large" in preview.content[0].text
+    assert calls == []
