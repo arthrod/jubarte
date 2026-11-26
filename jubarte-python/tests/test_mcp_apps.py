@@ -1417,7 +1417,7 @@ def _r4_photo_docx(count: int, per_part: int, folder: str = "word/media") -> byt
 
     uris = [_b64.b64encode(_r4_png(10, i)).decode() for i in range(count)]
     raw = _native.markdown_to_docx(
-        "".join(f"Page {i}\n![scan{i}](data:image/png;base64,{u})\n" for i, u in enumerate(uris))
+        "".join(f"Page {i}\n\n![scan{i}](data:image/png;base64,{u})\n\n" for i, u in enumerate(uris))
     )
     raw = bytes(raw[0] if isinstance(raw, tuple) else raw)
     out = BytesIO()
@@ -1669,7 +1669,7 @@ def test_r4_every_read_tool_refuses_huge_package_quickly(tmp_path: Path, monkeyp
 @pytest.mark.integration
 def test_r4_audit_budget_names_the_limit(tmp_path: Path) -> None:
     """Finding 4: the audit refusal names its smaller budget."""
-    raw = make_document("ordinary text " * 50_000)
+    raw = _r4_text_docx(2)
     (tmp_path / "a.docx").write_bytes(raw)
     (result,) = call(tmp_path, ("docx_audit", {"path": "a.docx"}))
     assert result.is_error and "too large" in result.content[0].text
@@ -1687,3 +1687,61 @@ def test_r4_inspect_response_is_bounded(tmp_path: Path, monkeypatch: pytest.Monk
     monkeypatch.setattr(server, "_INSPECT_LIMIT", fixture_size - 1, raising=False)
     (refused,) = call(tmp_path, ("docx_inspect", {"path": "s.docx"}))
     assert refused.is_error and "too large" in refused.content[0].text
+
+
+# -- round 5: single-paragraph guard, sha fix, UTF-16 sniff -------------------
+
+
+def _r5_single_para_docx(kib_text: int) -> bytes:
+    """One paragraph of `kib_text` KiB of word-like text (the slow shape)."""
+    from xml.sax.saxutils import escape as _escape
+
+    text = "word " * (kib_text * 1024 // 5)
+    return package(f"<w:p><w:r><w:t>{_escape(text)}</w:t></w:r></w:p>")
+
+
+@pytest.mark.integration
+def test_r5_single_paragraph_refused_quickly(tmp_path: Path) -> None:
+    """F5/F2: a 1 MiB single paragraph is refused in under 1 s, naming the limit."""
+    import time as _time
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    raw = _r5_single_para_docx(1024)
+    (tmp_path / "one.docx").write_bytes(raw)
+    start = _time.monotonic()
+    with _within():
+        (result,) = call(tmp_path, ("docx_text", {"path": "one.docx"}))
+    elapsed = _time.monotonic() - start
+    assert elapsed < 1, elapsed
+    assert result.is_error, result.content[0].text[:200] if result.content else result
+    assert "128 KiB" in result.content[0].text
+    assert "#189" in result.content[0].text or "issue #189" in result.content[0].text
+    with pytest.raises(ToolError):
+        server._admitted_view(raw, "one.docx")
+
+
+@pytest.mark.integration
+def test_r5_corpus_all_read_tools_pass(tmp_path: Path) -> None:
+    """F2: every present corpus doc passes all 8 read tools (audit raised)."""
+    import shutil as _shutil
+
+    tools = [
+        "docx_text",
+        "docx_view",
+        "docx_preview",
+        "docx_changes",
+        "docx_comments",
+        "docx_validate",
+        "docx_audit",
+        "docx_inspect",
+    ]
+    docs = sorted(Path("tests/corpus").rglob("*.docx"))
+    assert docs, "no corpus docs present"
+    for doc in docs:
+        dest = tmp_path / doc.name
+        _shutil.copyfile(doc, dest)
+        with _within():
+            results = call(tmp_path, *[(t, {"path": doc.name}) for t in tools])
+        for tool, result in zip(tools, results):
+            assert not result.is_error, (str(doc), tool, result.content[0].text[:200])

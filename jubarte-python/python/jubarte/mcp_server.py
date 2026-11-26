@@ -105,10 +105,20 @@ _PREVIEW_COMPRESSED_LIMIT = 64 * 1024 * 1024
 _PREVIEW_XML_LIMIT = 32 * 1024 * 1024
 _PREVIEW_BINARY_LIMIT = 1024 * 1024 * 1024
 _PREVIEW_ENTRIES = 4096
-# docx_audit scales with its XML input (683 KiB of text took 45 s); it gets
-# its own smaller XML budget so that it answers within about 10 s
-# (10 KiB of text took 1.5 s, 210 KiB 3.3 s, 280 KiB 6.4 s, 350 KiB 10.5 s).
-_AUDIT_XML_LIMIT = 256 * 1024
+# docx_audit scales with its XML input on ordinary multi-paragraph prose
+# (~0.6 s per MiB of XML: 1 MiB audits in 0.6 s, 2 MiB in 1.3 s,
+# 4 MiB in 2.6 s; every present corpus document audits in under 0.1 s).
+# Its budget admits every present corpus document (largest XML total
+# 590,892 bytes) while answering within about 10 s. Single-paragraph
+# megabytes are refused by the paragraph guard below, not by this budget.
+_AUDIT_XML_LIMIT = 1024 * 1024
+# A single paragraph costs super-linear layout time with word-like text
+# (measured via the MCP tools: 16 KiB 0.1 s, 32 KiB 0.2 s, 64 KiB 0.7 s,
+# 128 KiB 2.4 s, 256 KiB 9.7 s for docx_text, with docx_preview and
+# docx_audit the same within noise; 1 MiB exceeds 60 s). Until the engine
+# is fixed (issue #189), admission refuses any story part whose largest
+# `<w:p>…</w:p>` byte span exceeds this. The scan is bytes only, no DOM.
+_PARA_LIMIT = 128 * 1024
 # docx_text's page markers come from the full page-layout pass, whose cost
 # grows with the XML input. Measured on ordinary multi-paragraph prose
 # (500-word paragraphs): 1.0 MiB of XML reads in 1.1 s with markers and
@@ -186,6 +196,61 @@ def _sniff_is_xml(sample: bytes) -> bool:
     return stripped.startswith(b"<")
 
 
+def _is_story_part(name: str) -> bool:
+    """Whether `name` holds running text whose paragraphs cost layout time."""
+    lowered = name.lower()
+    if lowered in ("word/footnotes.xml", "word/endnotes.xml", "word/comments.xml"):
+        return True
+    if lowered == "word/document.xml":
+        return True
+    if lowered.startswith("word/header") and lowered.endswith(".xml"):
+        return True
+    if lowered.startswith("word/footer") and lowered.endswith(".xml"):
+        return True
+    return False
+
+
+def _longest_para_span(data: bytes) -> int:
+    """The largest byte span of any one `<w:p …>…</w:p>` in `data`.
+
+    A byte scan, no DOM: find `<w:p` (not `<w:pPr`), skip to `>`, then to
+    the matching `</w:p>`. An unclosed paragraph spans to the end, so a
+    truncated part still refuses instead of slipping through.
+    """
+    best = 0
+    pos = 0
+    end = len(data)
+    while True:
+        start = data.find(b"<w:p", pos)
+        if start < 0:
+            return best
+        after = start + 4
+        if after >= end or data[after : after + 1] not in b" \t\r\n>/":
+            pos = after
+            continue
+        open_end = data.find(b">", after)
+        if open_end < 0:
+            return best
+        if data[open_end - 1 : open_end] == b"/":
+            # Self-closing: tiny.
+            if open_end + 1 - start > best:
+                best = open_end + 1 - start
+            pos = open_end + 1
+            continue
+        close = data.find(b"</w:p", open_end)
+        if close < 0:
+            span = end - start
+            return span if span > best else best
+        close_end = data.find(b">", close)
+        if close_end < 0:
+            span = end - start
+            return span if span > best else best
+        span = close_end + 1 - start
+        if span > best:
+            best = span
+        pos = close_end + 1
+
+
 def _image_content_types(package: zipfile.ZipFile) -> tuple[dict[str, str], dict[str, str]]:
     """Declared content types (DTD-free parse): overrides, then defaults by extension."""
     try:
@@ -256,6 +321,20 @@ def _admitted_view(data: bytes, name: str, xml_limit: int | None = None) -> tupl
                     xml_total += info.file_size
                 else:
                     binary_total += info.file_size
+            longest = 0
+            for info, _is_xml, _declared in kinds:
+                if info.filename.endswith("/") or not _is_story_part(info.filename):
+                    continue
+                try:
+                    longest = max(longest, _longest_para_span(package.read(info)))
+                except (zipfile.BadZipFile, RuntimeError) as exc:
+                    raise ToolError(f"{name} is not a valid DOCX package") from exc
+            if longest > _PARA_LIMIT:
+                raise ToolError(
+                    f"{name} is too large to preview or read through MCP "
+                    f"(single paragraph {longest // 1024} KiB exceeds paragraph budget "
+                    f"{_PARA_LIMIT // 1024} KiB; use smaller paragraphs, see issue #189)"
+                )
             if xml_total > xml_limit or binary_total > _PREVIEW_BINARY_LIMIT:
                 raise ToolError(too_large)
             if binary_total == 0:
