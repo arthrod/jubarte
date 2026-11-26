@@ -39,33 +39,37 @@ Before reading via any read tool (`docx_text`, `docx_view(path)`,
 `docx_audit`, `docx_inspect`), the server admits at most 64 MiB of
 compressed DOCX bytes, 4,096 ZIP entries, 32 MiB of total declared
 uncompressed XML bytes, and 1 GiB of total declared binary bytes. Which
-side a part falls on is sniffed from its content, never trusted by name
-or declared type: XML is bytes starting with an optional BOM or
-whitespace, then `<`. Every binary part is then replaced in memory by a
-tiny stand-in of the same name — a 1x1 PNG for image-typed parts (the
-reader embeds pictures however small they are), empty bytes for other
-binary parts larger than 1 MiB; small non-image binaries are kept, so
-tools that read them keep their fidelity — while content types and
-relationships are
+side a part falls on is sniffed from its content first (UTF-32, UTF-8 and
+UTF-16 BOMs, `<` with or without a BOM after optional whitespace), and
+second from its declared content type: whatever the engine could read as
+markup stays on the bounded side. Every binary part is then replaced in
+memory by a tiny stand-in of the same name — a 1x1 PNG for image-typed
+parts (the reader embeds pictures however small they are), empty bytes
+for other binary parts larger than 1 MiB; small non-image binaries are
+kept, so tools that read them keep their fidelity — while content types
+and relationships are
 kept, so the engine still sees each picture and the picture placeholders
-keep working. Only the first 512 bytes of each part's zip stream are
-sniffed, so a binary part never costs engine work however large it
-declares itself. The available local corpus and examples (86 DOCX;
-benchmark submodule absent) peaked at 136,608 media bytes and one
-picture. These are input budgets, separate from the resulting Markdown
-size. Only the content types are parsed before the engine runs, with
-DTDs refused; relationships are never parsed. The engine still
-validates the package. Rendered Markdown and the serialized UTF-8
-preview response must each fit 2 MiB. `docx_text` also returns picture
-stand-ins. Above 8 MiB of XML `docx_text` omits the page markers (a
-notice in its answer says so) but returns the full text: page layout
-for the markers is the slow part, measured near 1 s per MiB of XML on
-ordinary multi-paragraph prose. A refused document must be made smaller outside these MCP
-tools; switching read tools does not bypass admission. `docx_audit`
-scales with its XML input (683 KiB of text took 45 s), so it has its own
-smaller XML budget of 256 KiB and answers within about 10 s; its refusal
-names the limit. `docx_inspect` answers are bounded to 1 MiB of
-serialized JSON (a normal picture fixture returns 170 KiB).
+keep working. Only the central directory and the first 512 bytes of each
+part's zip stream are read, so a binary part never costs engine work
+however large it declares itself. The rebuild stamps a fixed DOS date on
+every entry, so it is deterministic, and `docx_inspect` reports the
+user's file sha256, not the rebuild's. These are input budgets, separate
+from the resulting Markdown size. Only the content types are parsed
+before the engine runs, with DTDs refused. The engine still validates
+the package. Rendered Markdown and the serialized UTF-8 preview response
+must each fit 2 MiB. `docx_text` also returns picture stand-ins. Above
+8 MiB of XML `docx_text` omits the page markers (a notice in its answer
+says so) but returns the full text. Time, not bytes, bounds a call: each
+read tool runs its engine call in a worker process and waits at most
+`JUBARTE_MCP_DEADLINE_S` seconds (default 30 s); on expiry the worker is
+killed, a fresh one starts lazily, and the tool answers with an error
+naming the deadline (very long paragraphs are slow, see issue #189). A
+refused document must be made smaller outside these MCP tools, unless
+the error names the deadline — then a smaller paragraph, not a smaller
+document, is what helps; switching read tools does not bypass admission.
+`docx_audit` has its own smaller XML budget of 1 MiB, and its refusal
+names the budget that refused. `docx_inspect` answers are bounded to
+1 MiB of serialized JSON (a normal picture fixture returns 170 KiB).
 
 Automatic discovery uses descriptor-relative, no-follow directory traversal
 where available. Otherwise it scans by path, checking each folder's identity

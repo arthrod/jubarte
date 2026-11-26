@@ -15,11 +15,15 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
+import multiprocessing as _mp
 import os
 import re
 import stat
 import sys
+import threading
+import time
 import zipfile
 from collections.abc import Generator, Sequence
 from dataclasses import asdict
@@ -109,16 +113,19 @@ _PREVIEW_ENTRIES = 4096
 # (~0.6 s per MiB of XML: 1 MiB audits in 0.6 s, 2 MiB in 1.3 s,
 # 4 MiB in 2.6 s; every present corpus document audits in under 0.1 s).
 # Its budget admits every present corpus document (largest XML total
-# 590,892 bytes) while answering within about 10 s. Single-paragraph
-# megabytes are refused by the paragraph guard below, not by this budget.
+# 590,892 bytes). Very long paragraphs cost super-linear layout time
+# (issue #189); every read tool that runs the engine answers within
+# JUBARTE_MCP_DEADLINE_S instead (default 30 s).
 _AUDIT_XML_LIMIT = 1024 * 1024
-# A single paragraph costs super-linear layout time with word-like text
-# (measured via the MCP tools: 16 KiB 0.1 s, 32 KiB 0.2 s, 64 KiB 0.7 s,
-# 128 KiB 2.4 s, 256 KiB 9.7 s for docx_text, with docx_preview and
-# docx_audit the same within noise; 1 MiB exceeds 60 s). Until the engine
-# is fixed (issue #189), admission refuses any story part whose largest
-# `<w:p>…</w:p>` byte span exceeds this. The scan is bytes only, no DOM.
-_PARA_LIMIT = 128 * 1024
+# Bound the time, not the bytes: each read tool runs its engine call in a
+# worker process and waits at most this many seconds (JUBARTE_MCP_DEADLINE_S,
+# default 30). On expiry the worker is killed, a fresh one starts lazily,
+# and the tool answers with an error naming the deadline and issue #189.
+_DEADLINE_DEFAULT_S = 30.0
+# The stand-in rebuild must be deterministic (finding 8): every replacement
+# entry stamps this fixed DOS date instead of the current time, so two calls
+# on one unchanged file agree byte for byte.
+_FIXED_DATE_TIME = (1980, 1, 1, 0, 0, 0)
 # docx_text's page markers come from the full page-layout pass, whose cost
 # grows with the XML input. Measured on ordinary multi-paragraph prose
 # (500-word paragraphs): 1.0 MiB of XML reads in 1.1 s with markers and
@@ -175,6 +182,211 @@ _SNIFF_BYTES = 512
 _KEEP_BINARY_BYTES = 1024 * 1024
 
 
+def _deadline_s() -> float:
+    """Seconds a read tool waits for the engine worker (env override)."""
+    try:
+        return float(os.environ.get("JUBARTE_MCP_DEADLINE_S", str(_DEADLINE_DEFAULT_S)))
+    except ValueError:
+        return _DEADLINE_DEFAULT_S
+
+
+def _deadline_message(name: str, deadline: float) -> str:
+    secs = int(deadline) if float(deadline).is_integer() else deadline
+    return f"{name} took longer than {secs} s; very long paragraphs are slow, see issue #189"
+
+
+def _engine_plain(value: Any) -> Any:
+    """Dataclasses, tuples and lists as JSON-ready plain data (worker side)."""
+    if hasattr(value, "__dataclass_fields__"):
+        return {k: v for k, v in asdict(value).items() if not k.startswith("_")}
+    if isinstance(value, (list, tuple)):
+        return [_engine_plain(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _engine_plain(v) for k, v in value.items()}
+    return value
+
+
+def _engine_worker_main(conn: Any) -> None:
+    """Long-lived engine worker: run ops, return plain data. Never raises."""
+    try:
+        from . import _native
+        from .document import Document
+    except Exception as exc:  # pragma: no cover - import failure surfaces per-call
+        while True:
+            try:
+                seq, _op, _args, _kwargs = conn.recv()
+            except EOFError:
+                return
+            conn.send((seq, False, f"engine worker failed to start: {exc}"))
+        return
+    while True:
+        try:
+            seq, op, args, _kwargs = conn.recv()
+        except EOFError:
+            return
+        try:
+            if op == "read_view":
+                rebuilt, source, page_markers, track = args
+                md, warnings = _native.read_view(
+                    rebuilt, source=source, page_markers=page_markers, track_changes=track
+                )
+                conn.send((seq, True, (md, list(warnings))))
+            elif op == "inspect":
+                (rebuilt,) = args
+                conn.send((seq, True, json.loads(Document(rebuilt).inspect_json())))
+            elif op == "changes":
+                (rebuilt, name) = args
+                conn.send((seq, True, _engine_plain(Document(rebuilt, name).changes())))
+            elif op == "comments":
+                (rebuilt, name) = args
+                conn.send((seq, True, _engine_plain(Document(rebuilt, name).comments())))
+            elif op == "audit":
+                rebuilt, name, rules = args
+                conn.send((seq, True, _engine_plain(Document(rebuilt, name).audit(rules=rules))))
+            elif op == "validate":
+                (rebuilt, name) = args
+                conn.send((seq, True, _engine_plain(Document(rebuilt, name).validate())))
+            elif op == "audit_tracked":
+                rebuilt, name, original_bytes, author = args
+                base = Document(original_bytes)
+                findings = Document(rebuilt, name).audit_tracked(base, author=author)
+                conn.send((seq, True, _engine_plain(findings)))
+            elif op == "validate_run":
+                rebuilt, rules, original_bytes, author = args
+                jsonl, text, failed = _native.validate_run(
+                    rebuilt, rules=rules, original=original_bytes, author=author
+                )
+                conn.send((seq, True, (jsonl, text, bool(failed))))
+            else:
+                conn.send((seq, False, f"unknown engine op {op!r}"))
+        except Exception as exc:
+            try:
+                conn.send((seq, False, f"{type(exc).__name__}: {exc}"))
+            except Exception:
+                return
+
+
+_CTX = _mp.get_context("spawn")
+_WORKER_LOCK = threading.Lock()
+_WORKER_PROC: Any = None
+_WORKER_CONN: Any = None
+_WORKER_SEQ = 0
+
+
+def _ensure_worker_locked() -> Any:
+    """The live worker connection, starting one lazily (lock held)."""
+    global _WORKER_PROC, _WORKER_CONN
+    if _WORKER_PROC is not None and _WORKER_PROC.is_alive() and _WORKER_CONN is not None:
+        return _WORKER_CONN
+    # Drop any dead worker without blocking.
+    if _WORKER_PROC is not None:
+        try:
+            _WORKER_PROC.terminate()
+        except Exception:
+            pass
+        try:
+            _WORKER_PROC.join(timeout=1)
+        except Exception:
+            pass
+        _WORKER_PROC = None
+        _WORKER_CONN = None
+    parent, child = _CTX.Pipe(duplex=True)
+    proc = _CTX.Process(target=_engine_worker_main, args=(child,), daemon=True)
+    proc.start()
+    # The child side stays in the worker; close it here.
+    try:
+        child.close()
+    except Exception:
+        pass
+    _WORKER_PROC = proc
+    _WORKER_CONN = parent
+    return parent
+
+
+def _stop_worker_locked() -> None:
+    """Kill the worker; the next call starts a fresh one (lock held)."""
+    global _WORKER_PROC, _WORKER_CONN
+    if _WORKER_CONN is not None:
+        try:
+            _WORKER_CONN.close()
+        except Exception:
+            pass
+        _WORKER_CONN = None
+    if _WORKER_PROC is not None:
+        try:
+            if _WORKER_PROC.is_alive():
+                _WORKER_PROC.terminate()
+                _WORKER_PROC.join(timeout=2)
+                if _WORKER_PROC.is_alive():
+                    _WORKER_PROC.kill()
+                    _WORKER_PROC.join(timeout=2)
+        except Exception:
+            pass
+        _WORKER_PROC = None
+
+
+def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
+    """Run one engine op in the worker, bounded by the deadline.
+
+    Results cross the process boundary as plain data (bytes, str, dicts,
+    lists). A worker crash or timeout is a ToolError, never a hang.
+    """
+    deadline = _deadline_s()
+    with _WORKER_LOCK:
+        conn = _ensure_worker_locked()
+        global _WORKER_SEQ
+        _WORKER_SEQ += 1
+        seq = _WORKER_SEQ
+        try:
+            conn.send((seq, op, args, {}))
+        except Exception as exc:
+            _stop_worker_locked()
+            raise ToolError(f"{name} engine worker failed: {exc}") from exc
+        # Wait for the matching reply without hanging on a busy worker:
+        # poll in small slices so expiry kills the worker promptly.
+        end = time.monotonic() + deadline
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                _stop_worker_locked()
+                raise ToolError(_deadline_message(name, deadline))
+            try:
+                if conn.poll(min(remaining, 0.05)):
+                    break
+            except Exception:
+                _stop_worker_locked()
+                raise ToolError(_deadline_message(name, deadline))
+            # Nudge a dead worker so a crash surfaces as an error, not a hang.
+            proc = _WORKER_PROC
+            try:
+                alive = proc.is_alive() if proc is not None else False
+            except Exception:
+                alive = False
+            if not alive and not conn.poll(0):
+                # Give a crashing worker a moment to deliver its error.
+                time.sleep(0.05)
+                try:
+                    if conn.poll(0):
+                        break
+                except Exception:
+                    pass
+                _stop_worker_locked()
+                raise ToolError(f"{name} engine worker crashed")
+        try:
+            got_seq, ok, payload = conn.recv()
+        except Exception as exc:
+            _stop_worker_locked()
+            raise ToolError(f"{name} engine worker failed: {exc}") from exc
+        if got_seq != seq:
+            _stop_worker_locked()
+            raise ToolError(f"{name} engine worker failed: out-of-order reply")
+        if not ok:
+            # An engine refusal (e.g. invalid package) surfaces as a ToolError.
+            # Distinguish crashes from refusals only by message; both are errors.
+            raise ToolError(str(payload))
+        return payload
+
+
 def _declared_is_xml(content_type: str) -> bool:
     """Whether a declared content type names XML, in any form (`*/xml`, `*+xml`).
 
@@ -187,11 +399,14 @@ def _declared_is_xml(content_type: str) -> bool:
 def _sniff_is_xml(sample: bytes) -> bool:
     """Whether leading bytes look like XML: optional BOM/whitespace, then `<`.
 
-    UTF-8 (`EF BB BF`) and UTF-16 (`FF FE`, `FE FF`) BOMs are recognized,
-    as is `<` encoded as UTF-16LE (`3C 00`) or UTF-16BE (`00 3C`) without
-    a BOM. Whatever the declared type, a part whose bytes sniff as XML is
+    UTF-32 (`FF FE 00 00`, `00 00 FE FF`) BOMs are checked before UTF-16
+    (`FF FE`, `FE FF`), then UTF-8 (`EF BB BF`); `<` encoded without a BOM
+    as UTF-16LE (`3C 00`) or UTF-16BE (`00 3C`) is also recognized.
+    Whatever the declared type, a part whose bytes sniff as XML is
     kept byte-for-byte, never replaced by a stand-in.
     """
+    if sample.startswith(b"\xff\xfe\x00\x00") or sample.startswith(b"\x00\x00\xfe\xff"):
+        return True
     if sample.startswith(b"\xef\xbb\xbf"):
         sample = sample[3:]
         stripped = sample.lstrip(b" \t\r\n")
@@ -235,61 +450,6 @@ def _sniff_is_xml(sample: bytes) -> bool:
     return stripped.startswith(b"<")
 
 
-def _is_story_part(name: str) -> bool:
-    """Whether `name` holds running text whose paragraphs cost layout time."""
-    lowered = name.lower()
-    if lowered in ("word/footnotes.xml", "word/endnotes.xml", "word/comments.xml"):
-        return True
-    if lowered == "word/document.xml":
-        return True
-    if lowered.startswith("word/header") and lowered.endswith(".xml"):
-        return True
-    if lowered.startswith("word/footer") and lowered.endswith(".xml"):
-        return True
-    return False
-
-
-def _longest_para_span(data: bytes) -> int:
-    """The largest byte span of any one `<w:p …>…</w:p>` in `data`.
-
-    A byte scan, no DOM: find `<w:p` (not `<w:pPr`), skip to `>`, then to
-    the matching `</w:p>`. An unclosed paragraph spans to the end, so a
-    truncated part still refuses instead of slipping through.
-    """
-    best = 0
-    pos = 0
-    end = len(data)
-    while True:
-        start = data.find(b"<w:p", pos)
-        if start < 0:
-            return best
-        after = start + 4
-        if after >= end or data[after : after + 1] not in b" \t\r\n>/":
-            pos = after
-            continue
-        open_end = data.find(b">", after)
-        if open_end < 0:
-            return best
-        if data[open_end - 1 : open_end] == b"/":
-            # Self-closing: tiny.
-            if open_end + 1 - start > best:
-                best = open_end + 1 - start
-            pos = open_end + 1
-            continue
-        close = data.find(b"</w:p", open_end)
-        if close < 0:
-            span = end - start
-            return span if span > best else best
-        close_end = data.find(b">", close)
-        if close_end < 0:
-            span = end - start
-            return span if span > best else best
-        span = close_end + 1 - start
-        if span > best:
-            best = span
-        pos = close_end + 1
-
-
 def _image_content_types(package: zipfile.ZipFile) -> tuple[dict[str, str], dict[str, str]]:
     """Declared content types (DTD-free parse): overrides, then defaults by extension."""
     try:
@@ -326,14 +486,31 @@ def _admitted_view(data: bytes, name: str, xml_limit: int | None = None) -> tupl
         # Resolved here, not in the signature default, so tests can
         # monkeypatch the budget and callers need not repeat it.
         xml_limit = _PREVIEW_XML_LIMIT
-    too_large = f"{name} is too large to preview or read through MCP; use a smaller document"
+    too_large_xml = (
+        f"{name} is too large to preview or read through MCP "
+        f"(XML {xml_limit // 1024} KiB budget exceeded); use a smaller document"
+    )
+    too_large_compressed = (
+        f"{name} is too large to preview or read through MCP "
+        f"(compressed {_PREVIEW_COMPRESSED_LIMIT // (1024 * 1024)} MiB budget exceeded); "
+        f"use a smaller document"
+    )
+    too_large_entries = (
+        f"{name} is too large to preview or read through MCP "
+        f"({_PREVIEW_ENTRIES} entry budget exceeded); use a smaller document"
+    )
+    too_large_binary = (
+        f"{name} is too large to preview or read through MCP "
+        f"(binary {_PREVIEW_BINARY_LIMIT // (1024 * 1024 * 1024)} GiB budget exceeded); "
+        f"use a smaller document"
+    )
     if len(data) > _PREVIEW_COMPRESSED_LIMIT:
-        raise ToolError(too_large)
+        raise ToolError(too_large_compressed)
     try:
         with zipfile.ZipFile(BytesIO(data)) as package:
             parts = package.infolist()
             if len(parts) > _PREVIEW_ENTRIES:
-                raise ToolError(too_large)
+                raise ToolError(too_large_entries)
             try:
                 overrides, defaults = _image_content_types(package)
             except (ElementTree.ParseError, ValueError) as exc:
@@ -360,22 +537,10 @@ def _admitted_view(data: bytes, name: str, xml_limit: int | None = None) -> tupl
                     xml_total += info.file_size
                 else:
                     binary_total += info.file_size
-            longest = 0
-            for info, _is_xml, _declared in kinds:
-                if info.filename.endswith("/") or not _is_story_part(info.filename):
-                    continue
-                try:
-                    longest = max(longest, _longest_para_span(package.read(info)))
-                except (zipfile.BadZipFile, RuntimeError) as exc:
-                    raise ToolError(f"{name} is not a valid DOCX package") from exc
-            if longest > _PARA_LIMIT:
-                raise ToolError(
-                    f"{name} is too large to preview or read through MCP "
-                    f"(single paragraph {longest // 1024} KiB exceeds paragraph budget "
-                    f"{_PARA_LIMIT // 1024} KiB; use smaller paragraphs, see issue #189)"
-                )
-            if xml_total > xml_limit or binary_total > _PREVIEW_BINARY_LIMIT:
-                raise ToolError(too_large)
+            if xml_total > xml_limit:
+                raise ToolError(too_large_xml)
+            if binary_total > _PREVIEW_BINARY_LIMIT:
+                raise ToolError(too_large_binary)
             if binary_total == 0:
                 # Nothing to replace: hand the engine the untouched bytes so
                 # the view (including its sha256) is byte-identical.
@@ -383,16 +548,20 @@ def _admitted_view(data: bytes, name: str, xml_limit: int | None = None) -> tupl
             out = BytesIO()
             with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dest:
                 for info, is_xml, declared in kinds:
+                    # Deterministic rebuild: a fixed DOS date on every entry,
+                    # so two calls on one unchanged file agree byte for byte.
+                    entry = zipfile.ZipInfo(info.filename, date_time=_FIXED_DATE_TIME)
+                    entry.compress_type = zipfile.ZIP_DEFLATED
                     if info.filename.endswith("/"):
-                        dest.writestr(info.filename, b"")
+                        dest.writestr(entry, b"")
                     elif is_xml:
-                        dest.writestr(info.filename, package.read(info))
+                        dest.writestr(entry, package.read(info))
                     elif declared in _IMAGE_CONTENT_TYPES or declared.startswith("image/"):
-                        dest.writestr(info.filename, _STAND_IN_PNG)
+                        dest.writestr(entry, _STAND_IN_PNG)
                     elif info.file_size <= _KEEP_BINARY_BYTES:
-                        dest.writestr(info.filename, package.read(info))
+                        dest.writestr(entry, package.read(info))
                     else:
-                        dest.writestr(info.filename, b"")
+                        dest.writestr(entry, b"")
             return out.getvalue(), xml_total
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError) as exc:
         raise ToolError(f"{name} is not a valid DOCX package") from exc
@@ -575,8 +744,14 @@ def change_counts(changes: Sequence[Any]) -> dict[str, int]:
     insertion and one deletion; both sides of a move count once."""
     counts = {"inserted": 0, "deleted": 0, "moved": 0, "formatted": 0}
     moves: set[str] = set()
+
+    def _get(change: Any, key: str) -> Any:
+        if isinstance(change, dict):
+            return change.get(key)
+        return getattr(change, key, None)
+
     for change in changes:
-        kind = change.kind
+        kind = _get(change, "kind")
         if kind in ("insertion", "replacement"):
             counts["inserted"] += 1
         if kind in ("deletion", "replacement"):
@@ -586,7 +761,9 @@ def change_counts(changes: Sequence[Any]) -> dict[str, int]:
         if kind == "move":
             # Word names moves per story: a body move1 and a footnote move1
             # are two moves. A change id carries its story (`footnotes.r7`).
-            moves.add(f"{_story(change.id)}\0{change.move_name}" if change.move_name else change.id)
+            cid = _get(change, "id")
+            mname = _get(change, "move_name")
+            moves.add(f"{_story(cid)}\0{mname}" if mname else cid)
     counts["moved"] = len(moves)
     return counts
 
@@ -841,7 +1018,8 @@ def build_server(*, root: Path) -> MCPServer:
         try:
             rebuilt, xml_total = _admitted_view(data, p.name, xml_limit)
         except ToolError as exc:
-            if xml_limit == _AUDIT_XML_LIMIT and "too large" in str(exc):
+            msg = str(exc)
+            if xml_limit == _AUDIT_XML_LIMIT and "XML" in msg and "budget exceeded" in msg:
                 raise ToolError(
                     f"{p.name} is too large to audit through MCP "
                     f"(audit XML budget {_AUDIT_XML_LIMIT // 1024} KiB); use a smaller document"
@@ -865,12 +1043,10 @@ def build_server(*, root: Path) -> MCPServer:
         follow the view, one per line. Above 8 MiB of XML the page
         markers are omitted (a notice says so) but the text is complete.
         """
-        from . import _native
-
         p, rebuilt, data, xml_total = admitted(path)
-        original_sha = engine(lambda: _native.source_sha256(data))
+        original_sha = hashlib.sha256(data).hexdigest()
         if xml_total > _TEXT_PAGE_MARKER_LIMIT:
-            markdown, warnings = engine(lambda: _native.read_view(rebuilt, source=p.name, page_markers=False))
+            markdown, warnings = _run_engine_op("read_view", (rebuilt, p.name, False, None), f"docx_text {p.name}")
             notice = (
                 f"note: page markers omitted "
                 f"(XML {xml_total // (1024 * 1024)} MiB exceeds "
@@ -878,15 +1054,17 @@ def build_server(*, root: Path) -> MCPServer:
             )
             markdown = _with_original_sha(markdown, original_sha)
             return notice + _image_stand_ins(markdown) + "".join(f"warning: {w}\n" for w in warnings)
-        markdown, warnings = engine(lambda: _native.read_view(rebuilt, source=p.name))
+        markdown, warnings = _run_engine_op("read_view", (rebuilt, p.name, True, None), f"docx_text {p.name}")
         markdown = _with_original_sha(markdown, original_sha)
         return _image_stand_ins(markdown) + "".join(f"warning: {w}\n" for w in warnings)
 
     @mcp.tool(annotations=_READ)
     def docx_inspect(path: str) -> dict[str, Any]:
         """The engine snapshot: summary, paragraphs with ids, styles, runs and limitations, stories."""
-        p, rebuilt, _data, _xml_total = admitted(path)
-        snapshot = json.loads(engine(lambda: Document(rebuilt, p.name).inspect_json()))
+        p, rebuilt, data, _xml_total = admitted(path)
+        snapshot = _run_engine_op("inspect", (rebuilt,), f"docx_inspect {p.name}")
+        # Report the user's file sha, not the stand-in rebuild's (finding 8).
+        snapshot["source_sha256"] = hashlib.sha256(data).hexdigest()
         if len(json.dumps(snapshot, ensure_ascii=False).encode()) > _INSPECT_LIMIT:
             raise ToolError(
                 f"{p.name} is too large to inspect through MCP "
@@ -1027,7 +1205,7 @@ def build_server(*, root: Path) -> MCPServer:
     def docx_changes(path: str) -> list[dict[str, Any]]:
         """Every tracked change in path, with the id docx_accept and docx_reject select by."""
         p, rebuilt, _data, _xml_total = admitted(path)
-        return _plain(engine(Document(rebuilt, p.name).changes))
+        return _run_engine_op("changes", (rebuilt, p.name), f"docx_changes {p.name}")
 
     def resolve(
         action: str,
@@ -1079,23 +1257,27 @@ def build_server(*, root: Path) -> MCPServer:
     ) -> list[dict[str, Any]]:
         """Findings in one shape (code, set, severity, part, location, ref, message, word_fatal, repairable; ref is the short id the CLI prints for location). By default the Word-validity set: what would make Word refuse or repair path. With original and author, also the edits set: every edit against original must be a tracked change by author. rules picks sets (word, edits, a11y, style, structure) or audit codes."""
         p, rebuilt, _data, _xml_total = admitted(path)
-        doc = Document(rebuilt, p.name)
         base = load(original) if original is not None else None
         if not hasattr(Document, "validate"):
             raise missing("validate")
         if (base is None) != (author is None):
             raise ToolError("original and author go together")
         if not rules:
-            findings = list(engine(doc.validate))
+            findings = list(_run_engine_op("validate", (rebuilt, p.name), f"docx_validate {p.name}"))
             if base is not None and author is not None:
-                findings.extend(engine(lambda: doc.audit_tracked(base, author=author)))
-            return _plain(findings)
-        from . import _native
+                findings.extend(
+                    _run_engine_op(
+                        "audit_tracked",
+                        (rebuilt, p.name, base.to_bytes(), author),
+                        f"docx_validate {p.name}",
+                    )
+                )
+            return findings
 
-        jsonl, _text, _failed = engine(
-            lambda: _native.validate_run(
-                rebuilt, rules=rules, original=None if base is None else base.to_bytes(), author=author
-            )
+        jsonl, _text, _failed = _run_engine_op(
+            "validate_run",
+            (rebuilt, rules, None if base is None else base.to_bytes(), author),
+            f"docx_validate {p.name}",
         )
         return [json.loads(line) for line in jsonl.splitlines()]
 
@@ -1103,19 +1285,17 @@ def build_server(*, root: Path) -> MCPServer:
     def docx_comments(path: str) -> list[dict[str, Any]]:
         """Comment records in path: id, author, date, anchor and text."""
         p, rebuilt, _data, _xml_total = admitted(path)
-        doc = Document(rebuilt, p.name)
         if not hasattr(Document, "comments"):
             raise missing("comments")
-        return _plain(engine(doc.comments))
+        return _run_engine_op("comments", (rebuilt, p.name), f"docx_comments {p.name}")
 
     @mcp.tool(annotations=_READ)
     def docx_audit(path: str, rules: list[str] | None = None) -> list[dict[str, Any]]:
         """Accessibility, style and structure findings for path, each with its paragraph id; rules names rule sets (a11y, style, structure) or codes (default: every rule)."""
         p, rebuilt, _data, _xml_total = admitted(path, _AUDIT_XML_LIMIT)
-        doc = Document(rebuilt, p.name)
         if not hasattr(Document, "audit"):
             raise missing("audit")
-        return _plain(engine(lambda: doc.audit(rules=rules)))
+        return _run_engine_op("audit", (rebuilt, p.name, rules), f"docx_audit {p.name}")
 
     # -- the MCP Apps card ------------------------------------------------
 
@@ -1160,7 +1340,7 @@ def build_server(*, root: Path) -> MCPServer:
             )
         p = contained(path)
         _p, rebuilt, _data, _xml_total = admitted(relative(p))
-        changes = engine(Document(rebuilt, p.name).changes)
+        changes = _run_engine_op("changes", (rebuilt, p.name), f"docx_view {p.name}")
         counts = change_counts(changes)
         summary = ", ".join(f"{n} {k}" for k, n in counts.items() if n) or "no tracked changes"
         return CallToolResult(
@@ -1171,13 +1351,11 @@ def build_server(*, root: Path) -> MCPServer:
     @mcp.tool(annotations=_READ, meta=_APP_ONLY)
     def docx_preview(path: str, view: Literal["tracked", "accepted", "original"] = "tracked") -> CallToolResult:
         """The document card's own read (hidden from the model in MCP Apps hosts): Markdown for the paginated reader, move kinds and change counts; `view` accepted or original is the engine's own accept or reject of every change. A model should call docx_text instead."""
-        from . import _native
-
         p = contained(path)
         _p, rebuilt, data, _xml_total = admitted(relative(p))
         track = {"tracked": None, "accepted": "accept", "original": "reject"}[view]
-        markdown, warnings = engine(lambda: _native.read_view(rebuilt, track_changes=track, page_markers=False))
-        original_sha = engine(lambda: _native.source_sha256(data))
+        markdown, warnings = _run_engine_op("read_view", (rebuilt, None, False, track), f"docx_preview {p.name}")
+        original_sha = hashlib.sha256(data).hexdigest()
         markdown = _image_stand_ins(_with_original_sha(markdown, original_sha))
         if len(markdown.encode("utf-8")) > _PREVIEW_LIMIT:
             raise ToolError(f"{p.name} is too large to preview or read through MCP; use a smaller document")
@@ -1189,7 +1367,7 @@ def build_server(*, root: Path) -> MCPServer:
             "markdown": markdown,
             "warnings": list(warnings),
             "revision_kinds": move_kinds(rebuilt) if view == "tracked" else {},
-            "counts": change_counts(engine(Document(rebuilt, p.name).changes)),
+            "counts": change_counts(_run_engine_op("changes", (rebuilt, p.name), f"docx_preview {p.name}")),
         }
         if len(json.dumps(preview, ensure_ascii=False).encode()) > _PREVIEW_LIMIT:
             raise ToolError(f"{p.name} is too large to preview or read through MCP; use a smaller document")
