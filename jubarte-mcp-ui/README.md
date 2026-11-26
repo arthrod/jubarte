@@ -39,7 +39,11 @@ DOCX bytes, 4,096 ZIP entries and 32 MiB of total declared uncompressed
 XML or unknown-part bytes, regardless of extension. Declared binary fonts,
 OLE objects and non-media images have a separate 256 MiB ceiling. Binary
 images under `word/media/` (PNG, JPEG, GIF, BMP, TIFF, WebP, x-emf and x-wmf)
-are classified separately for the card's picture stand-ins. Unknown formats
+have aggregate limits of 32 MiB and 256 parts. The available local corpus
+and examples (86 DOCX; benchmark submodule absent) peaked at 136,608 media
+bytes and one picture, leaving over 245 times byte headroom. The native read
+API currently materializes images before Python replaces them with stand-ins;
+these admission limits bound that work. Unknown formats
 and SVG count conservatively as markup. XML named `word/media/main.png`
 still counts when its content type or a relationship identifies its XML
 role. XML and relationship suffixes are case-insensitive. These are input

@@ -1225,3 +1225,74 @@ def test_preview_binary_budget_has_a_separate_ceiling(monkeypatch: pytest.Monkey
     monkeypatch.setattr(server, "_PREVIEW_BINARY_LIMIT", 40 * 1024 * 1024 - 1)
     with pytest.raises(server.ToolError, match="too large"):
         server._check_preview_budget(data, "font.docx")
+
+
+@pytest.mark.integration
+def test_preview_refuses_aggregate_media_before_engine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R2-2: media_many.py's sixteen valid, padded 4 MiB PNGs."""
+    import base64
+    import struct
+    import zlib
+    from zipfile import ZIP_DEFLATED
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+    def png(padding: int, seed: int) -> bytes:
+        return (
+            b"\x89PNG\r\n\x1a\n"
+            + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00\xff\xff\xff"))
+            + chunk(b"juBa", bytes([seed]) * padding)
+            + chunk(b"IEND", b"")
+        )
+
+    uris = [base64.b64encode(png(i, i)).decode() for i in range(16)]
+    raw = _native.markdown_to_docx(
+        "".join(f"Before ![p{i}](data:image/png;base64,{u}) after\n" for i, u in enumerate(uris))
+    )
+    raw = bytes(raw[0] if isinstance(raw, tuple) else raw)
+    data = BytesIO()
+    with ZipFile(BytesIO(raw)) as src, ZipFile(data, "w", ZIP_DEFLATED) as dst:
+        for i, info in enumerate(src.infolist()):
+            body = png(4 * 1024 * 1024, i) if info.filename.startswith("word/media/") else src.read(info)
+            dst.writestr(info.filename, body)
+    assert len(data.getvalue()) < 128 * 1024
+    (tmp_path / "many.docx").write_bytes(data.getvalue())
+    reads = []
+
+    def read_view(*args: Any, **kwargs: Any) -> tuple[str, list[str]]:
+        reads.append(True)
+        return "small", []
+
+    monkeypatch.setattr(_native, "read_view", read_view)
+    (result,) = call(tmp_path, ("docx_preview", {"path": "many.docx"}))
+    assert result.is_error and "too large" in result.content[0].text
+    assert reads == []
+
+
+@pytest.mark.parametrize("budget", ["bytes", "count"])
+def test_preview_media_budget_boundary(budget: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = package("<w:p/>", {f"word/media/{i}.png": b"image" for i in range(3)})
+    attr, limit = ("_PREVIEW_MEDIA_LIMIT", 15) if budget == "bytes" else ("_PREVIEW_MEDIA_COUNT", 3)
+    monkeypatch.setattr(server, attr, limit, raising=False)
+    server._check_preview_budget(data, "media.docx")
+    monkeypatch.setattr(server, attr, limit - 1)
+    with pytest.raises(server.ToolError, match="too large"):
+        server._check_preview_budget(data, "media.docx")
+
+
+@pytest.mark.integration
+def test_preview_accepts_largest_available_media_fixture(tmp_path: Path) -> None:
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "tests/corpus/fresh_docx_fixtures_and_redlines/docx_lots_of_comments_addition_removal.docx"
+    )
+    data = fixture.read_bytes()
+    with ZipFile(BytesIO(data)) as z:
+        assert sum(i.file_size for i in z.infolist() if i.filename.startswith("word/media/")) == 136608
+    (tmp_path / "pictures.docx").write_bytes(data)
+    (result,) = call(tmp_path, ("docx_preview", {"path": "pictures.docx"}))
+    assert not result.is_error, result.content[0].text
+    assert "image/" in result.structured_content["markdown"]
+    assert "base64" not in result.structured_content["markdown"]

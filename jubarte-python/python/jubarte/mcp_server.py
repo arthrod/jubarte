@@ -96,6 +96,10 @@ _PREVIEW_LIMIT = 2 * 1024 * 1024
 _PREVIEW_COMPRESSED_LIMIT = 64 * 1024 * 1024
 _PREVIEW_UNCOMPRESSED_LIMIT = 32 * 1024 * 1024
 _PREVIEW_BINARY_LIMIT = 256 * 1024 * 1024
+# Available corpus/examples: 86 DOCX, at most 136,608 media bytes / one
+# picture. Leave wide headroom, but bound base64 materialization by read_view.
+_PREVIEW_MEDIA_LIMIT = 32 * 1024 * 1024
+_PREVIEW_MEDIA_COUNT = 256
 _PREVIEW_ENTRIES = 4096
 # A picture's reference definition as the engine writes it. The card draws a
 # picture as a chip whose tooltip is this address, so it is sent its type and
@@ -191,6 +195,12 @@ def _check_preview_budget(data: bytes, name: str) -> None:
             if sum(part.file_size for part in metadata) > _PREVIEW_UNCOMPRESSED_LIMIT:
                 raise ToolError(too_large)
             binaries, media = _preview_binary_parts(package, parts)
+            media_parts = [part for part in parts if part.filename.lower() in media]
+            if (
+                len(media_parts) > _PREVIEW_MEDIA_COUNT
+                or sum(part.file_size for part in media_parts) > _PREVIEW_MEDIA_LIMIT
+            ):
+                raise ToolError(too_large)
             if (
                 sum(part.file_size for part in parts if part.filename.lower() not in binaries)
                 > _PREVIEW_UNCOMPRESSED_LIMIT
