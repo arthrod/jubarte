@@ -21,15 +21,28 @@
 //! the shortcut pairs words inside a paragraph, the reorder stays between
 //! two kept words, so Accept All and Reject All still read as the two
 //! documents.
+//!
+//! Both documents holding tables pairs the base's table with the revision's
+//! and diffs them cell by cell (#1817). The blocks the base has after its
+//! table and the revision after theirs then follow the pair, in the
+//! platform's order: Windows Word the base's before the revision's, Mac
+//! Word the revision's before the base's. Windows Word's order is written
+//! only around plain blocks that read text: the passes after the table plan
+//! fold an empty paragraph or a content control into the other side's
+//! content, so such a gap keeps the revision first, and Accept All and
+//! Reject All keep reading as the two documents.
+//!
+//! Accept All and Reject All are the real resolution throughout, compared
+//! with the two documents paragraph for paragraph and table for table, not
+//! as text alone.
 
-use std::io::{Cursor, Read};
-
-use jubarte::comparer::{CompareMode, WmlComparerSettings};
-use jubarte::document_comparer::compare_documents_with_settings;
+use jubarte::comparer::CompareMode;
 use jubarte::namespaces::W;
-use jubarte::xmllinq::{Dom, NodeId, XName};
 
 use crate::common::docx::{self, para};
+use crate::common::redline_probe::{
+    assert_resolves, body_blocks, redline, sides, signs, text, views,
+};
 
 const BASE: [&str; 3] = [
     "Helvetica Font Demo",
@@ -40,156 +53,56 @@ const BASE: [&str; 3] = [
 /// The revision: a title, two blank paragraphs and a checklist table.
 const REVISION: [&str; 3] = ["HR Onboarding Checklist", "", ""];
 
-/// The redline of `original` against `revised` in `mode`.
-fn redline(original: &[u8], revised: &[u8], mode: CompareMode) -> Vec<u8> {
-    compare_documents_with_settings(original, revised, &WmlComparerSettings::new(mode))
-        .expect("the compare succeeds")
-}
-
-/// One XML part of a package.
-fn part(docx: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(Cursor::new(docx.to_vec())).unwrap();
-    let mut text = String::new();
-    zip.by_name(name)
-        .unwrap()
-        .read_to_string(&mut text)
-        .unwrap();
-    text
-}
-
-/// `xml` parsed, with its root element.
-fn parse(xml: &str) -> (Dom, NodeId) {
-    let mut dom = Dom::new();
-    let document = dom.parse_xdocument(xml);
-    let root = dom.root(document).expect("a root element");
-    (dom, root)
-}
-
-/// The `w:t` and `w:delText` under `node`, in order.
-fn text(dom: &Dom, node: NodeId) -> String {
-    let mut out = String::new();
-    for n in dom.descendants(node, None) {
-        if dom.name_is(n, &W::t()) || dom.name_is(n, &W::del_text()) {
-            out.push_str(&dom.value(n));
-        }
-    }
-    out
-}
-
 /// A checklist table.
-fn table() -> String {
-    let rows = [
-        ["Step", "Task", "Done"],
-        ["1", "Sign NDA", "Yes"],
-        ["2", "Setup laptop", "No"],
-    ]
-    .iter()
-    .map(|row| {
-        let cells: String = row
-            .iter()
-            .map(|cell| format!("<w:tc>{}</w:tc>", para(cell)))
-            .collect();
-        format!("<w:tr>{cells}</w:tr>")
-    })
-    .collect::<String>();
+const CHECKLIST: [&[&str]; 3] = [
+    &["Step", "Task", "Done"],
+    &["1", "Sign NDA", "Yes"],
+    &["2", "Setup laptop", "No"],
+];
+
+/// A table unlike the checklist in every cell.
+const ROSTER: [&[&str]; 3] = [
+    &["Phase", "Owner", "State"],
+    &["Plan", "Rental desk", "Open"],
+    &["Run", "Studio lead", "Shut"],
+];
+
+/// A second table unlike both, for a revision that adds a table.
+const REGISTER: [&[&str]; 3] = [
+    &["Code", "Label", "Note"],
+    &["A7", "Badge", "Temporary"],
+    &["B2", "Laptop", "Issued"],
+];
+
+/// A third table, for a revision that adds two.
+const QUARTERS: [&[&str]; 3] = [
+    &["Quarter", "Lead", "Flag"],
+    &["Q1", "North team", "Green"],
+    &["Q2", "South team", "Amber"],
+];
+
+/// A table of `rows`: each row its cells, each cell one paragraph.
+fn table(rows: &[&[&str]]) -> String {
+    let rows: String = rows
+        .iter()
+        .map(|row| {
+            let cells: String = row
+                .iter()
+                .map(|cell| format!("<w:tc>{}</w:tc>", para(cell)))
+                .collect();
+            format!("<w:tr>{cells}</w:tr>")
+        })
+        .collect();
     format!(
         "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid/>{rows}</w:tbl>"
     )
 }
 
-/// The body blocks of the redline `docx`, in order. A block is a `w:p` or a
-/// `w:tbl` directly under `w:body`.
-fn body_blocks(docx: &[u8]) -> (Dom, Vec<NodeId>) {
-    let (dom, root) = parse(&part(docx, "word/document.xml"));
-    let body = dom.element(root, &W::body()).expect("a body");
-    let blocks = dom
-        .elements(body, None)
-        .into_iter()
-        .filter(|&b| dom.name_is(b, &W::p()) || dom.name_is(b, &W::tbl()))
-        .collect();
-    (dom, blocks)
-}
-
-/// One sign per body block: `+` holds insertions only, `-` deletions only,
-/// `*` both, `.` neither. Every `w:ins` and `w:del` under the block counts,
-/// a deleted paragraph mark or a deleted row included.
-fn signs(docx: &[u8]) -> String {
-    let (dom, blocks) = body_blocks(docx);
-    blocks
-        .iter()
-        .map(|&b| {
-            let has = |name: &XName| !dom.descendants_and_self(b, Some(name)).is_empty();
-            match (has(&W::ins()), has(&W::del())) {
-                (true, false) => '+',
-                (false, true) => '-',
-                (true, true) => '*',
-                (false, false) => '.',
-            }
-        })
-        .collect()
-}
-
-/// Which side each body block takes in the order: `Some(true)` inserted,
-/// `Some(false)` deleted, `None` neither. A paragraph stands on its mark,
-/// whatever deleted or inserted text it holds: a paragraph whose mark is
-/// inserted is an inserted paragraph. A table, and a paragraph without a
-/// mark of one kind, go by the revisions under them.
-fn sides(docx: &[u8]) -> Vec<Option<bool>> {
-    let (dom, blocks) = body_blocks(docx);
-    blocks
-        .iter()
-        .map(|&b| {
-            let mark = dom
-                .element(b, &W::p_pr())
-                .and_then(|ppr| dom.element(ppr, &W::r_pr()))
-                .and_then(
-                    |rpr| match (dom.element(rpr, &W::ins()), dom.element(rpr, &W::del())) {
-                        (Some(_), None) => Some(true),
-                        (None, Some(_)) => Some(false),
-                        _ => None,
-                    },
-                );
-            mark.or_else(|| {
-                let has = |name: &XName| !dom.descendants_and_self(b, Some(name)).is_empty();
-                match (has(&W::ins()), has(&W::del())) {
-                    (true, false) => Some(true),
-                    (false, true) => Some(false),
-                    _ => None,
-                }
-            })
-        })
-        .collect()
-}
-
-/// The body's text with every revision accepted, and with every one
-/// rejected.
-fn views(docx: &[u8]) -> (String, String) {
-    let (dom, root) = parse(&part(docx, "word/document.xml"));
-    let (mut accepted, mut rejected) = (String::new(), String::new());
-    for n in dom.descendants(root, None) {
-        let is_text = dom.name_is(n, &W::t());
-        let is_deleted = dom.name_is(n, &W::del_text());
-        if !is_text && !is_deleted {
-            continue;
-        }
-        let under = |name: &XName| !dom.ancestors_and_self(n, Some(name)).is_empty();
-        if is_text && !under(&W::del()) {
-            accepted.push_str(&dom.value(n));
-        }
-        if is_deleted || (is_text && !under(&W::ins())) {
-            rejected.push_str(&dom.value(n));
-        }
-    }
-    (accepted, rejected)
-}
-
-/// A package whose body is `paragraphs`, then the checklist table when
-/// `with_table`, then an empty paragraph when `closing`.
-fn package(paragraphs: &[&str], with_table: bool, closing: bool) -> Vec<u8> {
+/// A package whose body is `paragraphs`, then `blocks`, then an empty
+/// paragraph when `closing`.
+fn package(paragraphs: &[&str], blocks: &str, closing: bool) -> Vec<u8> {
     let mut body: String = paragraphs.iter().map(|line| para(line)).collect();
-    if with_table {
-        body.push_str(&table());
-    }
+    body.push_str(blocks);
     if closing {
         body.push_str(&para(""));
     }
@@ -207,47 +120,59 @@ struct Pair {
 }
 
 fn unrelated() -> Vec<Pair> {
+    let checklist = table(&CHECKLIST);
     vec![
         Pair {
             name: "a next that ends on a table",
-            original: package(&BASE, false, false),
-            revised: package(&REVISION, true, false),
+            original: package(&BASE, "", false),
+            revised: package(&REVISION, &checklist, false),
             word: "++++---",
             windows: "---++++",
         },
         Pair {
             name: "a next that closes on an empty paragraph after its table",
-            original: package(&BASE, false, false),
-            revised: package(&REVISION, true, true),
+            original: package(&BASE, "", false),
+            revised: package(&REVISION, &checklist, true),
             word: "++++---",
             windows: "--*+++.",
         },
         Pair {
             name: "a base and a next that both close on an empty paragraph",
-            original: package(&BASE, false, true),
-            revised: package(&REVISION, true, true),
+            original: package(&BASE, "", true),
+            revised: package(&REVISION, &checklist, true),
             word: "++++---.",
             windows: "---++++.",
         },
     ]
 }
 
-/// Every deleted body block precedes the first inserted one.
+/// In every stretch of one-sided body blocks, a deleted or an inserted block
+/// standing between the blocks that are neither, every deleted block
+/// precedes the inserted ones.
 fn assert_deletions_first(label: &str, docx: &[u8]) {
     let sides = sides(docx);
-    let first_inserted = sides
-        .iter()
-        .position(|&side| side == Some(true))
-        .unwrap_or_else(|| panic!("{label}: nothing is inserted in {}", signs(docx)));
-    let last_deleted = sides
-        .iter()
-        .rposition(|&side| side == Some(false))
-        .unwrap_or_else(|| panic!("{label}: nothing is deleted in {}", signs(docx)));
     assert!(
-        last_deleted < first_inserted,
-        "{label}: a deleted block follows an inserted one in {}",
+        sides.contains(&Some(true)),
+        "{label}: nothing is inserted in {}",
         signs(docx)
     );
+    assert!(
+        sides.contains(&Some(false)),
+        "{label}: nothing is deleted in {}",
+        signs(docx)
+    );
+    let mut inserted = false;
+    for side in sides {
+        match side {
+            Some(true) => inserted = true,
+            Some(false) => assert!(
+                !inserted,
+                "{label}: a deleted block follows an inserted one in {}",
+                signs(docx)
+            ),
+            None => inserted = false,
+        }
+    }
 }
 
 #[test]
@@ -335,13 +260,197 @@ fn windows_word_joins_the_last_deleted_paragraph_with_the_first_inserted_one() {
     crate::common::validity::assert_word_valid_package(&out);
 }
 
+/// The order of the blocks is all that differs between the two platforms:
+/// each redline resolves to the two documents, paragraph for paragraph and
+/// table for table.
 #[test]
-fn the_two_orders_accept_and_reject_to_the_same_text() {
+fn the_two_orders_accept_and_reject_to_the_same_document() {
     for pair in unrelated() {
         let word = redline(&pair.original, &pair.revised, CompareMode::Word);
         let windows = redline(&pair.original, &pair.revised, CompareMode::WordWindows);
         assert_eq!(views(&word), views(&windows), "{}", pair.name);
+        assert_resolves(&windows, &pair.original, &pair.revised, pair.name);
     }
+}
+
+/// A whole replacement whose two documents both hold tables, in the shape
+/// of the bench's hr-onboarding checklist against a report: the base is one
+/// table and the paragraph after it, the revision three tables with a
+/// paragraph between each. No cell and no paragraph reads alike on the two
+/// sides, so Word pairs the base's table with the revision's first and
+/// diffs it cell by cell. After that pair the base has its paragraph and
+/// the revision its other blocks: the table plan's `TP` against `TPTPT`.
+fn table_pair() -> (Vec<u8>, Vec<u8>) {
+    let original = docx::docx(&format!(
+        "{}{}",
+        table(&CHECKLIST),
+        para("Original closing line that the next drops.")
+    ));
+    (original, three_tables())
+}
+
+/// The revision of [`table_pair`]: three tables with a paragraph between.
+fn three_tables() -> Vec<u8> {
+    docx::docx(&format!(
+        "{}{}{}{}{}",
+        table(&ROSTER),
+        para("Fresh agenda note below."),
+        table(&REGISTER),
+        para("Second fresh note follows."),
+        table(&QUARTERS)
+    ))
+}
+
+/// Windows Word writes the base's paragraph after its table before the
+/// revision's blocks after theirs, as it writes every deletion before the
+/// insertion it stands against: the paired table, the deleted paragraph,
+/// then the inserted ones. The paragraph has to be written there: every
+/// table the revision adds is a barrier to the paragraph reorder that
+/// settles the order of the other blocks.
+#[test]
+fn windows_writes_the_trailing_deletion_before_the_extra_tables() {
+    let (original, revised) = table_pair();
+    let out = redline(&original, &revised, CompareMode::WordWindows);
+    assert_deletions_first("a paired table and the blocks after it", &out);
+    assert_eq!(signs(&out), "*-++++");
+    assert_eq!(
+        sides(&out),
+        [
+            None,
+            Some(false),
+            Some(true),
+            Some(true),
+            Some(true),
+            Some(true)
+        ]
+    );
+    let (dom, blocks) = body_blocks(&out);
+    assert!(
+        dom.name_is(blocks[0], &W::tbl()),
+        "the first block is the paired table"
+    );
+    // The paired table reads both sides' cells: the base's word deleted
+    // before the revision's inserted.
+    let first_cell = dom.descendants(blocks[0], Some(&W::tc()))[0];
+    let reads: Vec<(char, String)> = dom
+        .elements(
+            dom.element(first_cell, &W::p()).expect("a cell paragraph"),
+            None,
+        )
+        .into_iter()
+        .map(|c| {
+            let kind = match dom.name(c) {
+                Some(n) if n == W::ins() => 'i',
+                Some(n) if n == W::del() => 'd',
+                _ => 'x',
+            };
+            (kind, text(&dom, c))
+        })
+        .collect();
+    assert_eq!(
+        reads,
+        [('d', "Step".to_string()), ('i', "Phase".to_string())]
+    );
+    assert_eq!(
+        text(&dom, blocks[1]),
+        "Original closing line that the next drops."
+    );
+    assert_eq!(text(&dom, blocks[2]), "Fresh agenda note below.");
+    assert_eq!(
+        text(&dom, blocks[3]),
+        "CodeLabelNoteA7BadgeTemporaryB2LaptopIssued"
+    );
+    assert_eq!(text(&dom, blocks[4]), "Second fresh note follows.");
+    assert_eq!(
+        text(&dom, blocks[5]),
+        "QuarterLeadFlagQ1North teamGreenQ2South teamAmber"
+    );
+    assert_resolves(&out, &original, &revised, "word-windows");
+    crate::common::validity::assert_word_valid_package(&out);
+}
+
+/// Mac Word 16 writes the revision's blocks first in each gap of a region
+/// whose tables pair: the revision's other blocks after the pair, and the
+/// base's paragraph after them.
+#[test]
+fn word_keeps_the_revision_first_around_a_paired_table() {
+    let (original, revised) = table_pair();
+    let out = redline(&original, &revised, CompareMode::Word);
+    assert_eq!(
+        signs(&out),
+        "*++++-",
+        "Mac Word 16 writes the revision's blocks first"
+    );
+    assert_resolves(&out, &original, &revised, "word");
+    crate::common::validity::assert_word_valid_package(&out);
+}
+
+/// A content control (`w:sdt`) around `blocks`.
+fn control(blocks: &str) -> String {
+    format!(
+        "<w:sdt><w:sdtPr><w:id w:val=\"1\"/></w:sdtPr><w:sdtContent>{blocks}</w:sdtContent></w:sdt>"
+    )
+}
+
+/// Windows Word's order is written only where the passes after the table
+/// plan keep it as such. A content control among the original's trailing
+/// paragraphs is not such a place: with the plan moving them ahead of the
+/// revision's blocks, Accept All read the revision's first paragraph with
+/// five spaces before its words (the same as bench pair `60697d46b7…`,
+/// strict01 against the OOXML style link demo, where twenty came before
+/// its title). The gap keeps the revision first, as Mac Word writes it,
+/// and the redline reads as the two documents.
+#[test]
+fn windows_keeps_the_revision_first_around_a_content_control() {
+    let original = docx::docx(&format!(
+        "{}{}{}",
+        table(&CHECKLIST),
+        para("Original closing line that the next drops."),
+        control(&format!(
+            "{}{}",
+            para("A paragraph kept inside a control."),
+            para("Another one inside the same control.")
+        ))
+    ));
+    let revised = three_tables();
+    let out = redline(&original, &revised, CompareMode::WordWindows);
+    assert_eq!(
+        signs(&out),
+        "*++++-",
+        "the revision's blocks stay ahead of the original's"
+    );
+    assert_resolves(&out, &original, &revised, "word-windows");
+    crate::common::validity::assert_word_valid_package(&out);
+}
+
+/// The same around an empty paragraph first on the revision's side. In
+/// bench pair `73444f5e84…` the original's empty paragraph, written before
+/// the revision's, let the passes after the plan fold the revision's into
+/// it, and Accept All lost the empty paragraph between the revision's two
+/// tables.
+#[test]
+fn windows_keeps_the_revision_first_around_an_empty_paragraph() {
+    let original = docx::docx(&format!(
+        "{}{}",
+        table(&CHECKLIST),
+        para("Original closing line that the next drops.")
+    ));
+    let revised = docx::docx(&format!(
+        "{}{}{}{}{}",
+        table(&ROSTER),
+        para(""),
+        table(&REGISTER),
+        para("Second fresh note follows."),
+        table(&QUARTERS)
+    ));
+    let out = redline(&original, &revised, CompareMode::WordWindows);
+    assert_eq!(
+        signs(&out),
+        "*++++-",
+        "the revision's blocks stay ahead of the original's"
+    );
+    assert_resolves(&out, &original, &revised, "word-windows");
+    crate::common::validity::assert_word_valid_package(&out);
 }
 
 /// A pair the whole-replacement shortcut takes while pairing words inside
@@ -364,13 +473,11 @@ fn windows_keeps_a_paired_paragraphs_words_in_place() {
         "This document demonstrates font size 12 point text.",
         "Size 12 is a standard readable font size for documents.",
     ];
-    let original = package(&ORIGINAL, false, false);
-    let revised = package(&REVISED, false, false);
+    let original = package(&ORIGINAL, "", false);
+    let revised = package(&REVISED, "", false);
     for mode in [CompareMode::Word, CompareMode::WordWindows] {
         let out = redline(&original, &revised, mode);
-        let (accepted, rejected) = views(&out);
-        assert_eq!(rejected, ORIGINAL.concat(), "{mode:?}: Reject All");
-        assert_eq!(accepted, REVISED.concat(), "{mode:?}: Accept All");
+        assert_resolves(&out, &original, &revised, &format!("{mode:?}"));
         crate::common::validity::assert_word_valid_package(&out);
     }
 }
