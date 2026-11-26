@@ -2208,3 +2208,125 @@ def test_r6_utf32_bom_sniffed_before_utf16(tmp_path: Path) -> None:
         rebuilt, _xml_total = server._admitted_view(out.getvalue(), "u.docx")
         with ZipFile(_io.BytesIO(rebuilt)) as zf:
             assert zf.read("word/media/custom.xml") == payload
+
+
+# -- round 7: harden the deadline worker ---------------------------------------
+
+_R7_SLOW_KIB = 1024
+
+
+def _r7_probe_source(tmpdir: str, slow_name: str = "slow.docx") -> str:
+    """Probe: warm the worker, start a slow call, print the worker pid."""
+    return (
+        "import json, os, sys, threading, time\n"
+        "def main():\n"
+        "    sys.path.insert(0, os.environ['TMA_DIR'])\n"
+        "    sys.path.insert(0, os.environ['SRV_DIR'])\n"
+        "    from pathlib import Path\n"
+        "    from jubarte import mcp_server as server\n"
+        "    import test_mcp_apps as tma\n"
+        "    from xml.sax.saxutils import escape\n"
+        f"    tmp = Path({tmpdir!r}); tmp.mkdir(parents=True, exist_ok=True)\n"
+        "    t = escape('word ' * (1024 * 1024 // 5))\n"
+        f"    (tmp / {slow_name!r}).write_bytes(tma.package(f'<w:p><w:pPr/><w:r><w:t>{{t}}</w:t></w:r></w:p>'))\n"
+        "    (tmp / 's.docx').write_bytes(tma.make_document('hi'))\n"
+        "    tma.call(tmp, ('docx_text', {'path': 's.docx'}))\n"
+        "    import jubarte.mcp_server as _s\n"
+        "    with _s._WORKER_LOCK:\n"
+        "        _p = _s._WORKER_PROC\n"
+        "        pids = [_p.pid] if _p is not None else []\n"
+        "    print(json.dumps({'pids': pids}), flush=True)\n"
+        "    def go():\n"
+        "        try:\n"
+        "            tma.call(tmp, ('docx_text', {'path': 'slow.docx'}))\n"
+        "        except Exception:\n"
+        "            pass\n"
+        "    th = threading.Thread(target=go, daemon=True)\n"
+        "    th.start()\n"
+        "    time.sleep(120)\n"
+        "if __name__ == '__main__':\n"
+        "    main()\n"
+    )
+
+
+def _r7_worker_alive(pid: int) -> bool:
+    import os as _os
+
+    try:
+        _os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def _r7_run_probe(tmp_path: Path, sig: str) -> dict[str, object]:
+    """Spawn the probe, kill the probe parent, report worker liveness."""
+    import json as _json
+    import os as _os
+    import signal as _signal
+    import subprocess as _subprocess
+    import sys as _sys
+    import time as _time
+
+    repo = Path(__file__).resolve().parents[2]
+    env = dict(
+        _os.environ,
+        PYTHONPATH=f"{repo}/.scratch/bot9/python:{repo}/jubarte-python/tests",
+        PYTHONDONTWRITEBYTECODE="1",
+        TMA_DIR=str(repo / "jubarte-python/tests"),
+        SRV_DIR=str(repo / ".scratch/bot9/python"),
+        JUBARTE_MCP_DEADLINE_S="30",
+    )
+    probe = tmp_path / "_r7_probe.py"
+    probe.write_text(_r7_probe_source(str(tmp_path / "r7work")))
+    proc = _subprocess.Popen(
+        [_sys.executable, "-B", str(probe)],
+        stdout=_subprocess.PIPE,
+        stderr=_subprocess.PIPE,
+        text=True,
+        env=env,
+        cwd=str(repo),
+    )
+    assert proc.stdout is not None
+    line = proc.stdout.readline()
+    info = _json.loads(line)
+    pids = [int(p) for p in info["pids"]]
+    assert pids, info
+    _time.sleep(0.5)
+    proc.send_signal(getattr(_signal, sig))
+    try:
+        proc.wait(timeout=10)
+    except Exception:
+        proc.kill()
+        proc.wait(timeout=10)
+    out: dict[str, object] = {"pids": pids}
+    deadline = _time.monotonic() + 3.0
+    alive: list[int] = []
+    while _time.monotonic() < deadline:
+        alive = [p for p in pids if _r7_worker_alive(p)]
+        if not alive:
+            break
+        _time.sleep(0.1)
+    out["alive_after_3s"] = alive
+    for p in alive:
+        with _os.popen(f"kill -9 {p}") as _x:
+            pass
+    return out
+
+
+@pytest.mark.integration
+def test_r7_sigterm_midcall_no_orphan(tmp_path: Path) -> None:
+    """Finding 1: SIGTERM mid-call leaves no worker behind."""
+    with _within():
+        out = _r7_run_probe(tmp_path, "SIGTERM")
+    assert out["alive_after_3s"] == [], out
+
+
+@pytest.mark.integration
+def test_r7_sigkill_parent_no_orphan(tmp_path: Path) -> None:
+    """Finding 1: SIGKILL of the parent leaves no worker behind."""
+    with _within():
+        out = _r7_run_probe(tmp_path, "SIGKILL")
+    assert out["alive_after_3s"] == [], out

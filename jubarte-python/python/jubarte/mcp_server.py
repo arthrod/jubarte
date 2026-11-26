@@ -208,6 +208,24 @@ def _engine_plain(value: Any) -> Any:
 
 def _engine_worker_main(conn: Any) -> None:
     """Long-lived engine worker: run ops, return plain data. Never raises."""
+    import threading as _threading
+    import time as _time
+
+    def _watch_parent() -> None:
+        parent = os.getppid()
+        while True:
+            _time.sleep(0.5)
+            try:
+                if os.getppid() != parent:
+                    break
+            except Exception:
+                break
+        # The server is gone (any signal, however the parent died, even
+        # mid-engine-call where the pipe EOF is unreachable): exit at once
+        # so no orphan burns CPU after shutdown.
+        os._exit(1)
+
+    _threading.Thread(target=_watch_parent, daemon=True).start()
     try:
         from . import _native
         from .document import Document
@@ -271,10 +289,51 @@ _WORKER_LOCK = threading.Lock()
 _WORKER_PROC: Any = None
 _WORKER_CONN: Any = None
 _WORKER_SEQ = 0
+_SHUTDOWN_INSTALLED = False
+
+
+def _install_shutdown_hooks() -> None:
+    """Kill the worker on clean shutdown and on SIGTERM (finding 1)."""
+    global _SHUTDOWN_INSTALLED
+    if _SHUTDOWN_INSTALLED:
+        return
+    _SHUTDOWN_INSTALLED = True
+    import atexit
+    import signal as _signal
+
+    def _shutdown() -> None:
+        with contextlib.suppress(Exception):
+            with _WORKER_LOCK:
+                _stop_worker_locked()
+
+    with contextlib.suppress(Exception):
+        atexit.register(_shutdown)
+    try:
+        previous = _signal.getsignal(_signal.SIGTERM)
+    except Exception:
+        return
+    if previous not in (None, _signal.SIG_DFL):
+        # A host that already handles SIGTERM keeps its handler.
+        return
+
+    def _on_sigterm(signum: Any, frame: Any) -> None:
+        with contextlib.suppress(Exception):
+            with _WORKER_LOCK:
+                _stop_worker_locked()
+        # Re-raise the default behaviour: terminate with SIGTERM.
+        with contextlib.suppress(Exception):
+            _signal.signal(_signal.SIGTERM, _signal.SIG_DFL)
+        with contextlib.suppress(Exception):
+            os.kill(os.getpid(), _signal.SIGTERM)
+        sys.exit(128 + 15)
+
+    with contextlib.suppress(Exception):
+        _signal.signal(_signal.SIGTERM, _on_sigterm)
 
 
 def _ensure_worker_locked() -> Any:
     """The live worker connection, starting one lazily (lock held)."""
+    _install_shutdown_hooks()
     global _WORKER_PROC, _WORKER_CONN
     if _WORKER_PROC is not None and _WORKER_PROC.is_alive() and _WORKER_CONN is not None:
         return _WORKER_CONN
@@ -316,13 +375,27 @@ def _stop_worker_locked() -> None:
         try:
             if _WORKER_PROC.is_alive():
                 _WORKER_PROC.terminate()
-                _WORKER_PROC.join(timeout=2)
+                _WORKER_PROC.join(timeout=1)
                 if _WORKER_PROC.is_alive():
                     _WORKER_PROC.kill()
-                    _WORKER_PROC.join(timeout=2)
+                    _WORKER_PROC.join(timeout=1)
         except Exception:
             pass
         _WORKER_PROC = None
+
+
+def _worker_pids() -> list[int]:
+    """Live worker pids (lock held or not; best effort)."""
+    with _WORKER_LOCK:
+        proc = _WORKER_PROC
+        if proc is None:
+            return []
+        try:
+            if proc.is_alive() and proc.pid:
+                return [int(proc.pid)]
+        except Exception:
+            pass
+        return []
 
 
 def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
@@ -939,6 +1012,7 @@ def _card_html() -> str:
 
 def build_server(*, root: Path) -> MCPServer:
     """An MCP server whose tools only touch files under ``root``."""
+    _install_shutdown_hooks()
     root = Path(root).expanduser().resolve()
     from . import _native
 
