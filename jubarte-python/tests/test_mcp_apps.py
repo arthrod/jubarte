@@ -259,6 +259,103 @@ def test_preview_limit_counts_the_serialized_utf8_payload(tmp_path: Path, monkey
     assert refused.is_error
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize("view", ["tracked", "accepted", "original"])
+def test_preview_rejects_expanded_text_before_engine_work(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str
+) -> None:
+    """K51: a tiny compressed DOCX can expand past the preview budget."""
+    from zipfile import ZIP_DEFLATED
+
+    raw = make_document("ordinary text " * 2_600_000)
+    compressed = BytesIO()
+    with ZipFile(BytesIO(raw)) as source, ZipFile(compressed, "w", compression=ZIP_DEFLATED) as dest:
+        for info in source.infolist():
+            dest.writestr(info.filename, source.read(info))
+    data = compressed.getvalue()
+    assert len(data) < 128 * 1024
+    (tmp_path / "large.docx").write_bytes(data)
+    calls: list[str] = []
+
+    def read_view(*args: Any, **kwargs: Any) -> tuple[str, list[str]]:
+        calls.append("read_view")
+        return "ordinary text " * 2_600_000, []
+
+    def changes(doc: Any) -> list[Any]:
+        calls.append("changes")
+        return []
+
+    def moves(data: bytes) -> dict[str, str]:
+        calls.append("moves")
+        return {}
+
+    monkeypatch.setattr(_native, "read_view", read_view)
+    monkeypatch.setattr(server.Document, "changes", changes)
+    monkeypatch.setattr(server, "move_kinds", moves)
+    for _ in range(2):
+        (preview,) = call(tmp_path, ("docx_preview", {"path": "large.docx", "view": view}))
+        assert preview.is_error and "too large" in preview.content[0].text
+    assert calls == [], "oversized input reached rendering or revision enumeration"
+
+
+@pytest.mark.parametrize("budget", ["compressed", "uncompressed", "entries"])
+def test_preview_package_budget_counts_xml_and_relationships(budget: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only XML/rels count toward expansion; all members count otherwise."""
+    data = package(
+        "<w:p/>",
+        {
+            "word/media/image.png": "x" * 4096,
+            "word/extra.xml": "<extra/>",
+            "word/_rels/extra.rels": "<Relationships/>",
+        },
+    )
+    with ZipFile(BytesIO(data)) as archive:
+        sizes = {
+            "compressed": ("_PREVIEW_COMPRESSED_LIMIT", len(data)),
+            "uncompressed": (
+                "_PREVIEW_UNCOMPRESSED_LIMIT",
+                sum(p.file_size for p in archive.infolist() if p.filename.endswith((".xml", ".rels"))),
+            ),
+            "entries": ("_PREVIEW_ENTRIES", len(archive.infolist())),
+        }
+    attr, size = sizes[budget]
+    monkeypatch.setattr(server, attr, size)
+    server._check_preview_budget(data, "a.docx")
+    monkeypatch.setattr(server, attr, size - 1)
+    with pytest.raises(server.ToolError, match="too large to preview"):
+        server._check_preview_budget(data, "a.docx")
+
+
+def test_preview_package_budget_reports_invalid_zip() -> None:
+    with pytest.raises(server.ToolError, match="not a valid DOCX package"):
+        server._check_preview_budget(b"not a ZIP", "a.docx")
+
+
+@pytest.mark.integration
+def test_preview_stops_before_revision_work_when_markdown_exceeds_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Rendering can expand a package that fits the admission budget."""
+    (tmp_path / "small.docx").write_bytes(make_document("small"))
+    calls: list[str] = []
+
+    def changes(doc: Any) -> list[Any]:
+        calls.append("changes")
+        return []
+
+    def moves(data: bytes) -> dict[str, str]:
+        calls.append("moves")
+        return {}
+
+    monkeypatch.setattr(_native, "read_view", lambda *a, **kw: ("契約" * 100, []))
+    monkeypatch.setattr(server, "_PREVIEW_LIMIT", 256)
+    monkeypatch.setattr(server.Document, "changes", changes)
+    monkeypatch.setattr(server, "move_kinds", moves)
+    (preview,) = call(tmp_path, ("docx_preview", {"path": "small.docx"}))
+    assert preview.is_error and "too large" in preview.content[0].text
+    assert calls == []
+
+
 # -- docx_view ------------------------------------------------------------
 
 
@@ -271,7 +368,14 @@ def test_view_with_a_path_names_the_document_for_the_card(tmp_path: Path) -> Non
     assert outside.is_error and "outside root" in outside.content[0].text
 
 
-def test_view_without_a_path_lists_the_roots_documents(tmp_path: Path) -> None:
+@pytest.mark.integration
+@pytest.mark.parametrize("fd_walk", [True, False])
+def test_view_without_a_path_lists_the_roots_documents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fd_walk: bool
+) -> None:
+    if fd_walk and not server._FD_WALK:
+        pytest.skip("descriptor walk unavailable")
+    monkeypatch.setattr(server, "_FD_WALK", fd_walk)
     for rel in [
         "b.docx",
         "a.docx",
@@ -374,6 +478,98 @@ def test_view_listing_does_not_read_past_its_entry_budget(tmp_path: Path, monkey
     _, truncated = server.list_documents(tmp_path.resolve())
     assert truncated is True
     assert seen <= 6
+
+
+@pytest.mark.integration
+def test_listing_fallback_refuses_a_swap_after_containment_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """K53: path resolution cannot authorize a later path-based scan."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    (root / "sub").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "private.docx").write_bytes(b"private")
+    real_scandir = os.scandir
+    scanned: list[str] = []
+
+    def swap_before_scan(target: Any) -> Any:
+        scanned.append(str(target))
+        if target == root / "sub":
+            (root / "sub").rmdir()
+            (root / "sub").symlink_to(outside, target_is_directory=True)
+        return real_scandir(target)
+
+    monkeypatch.setattr(server, "_FD_WALK", False)
+    monkeypatch.setattr(os, "scandir", swap_before_scan)
+    files, truncated = server.list_documents(root)
+    assert files == [], "fallback exposed an outside filename after the directory swap"
+    assert truncated is True
+    assert str(root / "sub") in scanned
+
+
+@pytest.mark.integration
+def test_listing_marks_an_unreadable_child_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """K56: a readable result does not make a skipped directory complete."""
+    import contextlib
+    from types import SimpleNamespace
+
+    @contextlib.contextmanager
+    def scan(root: Path, top: int, rel: str) -> Any:
+        if rel == "private":
+            raise PermissionError(rel)
+        entries = [
+            SimpleNamespace(name="a.docx", stat=lambda **_: SimpleNamespace(st_mode=0o100600, st_size=1, st_mtime=0)),
+            SimpleNamespace(name="private", stat=lambda **_: SimpleNamespace(st_mode=0o040700)),
+        ]
+        yield iter(entries)
+
+    monkeypatch.setattr(server, "_scan", scan)
+    files, truncated = server.list_documents(tmp_path)
+    assert [f["path"] for f in files] == ["a.docx"]
+    assert truncated is True, "unreadable child silently reported as a complete listing"
+
+
+@pytest.mark.integration
+def test_listing_fallback_allows_discovery_and_explicit_document_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "a.docx").write_bytes(make_document("Readable"))
+    monkeypatch.setattr(server, "_FD_WALK", False)
+    listed, shown, preview = call(
+        tmp_path,
+        ("docx_view", {}),
+        ("docx_view", {"path": "a.docx"}),
+        ("docx_preview", {"path": "a.docx"}),
+    )
+    assert not listed.is_error, listed.content[0].text
+    assert [f["path"] for f in listed.structured_content["files"]] == ["a.docx"]
+    assert not shown.is_error and shown.structured_content["path"] == "a.docx"
+    assert not preview.is_error and "Readable" in preview.structured_content["markdown"]
+
+
+def test_listing_marks_an_unreadable_root_incomplete(monkeypatch: pytest.MonkeyPatch) -> None:
+    def denied(*args: Any, **kwargs: Any) -> int:
+        raise PermissionError("root")
+
+    monkeypatch.setattr(server, "_FD_WALK", True)
+    monkeypatch.setattr(os, "open", denied)
+    assert server.list_documents(Path("root")) == ([], True)
+
+
+@pytest.mark.integration
+def test_listing_marks_an_unreadable_entry_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+    from types import SimpleNamespace
+
+    def denied(**kwargs: Any) -> Any:
+        raise PermissionError("private.docx")
+
+    @contextlib.contextmanager
+    def scan(root: Path, top: int, rel: str) -> Any:
+        yield iter([SimpleNamespace(name="private.docx", stat=denied)])
+
+    monkeypatch.setattr(server, "_scan", scan)
+    assert server.list_documents(tmp_path) == ([], True)
 
 
 def test_moves_in_two_stories_with_one_name_count_twice() -> None:
@@ -644,3 +840,120 @@ def test_preview_serves_the_engines_accepted_and_original_views(tmp_path: Path) 
     assert "OneTwo" in accepted.structured_content["markdown"]
     assert "{--" not in original.structured_content["markdown"]
     assert bad.is_error
+
+
+@pytest.mark.integration
+def test_preview_accepts_three_mib_stored_picture(tmp_path: Path) -> None:
+    """K51: picture bytes do not consume the XML preview budget."""
+    import base64
+    import struct
+    import zlib
+    from zipfile import ZIP_STORED
+
+    def chunk(kind: bytes, payload: bytes) -> bytes:
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload))
+
+    # A valid one-pixel PNG padded to exactly 3 MiB with a private ancillary chunk.
+    picture = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    picture += chunk(b"IDAT", zlib.compress(b"\x00\xff\xff\xff"))
+    picture += chunk(b"juBa", b"x" * (3 * 1024 * 1024 - len(picture) - 24)) + chunk(b"IEND", b"")
+    uri = "data:image/png;base64," + base64.b64encode(picture).decode()
+    docx = _native.markdown_to_docx(f"Before ![photo]({uri}) after\n")
+    raw = bytes(docx[0] if isinstance(docx, tuple) else docx)
+    stored = BytesIO()
+    with ZipFile(BytesIO(raw)) as source, ZipFile(stored, "w", compression=ZIP_STORED) as dest:
+        for info in source.infolist():
+            dest.writestr(info.filename, source.read(info))
+    data = stored.getvalue()
+    with ZipFile(BytesIO(data)) as archive:
+        info = archive.getinfo("word/media/image1.png")
+        assert info.file_size == 3 * 1024 * 1024
+        assert info.compress_type == ZIP_STORED
+    (tmp_path / "photo.docx").write_bytes(data)
+    (preview,) = call(tmp_path, ("docx_preview", {"path": "photo.docx"}))
+    assert not preview.is_error, preview.content[0].text
+    markdown = preview.structured_content["markdown"]
+    assert "Before ![photo][image1] after" in markdown
+    assert "[image1]: <image/png, 3072 KB>" in markdown
+    assert "base64" not in markdown
+
+
+@pytest.mark.integration
+def test_listing_fallback_drops_folder_swapped_after_scan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """K53: discard the whole folder if it leaves root before the recheck."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    (root / "sub").mkdir(parents=True)
+    outside.mkdir()
+    (root / "sub" / "inside.docx").write_bytes(b"inside")
+    real_scandir = os.scandir
+
+    class SwapOnExit:
+        def __enter__(self) -> Any:
+            self.it = real_scandir(root / "sub")
+            return self.it
+
+        def __exit__(self, *exc: Any) -> None:
+            self.it.close()
+            (root / "sub").rename(root / "saved")
+            (root / "sub").symlink_to(outside, target_is_directory=True)
+            # The file resolves back inside root: only the folder recheck
+            # can reject the cached regular entry from this swapped folder.
+            (outside / "inside.docx").symlink_to(root / "saved" / "inside.docx")
+
+    monkeypatch.setattr(server, "_FD_WALK", False)
+    monkeypatch.setattr(os, "scandir", lambda target: SwapOnExit() if target == root / "sub" else real_scandir(target))
+    assert server.list_documents(root) == ([], True)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("failure", ["outside", "permission"])
+def test_listing_fallback_rechecks_each_files_real_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    """A cached regular-file stat must not authorize a later outside link."""
+    root = tmp_path / "root"
+    root.mkdir()
+    file = root / "a.docx"
+    file.write_bytes(b"inside")
+    outside = tmp_path / "outside.docx"
+    outside.write_bytes(b"outside")
+    real_resolve = Path.resolve
+
+    def resolve(path: Path, *args: Any, **kwargs: Any) -> Path:
+        if path == file:
+            if failure == "permission":
+                raise PermissionError(path)
+            file.unlink()
+            file.symlink_to(outside)
+        return real_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_FD_WALK", False)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    assert server.list_documents(root) == ([], True)
+
+
+@pytest.mark.integration
+def test_listing_fallback_checks_folder_before_scanning(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A queued folder swapped outside must be refused before enumeration."""
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    (root / "sub").mkdir(parents=True)
+    outside.mkdir()
+    (outside / "private.docx").write_bytes(b"private")
+    real_resolve, real_scandir = Path.resolve, os.scandir
+    scanned: list[Path] = []
+
+    def resolve(path: Path, *args: Any, **kwargs: Any) -> Path:
+        if path == root / "sub":
+            path.rmdir()
+            path.symlink_to(outside, target_is_directory=True)
+        return real_resolve(path, *args, **kwargs)
+
+    def scan(path: Path) -> Any:
+        scanned.append(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(server, "_FD_WALK", False)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    monkeypatch.setattr(os, "scandir", scan)
+    assert server.list_documents(root) == ([], True)
+    assert scanned == [root]

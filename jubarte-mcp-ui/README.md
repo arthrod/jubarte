@@ -32,6 +32,27 @@ pnpm test    # vitest for src/, node:test for the copied reader
 The build is reproducible, so the same sources give the same bytes. After
 changing anything here, rebuild and commit `document.html` with the change.
 
+## Server budgets and discovery
+
+Before rendering a preview, the server admits at most 64 MiB of compressed
+DOCX bytes, 4,096 ZIP entries and 32 MiB of total declared uncompressed
+XML and relationship bytes (members ending in `.xml` or `.rels`). Pictures
+do not count toward the XML budget: the card receives stand-ins, not picture
+bytes. These are separate input budgets, not estimates of the resulting
+Markdown size. The server checks ZIP metadata before decompression or engine
+work; the engine still validates the package. Rendered Markdown and the
+serialized UTF-8 preview response must each fit 2 MiB. Documents above a
+preview budget remain available through `docx_text`.
+
+Automatic discovery uses descriptor-relative, no-follow directory traversal
+where available. Otherwise it scans by path, checking each folder's real
+path before and after listing and dropping its entries if it has left root.
+Each file's real path must also be inside root; file links are skipped.
+A swap between those checks can expose names, sizes and dates only. It cannot
+read content, because reads go through the native root capability. Directory
+or entry permission errors mark a discovery result as incomplete
+(`truncated: true`), while files deleted during enumeration are skipped.
+
 ## What the build guarantees
 
 - One file and no fetches. Hosts render the view under a default-deny CSP

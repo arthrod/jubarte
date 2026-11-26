@@ -84,11 +84,33 @@ _VIEW_META = {
 # The serialized UTF-8 JSON of one preview; hosts persist tool results of a
 # few MiB at most.
 _PREVIEW_LIMIT = 2 * 1024 * 1024
+# Admission budgets, independent of the serialized response limit: inspect
+# ZIP metadata before any engine operation or decompression. Only XML and
+# relationships count toward expansion; pictures become card stand-ins.
+# The engine still validates the package itself.
+_PREVIEW_COMPRESSED_LIMIT = 64 * 1024 * 1024
+_PREVIEW_UNCOMPRESSED_LIMIT = 32 * 1024 * 1024
+_PREVIEW_ENTRIES = 4096
 # A picture's reference definition as the engine writes it. The card draws a
 # picture as a chip whose tooltip is this address, so it is sent its type and
 # size, not its bytes (a document's pictures can pass the limit alone).
 _IMAGE_DEFINITION = re.compile(r"^(\[[^\]\n]+\]: )<data:([\w.+-]+/[\w.+-]+);base64,([A-Za-z0-9+/=]*)>", re.M)
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _check_preview_budget(data: bytes, name: str) -> None:
+    """Refuse oversized packages before generating their Markdown view."""
+    too_large = f"{name} is too large to preview; read it with docx_text"
+    if len(data) > _PREVIEW_COMPRESSED_LIMIT:
+        raise ToolError(too_large)
+    try:
+        with zipfile.ZipFile(BytesIO(data)) as package:
+            parts = package.infolist()
+            text_size = sum(part.file_size for part in parts if part.filename.endswith((".xml", ".rels")))
+            if len(parts) > _PREVIEW_ENTRIES or text_size > _PREVIEW_UNCOMPRESSED_LIMIT:
+                raise ToolError(too_large)
+    except zipfile.BadZipFile as exc:
+        raise ToolError(f"{name} is not a valid DOCX package") from exc
 
 
 def _image_stand_ins(markdown: str) -> str:
@@ -288,15 +310,13 @@ def _open_below(top: int, rel: str) -> int | None:
 
 @contextlib.contextmanager
 def _scan(root: Path, top: int | None, rel: str) -> Generator[Any]:
-    """os.scandir of folder `rel`: by descriptor where the platform allows,
-    otherwise by path after checking the folder's real path is inside root.
+    """Scan `rel` by descriptor, or by path after a containment check.
     The folder's descriptor stays open while its entries are read (their
     stat goes through it) and is closed on exit: os.scandir works on a
     duplicate and never closes it."""
     if top is None:
         folder = root / rel
-        real = folder.resolve()
-        if real != root and root not in real.parents:
+        if not folder.resolve().is_relative_to(root):
             raise NotADirectoryError(rel)
         with os.scandir(folder) as it:
             yield it
@@ -319,18 +339,20 @@ def list_documents(root: Path) -> tuple[list[dict[str, Any]], bool]:
     O_NOFOLLOW, so a folder swapped for a link after it was listed stays
     shut and the walk cannot leave root. Entries are counted as they are
     read, so a wide folder is read only up to the budget. File links are
-    skipped; unreadable folders are passed over. Where folders cannot be
-    opened by descriptor (Windows), each folder's real path is checked
-    against root just before it is read."""
+    skipped; unreadable folders make the result incomplete. Without
+    descriptor traversal, resolve each folder before and after scanning,
+    dropping its entries if it leaves root, and check each file's real path.
+    A swap between checks can still expose names, sizes and dates only;
+    content reads use the native root capability."""
     files: list[dict[str, Any]] = []
     visits = 0
     truncated = False
-    top: int | None = None
+    top = None
     if _FD_WALK:
         try:
             top = os.open(root, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | os.O_NOFOLLOW)
         except OSError:
-            return files, False
+            return files, True
     try:
         pending: list[tuple[str, int]] = [("", 0)]
         while pending:
@@ -346,10 +368,17 @@ def list_documents(root: Path) -> tuple[list[dict[str, Any]], bool]:
                             break
                         try:
                             entries.append((entry.name, entry.stat(follow_symlinks=False)))
-                        except OSError:
-                            # Gone (or unreadable) since the folder was read: skip it alone.
+                        except FileNotFoundError:
+                            # Gone since enumeration: there is no longer a file to list.
                             continue
+                        except OSError:
+                            truncated = True
+                            continue
+                if top is None and not (root / rel).resolve().is_relative_to(root):
+                    truncated = True
+                    continue
             except OSError:
+                truncated = True
                 continue
             subfolders: list[tuple[str, int]] = []
             for name, st in sorted(entries, key=lambda e: e[0]):
@@ -362,6 +391,14 @@ def list_documents(root: Path) -> tuple[list[dict[str, Any]], bool]:
                     else:
                         truncated = True
                 elif stat.S_ISREG(st.st_mode) and name.lower().endswith(".docx"):
+                    if top is None:
+                        try:
+                            if not (root / path).resolve().is_relative_to(root):
+                                truncated = True
+                                continue
+                        except OSError:
+                            truncated = True
+                            continue
                     if len(files) >= _LIST_FILES:
                         files.sort(key=lambda f: f["path"])
                         return files, True
@@ -764,9 +801,12 @@ def build_server(*, root: Path) -> MCPServer:
         doc = load(path)
         p = contained(path)
         data = doc.to_bytes()
+        _check_preview_budget(data, p.name)
         track = {"tracked": None, "accepted": "accept", "original": "reject"}[view]
         markdown, warnings = engine(lambda: _native.read_view(data, track_changes=track, page_markers=False))
         markdown = _image_stand_ins(markdown)
+        if len(markdown.encode("utf-8")) > _PREVIEW_LIMIT:
+            raise ToolError(f"{p.name} is too large to preview; read it with docx_text")
         preview = {
             "path": relative(p),
             "name": p.name,
