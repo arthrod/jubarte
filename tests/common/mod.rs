@@ -28,6 +28,7 @@ pub mod comment_revisions;
 pub mod dead_comments;
 pub mod docx;
 pub mod markdown_pairs;
+pub mod redline_probe;
 pub mod revision_summary;
 pub mod revision_tree;
 pub mod validity;

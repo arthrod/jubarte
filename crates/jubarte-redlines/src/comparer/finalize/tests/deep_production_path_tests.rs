@@ -1643,6 +1643,70 @@ fn short_title_splice_crosses_only_tables_whose_every_row_is_structurally_insert
     }
 }
 
+/// C136: a table with one structurally inserted direct row and one live row
+/// under `w:sdt`/`w:sdtContent` must not be crossed. The wrapped live row
+/// survives Reject All (the rejection processor reads wrapped rows), so the
+/// table does not disappear with the inserted row and the deleted title must
+/// stay in its block.
+#[test]
+fn short_title_splice_does_not_cross_table_with_wrapped_live_row() {
+    fn projected(dom: &mut Dom, root: NodeId, accepting: bool) -> String {
+        let copy = dom.clone_subtree(root);
+        let copy = if accepting {
+            crate::revision_processor::accept_revisions_document(dom, copy)
+        } else {
+            crate::revision_processor::reject_revisions_document(dom, copy)
+        };
+        dom.serialize_element(dom.element(copy, &W::body()).unwrap())
+    }
+    let mut fragment = String::new();
+    for index in 0..40 {
+        if index == 10 {
+            fragment.push_str(&format!(
+                "<w:tbl><w:tr><w:trPr><w:ins/></w:trPr><w:tc>{}</w:tc></w:tr>\
+                 <w:sdt><w:sdtPr><w:alias w:val=\"wrapped\"/></w:sdtPr><w:sdtContent>\
+                 <w:tr><w:tc><w:p><w:r><w:t xml:space=\"preserve\">Live cell</w:t></w:r></w:p></w:tc></w:tr>\
+                 </w:sdtContent></w:sdt></w:tbl>",
+                para("ins", "New cell", "")
+            ));
+        } else {
+            fragment.push_str(&para(
+                "ins",
+                if index == 4 {
+                    "1. First section"
+                } else {
+                    "New body"
+                },
+                "",
+            ));
+        }
+    }
+    fragment.push_str(&para("del", "Old Demo", ""));
+    fragment.push_str(&para(
+        "del",
+        "Substantially longer original body paragraph number one",
+        "",
+    ));
+    fragment.push_str(&para(
+        "del",
+        "Substantially longer original body paragraph number two",
+        "",
+    ));
+    fragment.push_str("<w:sectPr/>");
+    let (mut dom, root, _) = document(&fragment);
+    let before = dom.serialize_element(root);
+    let accepted = projected(&mut dom, root, true);
+    let rejected = projected(&mut dom, root, false);
+    splice_trailing_short_pure_dels_midstream(&mut dom, root);
+    assert_eq!(
+        dom.serialize_element(root),
+        before,
+        "the pass must not move the title across a table with a wrapped live row"
+    );
+    assert_eq!(projected(&mut dom, root, true), accepted);
+    assert_eq!(projected(&mut dom, root, false), rejected);
+}
+
 #[test]
 fn short_residual_splice_majority_and_length_boundaries_do_not_invent_reordering() {
     for (inserted, count, title, tail) in [
