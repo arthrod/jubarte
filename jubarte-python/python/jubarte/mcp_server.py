@@ -185,9 +185,48 @@ def _declared_is_xml(content_type: str) -> bool:
 
 
 def _sniff_is_xml(sample: bytes) -> bool:
-    """Whether leading bytes look like XML: optional BOM/whitespace, then `<`."""
+    """Whether leading bytes look like XML: optional BOM/whitespace, then `<`.
+
+    UTF-8 (`EF BB BF`) and UTF-16 (`FF FE`, `FE FF`) BOMs are recognized,
+    as is `<` encoded as UTF-16LE (`3C 00`) or UTF-16BE (`00 3C`) without
+    a BOM. Whatever the declared type, a part whose bytes sniff as XML is
+    kept byte-for-byte, never replaced by a stand-in.
+    """
     if sample.startswith(b"\xef\xbb\xbf"):
         sample = sample[3:]
+        stripped = sample.lstrip(b" \t\r\n")
+        if not stripped:
+            return True
+        return stripped.startswith(b"<")
+    if sample.startswith(b"\xff\xfe") or sample.startswith(b"\xfe\xff"):
+        little = sample.startswith(b"\xff\xfe")
+        rest = sample[2:]
+        if little:
+            units = (b" \x00", b"\t\x00", b"\r\x00", b"\n\x00")
+            while rest[:2] in units:
+                rest = rest[2:]
+            if not rest:
+                return True
+            return rest.startswith(b"<\x00")
+        units = (b"\x00 ", b"\x00\t", b"\x00\r", b"\x00\n")
+        while rest[:2] in units:
+            rest = rest[2:]
+        if not rest:
+            return True
+        return rest.startswith(b"\x00<")
+    # UTF-16 `<` without a BOM, after optional UTF-16 whitespace.
+    rest = sample
+    units_le = (b" \x00", b"\t\x00", b"\r\x00", b"\n\x00")
+    while rest[:2] in units_le:
+        rest = rest[2:]
+    if rest.startswith(b"<\x00"):
+        return True
+    rest = sample
+    units_be = (b"\x00 ", b"\x00\t", b"\x00\r", b"\x00\n")
+    while rest[:2] in units_be:
+        rest = rest[2:]
+    if rest.startswith(b"\x00<"):
+        return True
     stripped = sample.lstrip(b" \t\r\n")
     if not stripped:
         # All whitespace so far: treat as XML. Binary rarely leads with 512

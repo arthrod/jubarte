@@ -1795,3 +1795,28 @@ def test_r5_gif_picture_keeps_mime(tmp_path: Path) -> None:
     assert "[image1]: <image/gif," in preview.structured_content["markdown"]
     assert "base64" not in text.content[0].text
     assert "base64" not in preview.structured_content["markdown"]
+
+
+@pytest.mark.integration
+def test_r5_utf16le_declared_image_kept_as_xml(tmp_path: Path) -> None:
+    """F4: UTF-16LE XML sniffed as XML even when declared as image/png."""
+    import io as _io
+
+    utf16le = b"\xff\xfe" + '<?xml version="1.0"?><root/>'.encode("utf-16-le")
+    raw = _native.markdown_to_docx("hello")
+    raw = bytes(raw[0] if isinstance(raw, tuple) else raw)
+    out = _io.BytesIO()
+    with ZipFile(_io.BytesIO(raw)) as src, ZipFile(out, "w") as dst:
+        for info in src.infolist():
+            data = src.read(info)
+            if info.filename == "[Content_Types].xml":
+                data = data.replace(
+                    b"</Types>",
+                    b'<Override PartName="/word/media/custom.xml" ContentType="image/png"/></Types>',
+                )
+            dst.writestr(info.filename, data)
+        dst.writestr("word/media/custom.xml", utf16le)
+    data = out.getvalue()
+    rebuilt, _xml_total = server._admitted_view(data, "u.docx")
+    with ZipFile(_io.BytesIO(rebuilt)) as z:
+        assert z.read("word/media/custom.xml") == utf16le
