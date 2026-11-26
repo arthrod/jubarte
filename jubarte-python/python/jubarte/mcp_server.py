@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import json
 import os
+import posixpath
 import re
 import stat
 import sys
@@ -28,6 +29,8 @@ from importlib import resources
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import unquote
+from xml.etree import ElementTree
 
 try:
     from mcp.server import MCPServer
@@ -85,8 +88,10 @@ _VIEW_META = {
 # few MiB at most.
 _PREVIEW_LIMIT = 2 * 1024 * 1024
 # Admission budgets, independent of the serialized response limit: inspect
-# ZIP metadata before any engine operation or decompression. Only XML and
-# relationships count toward expansion; pictures become card stand-ins.
+# ZIP metadata before any engine operation. Count every non-media member,
+# regardless of its extension. Only declared binary pictures under word/media/
+# that no non-image relationship uses are exempt: the card gets stand-ins.
+# Bound the structural metadata before parsing its types and relationships.
 # The engine still validates the package itself.
 _PREVIEW_COMPRESSED_LIMIT = 64 * 1024 * 1024
 _PREVIEW_UNCOMPRESSED_LIMIT = 32 * 1024 * 1024
@@ -98,6 +103,57 @@ _IMAGE_DEFINITION = re.compile(r"^(\[[^\]\n]+\]: )<data:([\w.+-]+/[\w.+-]+);base
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
+class _PreviewXmlBuilder(ElementTree.TreeBuilder):
+    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
+        raise ValueError("DOCTYPE is not allowed in preview metadata")
+
+
+def _preview_media_parts(package: zipfile.ZipFile, parts: list[zipfile.ZipInfo], candidates: set[str]) -> set[str]:
+    """Exempt only binary image parts that the package does not also use as XML.
+
+    Call only after the metadata's total declared expansion fits the budget.
+    DTDs are refused so declarations cannot amplify that bound via entities.
+    """
+    if "[Content_Types].xml" not in package.namelist():
+        return set()
+
+    def parse(part: str | zipfile.ZipInfo) -> ElementTree.Element:
+        return ElementTree.fromstring(package.read(part), parser=ElementTree.XMLParser(target=_PreviewXmlBuilder()))
+
+    types = parse("[Content_Types].xml")
+    defaults = {item.get("Extension", "").lower(): item.get("ContentType", "") for item in types.findall("{*}Default")}
+    overrides = {
+        unquote(item.get("PartName", "")).lstrip("/").lower(): item.get("ContentType", "")
+        for item in types.findall("{*}Override")
+    }
+    binary_images = {
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/bmp",
+        "image/tiff",
+        "image/webp",
+        "image/x-emf",
+        "image/x-wmf",
+    }
+    media = {
+        name
+        for name in candidates
+        if overrides.get(name, defaults.get(name.rsplit(".", 1)[-1], "")).lower() in binary_images
+    }
+    for part in parts:
+        if not part.filename.lower().endswith(".rels"):
+            continue
+        # word/_rels/document.xml.rels resolves targets relative to word/.
+        base = posixpath.dirname(posixpath.dirname(part.filename))
+        for rel in parse(part).findall("{*}Relationship"):
+            if rel.get("TargetMode") == "External" or rel.get("Type", "").endswith("/image"):
+                continue
+            target = unquote(rel.get("Target", "").split("#", 1)[0])
+            media.discard(posixpath.normpath(posixpath.join(base, target)).lstrip("/").lower())
+    return media
+
+
 def _check_preview_budget(data: bytes, name: str) -> None:
     """Refuse oversized packages before generating their Markdown view."""
     too_large = f"{name} is too large to preview; read it with docx_text"
@@ -106,10 +162,28 @@ def _check_preview_budget(data: bytes, name: str) -> None:
     try:
         with zipfile.ZipFile(BytesIO(data)) as package:
             parts = package.infolist()
-            text_size = sum(part.file_size for part in parts if part.filename.endswith((".xml", ".rels")))
-            if len(parts) > _PREVIEW_ENTRIES or text_size > _PREVIEW_UNCOMPRESSED_LIMIT:
+            if len(parts) > _PREVIEW_ENTRIES:
                 raise ToolError(too_large)
-    except zipfile.BadZipFile as exc:
+            candidates = {
+                part.filename.lower()
+                for part in parts
+                if part.filename.lower().startswith("word/media/")
+                and not part.filename.lower().endswith((".xml", ".rels"))
+            }
+            # Bound all metadata before reading any content-type or relationship
+            # XML. Unusual extensions outside media count without parsing them.
+            if (
+                sum(part.file_size for part in parts if part.filename.lower() not in candidates)
+                > _PREVIEW_UNCOMPRESSED_LIMIT
+            ):
+                raise ToolError(too_large)
+            media = _preview_media_parts(package, parts, candidates) if candidates else set()
+            if (
+                sum(part.file_size for part in parts if part.filename.lower() not in media)
+                > _PREVIEW_UNCOMPRESSED_LIMIT
+            ):
+                raise ToolError(too_large)
+    except (zipfile.BadZipFile, RuntimeError, NotImplementedError, ElementTree.ParseError, ValueError) as exc:
         raise ToolError(f"{name} is not a valid DOCX package") from exc
 
 

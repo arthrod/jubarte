@@ -56,14 +56,15 @@ def ui_meta(tool: Any) -> dict[str, Any]:
     return (tool.meta or {}).get("ui", {})
 
 
-def package(body: str, notes: dict[str, str] | None = None) -> bytes:
+def package(body: str, notes: dict[str, str | bytes] | None = None) -> bytes:
     """A minimal package whose body is `body` (inner XML of w:body)."""
     overrides = '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
-    parts = {
+    parts: dict[str, str | bytes] = {
         "[Content_Types].xml": (
             '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
             '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
             '<Default Extension="xml" ContentType="application/xml"/>'
+            '<Default Extension="png" ContentType="image/png"/>'
             f"{overrides}</Types>"
         ),
         "_rels/.rels": (
@@ -261,8 +262,11 @@ def test_preview_limit_counts_the_serialized_utf8_payload(tmp_path: Path, monkey
 
 @pytest.mark.integration
 @pytest.mark.parametrize("view", ["tracked", "accepted", "original"])
+@pytest.mark.parametrize(
+    "main_part", ["word/document.xml", "word/document.XML", "word/main.part", "word/media/main.png"]
+)
 def test_preview_rejects_expanded_text_before_engine_work(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, view: str, main_part: str
 ) -> None:
     """K51: a tiny compressed DOCX can expand past the preview budget."""
     from zipfile import ZIP_DEFLATED
@@ -271,7 +275,13 @@ def test_preview_rejects_expanded_text_before_engine_work(
     compressed = BytesIO()
     with ZipFile(BytesIO(raw)) as source, ZipFile(compressed, "w", compression=ZIP_DEFLATED) as dest:
         for info in source.infolist():
-            dest.writestr(info.filename, source.read(info))
+            name = main_part if info.filename == "word/document.xml" else info.filename
+            content = source.read(info)
+            if info.filename == "word/document.xml" and main_part == "word/media/main.png":
+                content = b"\x89PNG\r\n\x1a\n" + content
+            if info.filename in ("[Content_Types].xml", "_rels/.rels"):
+                content = content.replace(b"word/document.xml", main_part.encode())
+            dest.writestr(name, content)
     data = compressed.getvalue()
     assert len(data) < 128 * 1024
     (tmp_path / "large.docx").write_bytes(data)
@@ -300,11 +310,11 @@ def test_preview_rejects_expanded_text_before_engine_work(
 
 @pytest.mark.parametrize("budget", ["compressed", "uncompressed", "entries"])
 def test_preview_package_budget_counts_xml_and_relationships(budget: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only XML/rels count toward expansion; all members count otherwise."""
+    """Binary pictures are exempt from expansion; all members count otherwise."""
     data = package(
         "<w:p/>",
         {
-            "word/media/image.png": "x" * 4096,
+            "word/media/image.png": b"\x89PNG\r\n\x1a\n" + b"x" * 4096,
             "word/extra.xml": "<extra/>",
             "word/_rels/extra.rels": "<Relationships/>",
         },
@@ -324,6 +334,121 @@ def test_preview_package_budget_counts_xml_and_relationships(budget: str, monkey
     monkeypatch.setattr(server, attr, size - 1)
     with pytest.raises(server.ToolError, match="too large to preview"):
         server._check_preview_budget(data, "a.docx")
+
+
+@pytest.mark.parametrize(
+    "part", ["word/document.XML", "word/_rels/document.RELS", "custom/data.part", "word/media/data.png"]
+)
+def test_preview_budget_counts_non_media_regardless_of_extension(part: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr(part, "<xml>ordinary text</xml>")
+    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", 22)
+    with pytest.raises(server.ToolError, match="too large to preview"):
+        server._check_preview_budget(data.getvalue(), "a.docx")
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    ["image/png", "image/jpeg", "image/gif", "image/bmp", "image/tiff", "image/webp", "image/x-emf", "image/x-wmf"],
+)
+def test_preview_budget_exempts_declared_binary_media(content_type: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = package(
+        "<w:p/>",
+        {
+            "[Content_Types].xml": f'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="bin" ContentType="{content_type}"/></Types>',
+            "word/media/picture.bin": b"payload" * 1024,
+        },
+    )
+    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", 1024)
+    server._check_preview_budget(data, "a.docx")
+
+
+@pytest.mark.parametrize(
+    ("part", "prefix"),
+    [
+        ("word/media/picture.XML", b"\x89PNG\r\n\x1a\n"),
+        ("word/media/picture.RELS", b"\x89PNG\r\n\x1a\n"),
+        ("word/picture.png", b"\x89PNG\r\n\x1a\n"),
+        ("word/media/picture.bin", b"RIFFxxxxWAVE"),
+        ("word/media/picture.bin", b"RIFF"),
+        ("word/media/picture.svg", b"<svg/>"),
+    ],
+)
+def test_preview_budget_conservatively_counts_other_parts(
+    part: str, prefix: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = BytesIO()
+    with ZipFile(data, "w") as archive:
+        archive.writestr(part, prefix)
+    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", len(prefix))
+    server._check_preview_budget(data.getvalue(), "a.docx")
+    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", len(prefix) - 1)
+    with pytest.raises(server.ToolError, match="too large to preview"):
+        server._check_preview_budget(data.getvalue(), "a.docx")
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    ["xml_override", "xml_default", "relationship", "absolute_relationship", "encoded_relationship", "unknown_type"],
+)
+def test_preview_budget_counts_media_used_as_xml(declaration: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    types = '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="png" ContentType="image/png"/>'
+    rels = '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    if declaration == "xml_override":
+        types += '<Override PartName="/word/media/data.png" ContentType="application/xml"/>'
+    elif declaration == "xml_default":
+        types = types.replace("image/png", "application/xml")
+    elif declaration == "unknown_type":
+        types = types.replace("image/png", "application/octet-stream")
+    else:
+        target = {
+            "relationship": "media/data.png",
+            "absolute_relationship": "/word/media/data.png",
+            "encoded_relationship": "media/%64ata.png",
+        }[declaration]
+        rels += f'<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="{target}"/>'
+    data = package(
+        "<w:p/>",
+        {
+            "[Content_Types].xml": types + "</Types>",
+            "word/_rels/document.xml.rels": rels + "</Relationships>",
+            "word/media/data.png": b"\x89PNG\r\n\x1a\n<xml>" + b"text" * 1024 + b"</xml>",
+        },
+    )
+    monkeypatch.setattr(server, "_PREVIEW_UNCOMPRESSED_LIMIT", 2048)
+    with pytest.raises(server.ToolError, match="too large to preview"):
+        server._check_preview_budget(data, "a.docx")
+
+
+@pytest.mark.parametrize("metadata", ["[Content_Types].xml", "word/_rels/document.xml.rels"])
+@pytest.mark.parametrize("xml", ["<broken>", '<!DOCTYPE x [<!ENTITY e "expanded">]><x>&e;</x>'])
+def test_preview_budget_refuses_invalid_or_entity_metadata(metadata: str, xml: str) -> None:
+    data = package("<w:p/>", {metadata: xml, "word/media/picture.png": b"picture"})
+    with pytest.raises(server.ToolError, match="not a valid DOCX package"):
+        server._check_preview_budget(data, "a.docx")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("main_part", ["word/document.XML", "word/main.part", "word/media/main.png"])
+def test_preview_accepts_small_xml_with_nonstandard_main_part(tmp_path: Path, main_part: str) -> None:
+    """These names are real engine inputs, not just synthetic budget cases."""
+    data = BytesIO()
+    with (
+        ZipFile(BytesIO(package("<w:p><w:r><w:t>Nonstandard main part</w:t></w:r></w:p>"))) as source,
+        ZipFile(data, "w") as dest,
+    ):
+        for info in source.infolist():
+            content = source.read(info)
+            if info.filename == "word/document.xml" and main_part == "word/media/main.png":
+                content = b"\x89PNG\r\n\x1a\n" + content
+            if info.filename in ("[Content_Types].xml", "_rels/.rels"):
+                content = content.replace(b"word/document.xml", main_part.encode())
+            dest.writestr(main_part if info.filename == "word/document.xml" else info.filename, content)
+    (tmp_path / "a.docx").write_bytes(data.getvalue())
+    (preview,) = call(tmp_path, ("docx_preview", {"path": "a.docx"}))
+    assert not preview.is_error, preview.content[0].text
+    assert "Nonstandard main part" in preview.structured_content["markdown"]
 
 
 def test_preview_package_budget_reports_invalid_zip() -> None:
