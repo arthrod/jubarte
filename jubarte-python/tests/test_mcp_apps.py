@@ -2942,3 +2942,86 @@ def test_r9_fifo_waiters_no_overtake(tmp_path: Path, monkeypatch: pytest.MonkeyP
         finally:
             with _server._WORKER_LOCK:
                 _server._stop_all_locked()
+
+
+@pytest.mark.integration
+def test_r9_saturation_reports_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 3: a call starved by a saturated pool names the pool, not the document.
+
+    The round-7 verifier shape (JUBARTE_MCP_WORKERS=2, three slow documents,
+    a small call 0.3 s later, deadline 3 s): the slow calls die exactly at
+    the queued call's deadline, so the waiter can even spawn a fresh worker
+    with no time left. The small call never got to run its document, so it
+    must answer "no worker became free within N s (JUBARTE_MCP_WORKERS=K
+    workers were busy)".
+    """
+    import threading as _threading
+    import time as _time
+    from xml.sax.saxutils import escape as _escape
+
+    import jubarte.mcp_server as _server
+
+    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "2")
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "3")
+    t = _escape("word " * (1024 * 1024 // 5))
+    for i in range(3):
+        (tmp_path / f"slow{i}.docx").write_bytes(package(f"<w:p><w:pPr/><w:r><w:t>{t}</w:t></w:r></w:p>"))
+    (tmp_path / "small.docx").write_bytes(make_document("hello"))
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
+        out: dict[str, Any] = {}
+
+        def run_slow(i: int) -> None:
+            start = _time.monotonic()
+            (result,) = call(tmp_path, ("docx_text", {"path": f"slow{i}.docx"}))
+            out[f"slow{i}"] = {
+                "elapsed": round(_time.monotonic() - start, 3),
+                "err": result.is_error,
+                "head": result.content[0].text[:150] if result.content else "",
+            }
+
+        def run_small() -> None:
+            _time.sleep(0.3)
+            start = _time.monotonic()
+            (result,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+            out["small"] = {
+                "elapsed": round(_time.monotonic() - start, 3),
+                "err": result.is_error,
+                "head": result.content[0].text[:300] if result.content else "",
+            }
+
+        ths = [_threading.Thread(target=run_slow, args=(i,)) for i in range(3)]
+        ths.append(_threading.Thread(target=run_small))
+        for th in ths:
+            th.start()
+        for th in ths:
+            th.join(30)
+        assert not any(th.is_alive() for th in ths), out
+        try:
+            small = out.get("small", {})
+            assert small.get("err") is True, out
+            assert "JUBARTE_MCP_WORKERS" in str(small.get("head")), out
+            assert "no worker became free" in str(small.get("head")), out
+        finally:
+            with _within():
+                (recovery,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+            assert not recovery.is_error, recovery.content[0].text[:200]
+            with _server._WORKER_LOCK:
+                _server._stop_all_locked()
+
+
+def test_r9_pool_busy_grammar_single_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nit 11: the busy-pool message is grammatical with one worker."""
+    import jubarte.mcp_server as _server
+
+    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "1")
+    text = _server._pool_busy_message("docx_text s.docx", 2)
+    assert "JUBARTE_MCP_WORKERS=1" in text, text
+    assert "1 workers" not in text, text
+    assert "1 worker was busy" in text, text
+    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "3")
+    text3 = _server._pool_busy_message("docx_text s.docx", 2)
+    assert "3 workers were busy" in text3, text3
