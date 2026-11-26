@@ -504,8 +504,8 @@ fn justify_2_vs_justify_meshes_related_bodies() {
 }
 
 #[test]
-fn italic_vs_justified_peels_trailing_phrase_into_last_body() {
-    // Word: p2 MIX includes ins "a formal document look" with del last body.
+fn italic_vs_justified_peel_and_period_repair_keep_both_sources() {
+    // #174: the deleted joining mark and period repair preserve both readings.
     let mut dom = Dom::new();
     let base = [
         para("Italic Underline Combined Demo"),
@@ -520,6 +520,20 @@ fn italic_vs_justified_peels_trailing_phrase_into_last_body() {
     .concat();
     let (r1, b1) = doc_body(&mut dom, &base);
     let (r2, b2) = doc_body(&mut dom, &next);
+    fn texts(dom: &Dom, root: NodeId) -> Vec<String> {
+        let body = dom.element(root, &W::body()).unwrap();
+        dom.descendants(body, Some(&W::p()))
+            .into_iter()
+            .map(|p| {
+                dom.descendants(p, Some(&W::t()))
+                    .into_iter()
+                    .map(|t| dom.value(t))
+                    .collect()
+            })
+            .collect()
+    }
+    let expected_original = texts(&dom, r1);
+    let expected_revised = texts(&dom, r2);
     let s = WmlComparerSettings::default();
     let out = compare_bodies_faithful(&mut dom, r1, r2, b1, b2, &s);
     let body = dom.element(out, &W::body()).unwrap();
@@ -535,12 +549,22 @@ fn italic_vs_justified_peels_trailing_phrase_into_last_body() {
     let ser = dom.serialize_element(last);
     assert!(
         has_ins && has_del,
-        "last para must be MIX (Word peels formal-document-look); has_ins={has_ins} has_del={has_del} ser={ser}"
+        "the continuation shares the deleted closing paragraph; has_ins={has_ins} has_del={has_del} ser={ser}"
     );
     assert!(
-        ser.contains("formal") || ser.contains("document look"),
-        "last MIX carries peeled next phrase: {ser}"
+        ser.contains(" for a formal document look."),
+        "the inserted continuation retains its final period: {ser}"
     );
+    assert!(
+        ser.contains("Italic underlined text is often used for titles and citations."),
+        "the original last paragraph remains complete: {ser}"
+    );
+    let accepted_copy = dom.clone_subtree(out);
+    let accepted = jubarte::revision_processor::accept_revisions_document(&mut dom, accepted_copy);
+    assert_eq!(texts(&dom, accepted), expected_revised);
+    let rejected_copy = dom.clone_subtree(out);
+    let rejected = jubarte::revision_processor::reject_revisions_document(&mut dom, rejected_copy);
+    assert_eq!(texts(&dom, rejected), expected_original);
 }
 
 #[test]

@@ -231,7 +231,7 @@ fn field_replacement_keeps_bare_properties_instead_of_deleted_heading() {
 
 #[test]
 fn bare_related_pair_does_not_invent_paragraph_properties() {
-    // The deepest 1v1 merge also accepts paragraphs with no pPr at all.
+    // #174: bare marks survive in both views; merging would lose an empty paragraph.
     let (mut dom, root, body) = document(&format!(
         "{}{}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>",
         bare("del", "common old"),
@@ -239,9 +239,11 @@ fn bare_related_pair_does_not_invent_paragraph_properties() {
     ));
     merge_replaced_paragraphs(&mut dom, root, "Editor");
     let ps = paragraphs(&dom, body);
-    assert_eq!(ps.len(), 2);
+    assert_eq!(ps.len(), 3);
     assert!(props_xml(&dom, ps[0]).is_none());
-    expect_segments(&dom, ps[0], &[("ins", "common new"), ("del", "common old")]);
+    expect_segments(&dom, ps[0], &[("del", "common old")]);
+    expect_segments(&dom, ps[1], &[("ins", "common new")]);
+    assert!(props_xml(&dom, ps[1]).is_none());
 }
 
 #[test]
@@ -536,9 +538,9 @@ fn empty_heading_residual_adopts_heading_for_last_list_carrier() {
 }
 
 #[test]
-fn carried_foreign_insertions_reorder_without_becoming_replacement_deletions() {
+fn carried_foreign_insertions_stay_in_source_order_without_becoming_deletions() {
     // A carried insertion counts as old-side structure but contains no
-    // real deletion; moving it must retain its pending insertion markup.
+    // real deletion. Accept All keeps its text, so new paragraphs cannot cross it.
     let carried = bare("ins", "Carried words").replace("Editor", "Prior");
     let (mut dom, root, body) = document(&format!(
         "{carried}{}<w:p><w:r><w:t>Tail</w:t></w:r></w:p>",
@@ -547,7 +549,7 @@ fn carried_foreign_insertions_reorder_without_becoming_replacement_deletions() {
     let old = paragraphs(&dom, body);
     let carried_xml = dom.serialize_element(old[0]);
     merge_replaced_paragraphs(&mut dom, root, "Editor");
-    assert_eq!(paragraphs(&dom, body), [old[1], old[0], old[2]]);
+    assert_eq!(paragraphs(&dom, body), [old[0], old[1], old[2]]);
     assert_eq!(dom.serialize_element(old[0]), carried_xml);
     assert!(dom.descendants(root, Some(&W::del())).is_empty());
 }

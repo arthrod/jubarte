@@ -226,6 +226,21 @@ fn an_unresolved_field_residue_preserves_m360s_bare_heading_carrier() {
 
 #[test]
 fn legal_and_memo_midstory_block_ownership_is_retained_at_exact_boundaries() {
+    let para = |kind: &str, text: &str, props: &str| {
+        if kind == "live" {
+            para(kind, text, props)
+        } else {
+            marked(
+                kind,
+                text,
+                props,
+                "Boundary editor",
+                DATE,
+                "Boundary editor",
+                DATE,
+            )
+        }
+    };
     for (label, prefix_count, deleted_count, inserted_count, nested, memo, retains) in [
         ("legal lower", 3, 5, 5, false, false, true),
         ("legal upper", 20, 5, 5, false, false, true),
@@ -346,7 +361,7 @@ fn a_carried_original_insertion_keeps_its_author_and_never_becomes_a_real_deleti
                 assert_body(
                     &dom,
                     body,
-                    &(new + &old + &after),
+                    &input,
                     &format!("hyperlink={hyperlink}/bookmarks={with_bookmarks}/{tail}"),
                 );
                 let once = semantic(&dom, body);

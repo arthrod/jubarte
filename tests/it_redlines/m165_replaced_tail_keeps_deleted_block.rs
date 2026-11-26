@@ -328,18 +328,7 @@ fn both_orders_accept_and_reject_to_the_two_documents() {
     let (original, revised) = (base(true), next());
     let (expected_rejected, expected_accepted) = (source(&original), source(&revised));
     for mode in [CompareMode::Word, CompareMode::WordWindows] {
-        // #171: Windows Word 2024's order loses next's closing empty
-        // paragraph on Accept All, and nothing else. In the redline that
-        // paragraph is only the mark of base's last deleted paragraph
-        // (`INSERTED`); the order stands that paragraph with the deleted
-        // block behind the title, its mark deleted, and ends on next's last
-        // inserted paragraph. The base branch (20e3c3662) reads the same:
-        // the final mark's pairing is issue #171, and it is not fixed here.
-        let expected_accepted = if mode == CompareMode::WordWindows {
-            expected_accepted[..expected_accepted.len() - 1].to_vec()
-        } else {
-            expected_accepted.clone()
-        };
+        // #174 restores the closing paragraph in both platform orders.
         let out = redline(&original, &revised, mode);
         let (mut dom, root) = parse(&part(&out, "word/document.xml"));
         let accepted = accept_revisions_document(&mut dom, root);
@@ -382,7 +371,7 @@ fn word_windows_keeps_the_deleted_block_whole_after_the_title() {
     let out = redline(&base(true), &next(), CompareMode::WordWindows);
     assert_eq!(
         order(&out),
-        format!("*---{}", "+".repeat(INSERTED)),
+        format!("*---{}", "+".repeat(INSERTED + 1)),
         "Windows Word 2024 writes the whole deleted block after the title"
     );
     assert_eq!(

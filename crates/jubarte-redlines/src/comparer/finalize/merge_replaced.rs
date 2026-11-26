@@ -2138,6 +2138,36 @@ pub(super) fn merge_replaced_in_container(
             }
             let dels = &children[del_start..ins_start];
             let inss = &children[ins_start..i];
+            // #174: text-only classification misses surviving empty paragraphs.
+            // A paired story-final mark is the exception: the tail fold below
+            // joins that carrier to the original closing paragraph. It is not
+            // an independent empty paragraph that the reorder may move.
+            let crossing_inss = if fold_boundary
+                && gap_ends_story(dom, &children[i..])
+                && inss.last().is_some_and(|&last| {
+                    !para_mark_revision(dom, last, &W::ins())
+                        && !para_mark_revision(dom, last, &W::del())
+                }) {
+                &inss[..inss.len() - 1]
+            } else {
+                inss
+            };
+            // A sole original close may also be unmarked: the terminal fold
+            // consumes it into the paired revised close instead of moving an
+            // independent original paragraph across the inserted region.
+            let crossing_dels = if crossing_inss.len() < inss.len()
+                && inss.len() > 1
+                && dels.len() == 1
+                && para_has_real_del(dom, dels[0])
+                && !para_mark_revision(dom, dels[0], &W::ins())
+            {
+                &dels[..0]
+            } else {
+                dels
+            };
+            if !crossing_keeps_both_views(dom, crossing_dels, crossing_inss) {
+                continue;
+            }
             // #154: a deleted body under an INSERTED mark is a revised-side
             // paragraph — a restreamed region's cell closed by the next
             // empty paragraph's mark (Windows Word 2024's `[-b-]¶+`). The
@@ -3662,9 +3692,9 @@ pub fn reorder_replaced_blocks(dom: &mut Dom, root: NodeId) {
         // A paragraph whose mark carries the other revision stays put only
         // when it sits between two deleted tables (#1826). Moved ahead of
         // the first, it left the tables adjacent and rejecting fused them.
-        // Anywhere else, including a region with one deleted table, it
-        // takes its own class, so inserted words move ahead of that table
-        // as Word writes them (#1926).
+        // Elsewhere it retains its text class for region detection. The
+        // crossing guard below still requires both paragraph lifetimes to
+        // permit the move (#174), even beside a single deleted table.
         for idx in 0..children.len() {
             if !dom.name_is(children[idx], &W::p()) {
                 continue;
@@ -3716,6 +3746,13 @@ pub fn reorder_replaced_blocks(dom: &mut Dom, root: NodeId) {
             let region_has_block = (del_start..i).any(|k| !paras[k]);
             if !region_has_block {
                 continue; // pure paragraphs — merge_replaced_paragraphs owns it
+            }
+            if !crossing_keeps_both_views(
+                dom,
+                &children[del_start..ins_start],
+                &children[ins_start..i],
+            ) {
+                continue;
             }
             let first_del = children[del_start];
             for &e in &children[ins_start..i] {

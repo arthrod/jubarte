@@ -448,7 +448,9 @@ pub fn peel_trailing_ins_from_mix_into_following_pure_del(dom: &mut Dom, root: N
             if !dom.name_is(mix_p, &W::p()) || !dom.name_is(del_p, &W::p()) {
                 continue;
             }
-            if !para_is_pure_deleted(dom, del_p) {
+            // #174: moving text into the next paragraph is valid only when
+            // Accept All joins the two marks. A kept mark splits the heading.
+            if !para_mark_revision(dom, mix_p, &W::del()) || !para_is_pure_deleted(dom, del_p) {
                 continue;
             }
             let has_ins = !dom.descendants(mix_p, Some(&W::ins())).is_empty();
@@ -473,6 +475,7 @@ pub fn peel_trailing_ins_from_mix_into_following_pure_del(dom: &mut Dom, root: N
             let mix_kids: Vec<NodeId> = dom.elements(mix_p, None);
             let mut trailing_ins: Vec<NodeId> = Vec::new();
             let mut saw_ins = false;
+            let mut skipped_punctuation = false;
             for &c in mix_kids.iter().rev() {
                 if dom.name_is(c, &W::p_pr()) {
                     continue;
@@ -489,6 +492,7 @@ pub fn peel_trailing_ins_from_mix_into_following_pure_del(dom: &mut Dom, root: N
                         t.push_str(&dom.value_str(tn));
                     }
                     if t.chars().all(|ch| !ch.is_alphanumeric()) {
+                        skipped_punctuation = true;
                         continue;
                     }
                 }
@@ -511,6 +515,16 @@ pub fn peel_trailing_ins_from_mix_into_following_pure_del(dom: &mut Dom, root: N
                 for t in dom.descendants(ins_n, Some(&W::t())) {
                     ins_text.push_str(&dom.value_str(t));
                 }
+            }
+            // The later period repair must be able to finish this coupled
+            // transformation. Other punctuation cannot be left before the
+            // moved suffix without changing the accepted text order.
+            if skipped_punctuation
+                && (trailing_equal_period(dom, mix_p).is_none()
+                    || !side_needs_borrowed_period(&ins_text)
+                    || side_needs_borrowed_period(&del_text))
+            {
+                continue;
             }
             let ins_toks: Vec<String> = ins_text
                 .split(|c: char| !c.is_alphanumeric())
@@ -1048,7 +1062,7 @@ pub fn fold_midstream_demo_title_into_numbered_heading_with_source_properties(
     // Find pure-D demo titles that have pure-I (or any) content after them.
     let mut targets: Vec<usize> = Vec::new();
     for (i, &k) in kids.iter().enumerate() {
-        if !dom.name_is(k, &W::p()) || !para_is_pure_deleted(dom, k) {
+        if !dom.name_is(k, &W::p()) || !block_vanishes_on_accept(dom, k) {
             continue;
         }
         if !para_looks_like_demo_title(dom, k) {
@@ -1075,12 +1089,10 @@ pub fn fold_midstream_demo_title_into_numbered_heading_with_source_properties(
             if dom.name_is(k, &W::tbl()) {
                 break;
             }
-            if !dom.name_is(k, &W::p()) {
-                continue;
-            }
-            if !para_is_pure_inserted(dom, k) {
-                // Only pure inserted paragraphs can supply the heading.
-                continue;
+            // #174: the deleted title cannot cross anything Reject All keeps,
+            // including an empty paragraph or a field result.
+            if !para_disappears_on_rejection(dom, k) {
+                break;
             }
             let mut text = String::new();
             for t in dom.descendants(k, Some(&W::t())) {

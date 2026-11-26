@@ -252,6 +252,7 @@ pub fn try_compare_bodies_faithful_with_notes(
     // M92 guard: the revised document's own final-paragraph spacing, read
     // before atomize consumes body2.
     let revised_tail_spacing = finalize::last_body_para_spacing(dom, body2);
+    let revised_closing = finalize::revised_closing_paragraph(dom, body2);
     // The closing paragraphs' properties: the revision's go live on the
     // story's closing mark, the original's into its pPrChange.
     let closing_pprs = (
@@ -1363,6 +1364,11 @@ pub fn try_compare_bodies_faithful_with_notes(
             finalize::reorder_deletions_before_insertions(dom, root);
             finalize::reorder_deleted_paragraphs_before_inserted(dom, root);
         }
+    }
+    // Close ownership is checked after the final platform ordering: a blank
+    // may terminate preceding text on a deleted mark, rather than stand alone.
+    if settings.merge_replaced_paragraphs {
+        finalize::closing_paragraph_stands(dom, root, &revised_closing, settings, &mut id);
     }
     // Validity, not parity: a w:ins/w:del may not hold a w:hyperlink. Deleting a
     // whole header/footer swallowed the source's hyperlink into the w:del and Word

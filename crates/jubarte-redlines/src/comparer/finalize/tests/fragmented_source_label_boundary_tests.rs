@@ -295,7 +295,7 @@ fn midstream_heading_search_preserves_controls_live_anchors_and_identical_proper
     let intro = (0..5)
         .map(|index| {
             format!(
-                "<w:p>{}</w:p>",
+                "<w:p><w:pPr><w:rPr><w:ins/></w:rPr></w:pPr>{}</w:p>",
                 wrapper(
                     "ins",
                     &run("ins", &format!("Revised introduction {index}"), FORMAT)
@@ -321,7 +321,7 @@ fn midstream_heading_search_preserves_controls_live_anchors_and_identical_proper
                 (input, expected)
             } else if barrier == "control-only-tail" {
                 let extra = format!(
-                    "<w:p>{}</w:p>",
+                    "<w:p><w:pPr><w:rPr><w:ins/></w:rPr></w:pPr>{}</w:p>",
                     wrapper("ins", &run("ins", "Revised final introduction", FORMAT))
                 );
                 let input = format!("{heading}{intro}{extra}{title}{control}{SECTION}");

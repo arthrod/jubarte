@@ -697,6 +697,193 @@ pub fn strip_trailing_empty_pure_ins(dom: &mut Dom, root: NodeId) {
     }
 }
 
+/// #174 — the revision's closing paragraph, read before the compare
+/// consumes it: whether it reads as nothing, and its properties.
+///
+/// Optional fields are `None` when the story does not end on a paragraph. The
+/// properties are a clone, an empty `w:pPr` when the paragraph has none of
+/// its own ([`closing_paragraph_properties`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RevisedClosingParagraph {
+    /// Whether the revision's closing paragraph reads as nothing.
+    pub vacant: Option<bool>,
+    /// A nonempty text result at the source close forbids a trailing blank.
+    pub has_text: bool,
+    /// The closing paragraph's `w:pPr`, cloned.
+    pub properties: Option<NodeId>,
+}
+
+/// #174 — [`RevisedClosingParagraph`] of `body`, read once the body's own
+/// revisions are accepted and before atomize consumes it.
+pub fn revised_closing_paragraph(dom: &mut Dom, body: NodeId) -> RevisedClosingParagraph {
+    // M83a/M85b reconcile the main body; independent stories keep their own close.
+    if !dom.name_is(body, &W::body()) {
+        return RevisedClosingParagraph::default();
+    }
+    let Some(last) = dom
+        .elements(body, None)
+        .into_iter()
+        .rev()
+        .find(|&k| !dom.name_is(k, &W::sect_pr()))
+    else {
+        return RevisedClosingParagraph::default();
+    };
+    if !dom.name_is(last, &W::p()) {
+        return RevisedClosingParagraph::default();
+    }
+    RevisedClosingParagraph {
+        vacant: Some(paragraph_reads_nothing(dom, last)),
+        has_text: dom
+            .descendants(last, Some(&W::t()))
+            .iter()
+            .any(|&t| !dom.value_str(t).is_empty()),
+        properties: closing_paragraph_properties(dom, body),
+    }
+}
+
+/// #174 — the revision's closing paragraph stands, whatever the passes
+/// before it dropped.
+///
+/// The raw redline ends on the revision's closing paragraph, on an inserted
+/// mark when the original does not end the same way. M83a
+/// ([`strip_trailing_empty_pure_ins`]) removes it, as Word does: in Mac
+/// Word's order the original's deleted block then moves to the end of the
+/// story and M85b ([`strip_last_pure_del_mark_only_ppr`]) keeps its last
+/// mark, so one empty paragraph stands for the revision's on Accept All.
+/// In Windows Word's order the deleted block stays ahead of the insertions
+/// and nothing stands for it; in `word` too whenever the deleted last
+/// paragraph's mark is already kept further up (table-20 of #174). Accept
+/// All then ends a paragraph early.
+///
+/// When the revision closes on a paragraph that reads as nothing and
+/// Accept All does not, this stands an empty inserted paragraph at the end
+/// of the story, on the revision's own properties. Accept All reads it as
+/// the revision's closing paragraph; Reject All drops it with its mark.
+/// A story whose accepted close already matches is left alone. Conversely,
+/// when the source closes in text, a trailing deleted paragraph must retain
+/// its deleted mark rather than contribute M85b's empty proxy.
+pub fn closing_paragraph_stands(
+    dom: &mut Dom,
+    root: NodeId,
+    closing: &RevisedClosingParagraph,
+    settings: &WmlComparerSettings,
+    id_gen: &mut u32,
+) {
+    let Some(body) = dom.element(root, &W::body()) else {
+        return;
+    };
+    if closing.has_text {
+        // M85b may keep the original's deleted last mark as a blank proxy.
+        // That proxy is wrong when the revision actually ends in text. Keep
+        // the deletion structural; rejection still restores the original.
+        let blocks = dom.elements(body, None);
+        for (index, &block) in blocks.iter().enumerate().rev() {
+            if dom.name_is(block, &W::sect_pr()) || block_vanishes_on_accept(dom, block) {
+                continue;
+            }
+            if !dom.name_is(block, &W::p())
+                || !para_is_pure_deleted(dom, block)
+                || !paragraph_accepts_to_nothing(dom, block)
+                || para_mark_revision(dom, block, &W::ins())
+            {
+                break;
+            }
+            // A preceding surviving paragraph with a deleted mark joins
+            // into this empty carrier. Its kept mark closes that text and
+            // contributes no extra paragraph; preserve the existing shape.
+            let preceding = blocks[..index]
+                .iter()
+                .rev()
+                .find(|&&p| !dom.name_is(p, &W::sect_pr()) && !block_vanishes_on_accept(dom, p));
+            if preceding.is_some_and(|&p| para_mark_revision(dom, p, &W::del())) {
+                break;
+            }
+            let props = dom.element(block, &W::p_pr()).unwrap_or_else(|| {
+                let props = dom.new_element(W::p_pr());
+                dom.add_first(block, props);
+                props
+            });
+            if dom.element(props, &W::sect_pr()).is_some() {
+                break;
+            }
+            let mark = dom.element(props, &W::r_pr()).unwrap_or_else(|| {
+                let mark = dom.new_element(W::r_pr());
+                if let Some(history) = dom.element(props, &W::p_pr_change()) {
+                    dom.add_before_self(history, mark);
+                } else {
+                    dom.add(props, mark);
+                }
+                mark
+            });
+            let deleted = rev_el(dom, W::del(), settings, id_gen);
+            dom.add_first(mark, deleted);
+        }
+        return;
+    }
+    if closing.vacant != Some(true) {
+        return;
+    }
+    // Walk back over what Accept All removes, to the paragraph it ends on.
+    let mut stands = false;
+    for block in dom
+        .elements(body, None)
+        .into_iter()
+        .rev()
+        .filter(|&k| !dom.name_is(k, &W::sect_pr()))
+    {
+        if !dom.name_is(block, &W::p()) {
+            // A table ends the accepted story. Any other block may hold the
+            // closing paragraph itself: leave it alone.
+            if !dom.name_is(block, &W::tbl()) {
+                return;
+            }
+            break;
+        }
+        if !paragraph_accepts_to_nothing(dom, block) {
+            break;
+        }
+        if para_mark_revision(dom, block, &W::del()) {
+            // Removed on Accept All, a section break with it excepted: that
+            // is not this pass's to move or to read.
+            if dom
+                .element(block, &W::p_pr())
+                .and_then(|props| dom.element(props, &W::sect_pr()))
+                .is_some()
+            {
+                return;
+            }
+            continue;
+        }
+        stands = true;
+        break;
+    }
+    if stands {
+        return;
+    }
+    let paragraph = dom.new_element(W::p());
+    let props = dom.new_element(W::p_pr());
+    if let Some(revised) = closing.properties {
+        for child in dom.elements(revised, None) {
+            let is_history = matches!(dom.name(child), Some(n) if n.namespace_name() == W::URI
+                && matches!(n.local_name(), "rPr" | "pPrChange" | "sectPr"));
+            if is_history {
+                continue;
+            }
+            let child = dom.clone_subtree(child);
+            dom.add(props, child);
+        }
+    }
+    let mark = dom.new_element(W::r_pr());
+    let inserted = rev_el(dom, W::ins(), settings, id_gen);
+    dom.add(mark, inserted);
+    dom.add(props, mark);
+    dom.add(paragraph, props);
+    match dom.element(body, &W::sect_pr()) {
+        Some(sect) => dom.add_before_self(sect, paragraph),
+        None => dom.add(body, paragraph),
+    }
+}
+
 /// M438 (doc_with_spaces × doc_with_spacing ~67 / docxodus 100):
 /// Word title-page pure-I next × short pure-D base is `I…date e×6 DD E`
 /// (trailing bare empty). Engine keeps every next empty as pure-I (`e×7`)

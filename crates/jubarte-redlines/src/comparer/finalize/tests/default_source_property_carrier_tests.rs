@@ -78,7 +78,9 @@ fn properties(kind: &str, lifetime: &str) -> String {
 // are valid inputs, not simulated missing DOM children after detachment.
 #[test]
 fn related_one_to_one_pairs_keep_the_exact_default_or_structural_source_carrier() {
-    for old_kind in ["absent", "empty", "format", "spacing", "heading"] {
+    for old_kind in [
+        "absent", "empty", "format", "spacing", "heading", "del-mark",
+    ] {
         for new_kind in ["absent", "empty", "format", "spacing", "ins-mark"] {
             let old_props = properties(old_kind, "del");
             let new_props = properties(new_kind, "ins");
@@ -96,7 +98,8 @@ fn related_one_to_one_pairs_keep_the_exact_default_or_structural_source_carrier(
             );
             let old = format!("<w:p>{old_props}{original_body}</w:p>");
             let new = format!("<w:p>{new_props}{revised_body}</w:p>");
-            let (mut dom, _, body) = package(&(old + &new + TABLE));
+            let input = old + &new + TABLE;
+            let (mut dom, _, body) = package(&input);
             merge_replaced_in_container(&mut dom, body, "Boundary editor", false, false);
             // M88's independent carrier cases: revised structural spacing
             // owns the mixed p; otherwise old structural spacing/heading
@@ -106,8 +109,12 @@ fn related_one_to_one_pairs_keep_the_exact_default_or_structural_source_carrier(
                 ("spacing" | "heading", _) => old_props,
                 _ => new_props,
             };
-            let expected =
-                format!("<w:p>{expected_properties}{revised_body}{original_body}</w:p>{TABLE}");
+            let expected = if matches!(old_kind, "heading" | "del-mark") && new_kind == "ins-mark" {
+                format!("<w:p>{expected_properties}{revised_body}{original_body}</w:p>{TABLE}")
+            } else {
+                // A retained mark contributes an empty source paragraph.
+                input
+            };
             assert_body(
                 &dom,
                 body,
@@ -126,7 +133,7 @@ fn related_one_to_one_pairs_keep_the_exact_default_or_structural_source_carrier(
 // M435 retains an authored old heading and its deleted pilcrow instead.
 #[test]
 fn a_sole_original_closes_multi_inserted_default_paragraphs_without_inventing_properties() {
-    for original_kind in ["absent", "empty", "spacing", "heading"] {
+    for original_kind in ["absent", "empty", "spacing", "heading", "del-mark"] {
         for closing_kind in [
             "absent", "empty", "format", "spacing", "ins-mark", "del-mark",
         ] {
@@ -154,7 +161,8 @@ fn a_sole_original_closes_multi_inserted_default_paragraphs_without_inventing_pr
             let new = format!("<w:p>{closing_props}{revised_close}</w:p>");
             let old = format!("<w:p>{old_props}{original_body}</w:p>");
             let section = "<w:sectPr><w:pgSz w:w='12240' w:h='15840'/></w:sectPr>";
-            let (mut dom, _, body) = package(&(old + &lead + &new + section));
+            let input = old + &lead + &new + section;
+            let (mut dom, _, body) = package(&input);
             merge_replaced_in_container(&mut dom, body, "Boundary editor", false, false);
             let expected_properties = if original_kind == "heading" {
                 old_props
@@ -164,9 +172,15 @@ fn a_sole_original_closes_multi_inserted_default_paragraphs_without_inventing_pr
                     _ => closing_props,
                 }
             };
-            let expected = format!(
-                "{lead}<w:p>{expected_properties}{revised_close}{original_body}</w:p>{section}"
-            );
+            let expected = if matches!(original_kind, "heading" | "del-mark")
+                && closing_kind == "ins-mark"
+            {
+                format!(
+                    "{lead}<w:p>{expected_properties}{revised_close}{original_body}</w:p>{section}"
+                )
+            } else {
+                input
+            };
             assert_body(
                 &dom,
                 body,

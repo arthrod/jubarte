@@ -650,6 +650,145 @@ fn ppr_is_jc_only(dom: &Dom, ppr: NodeId) -> bool {
     saw_jc
 }
 
+/// Whether accepting removes the block, including its paragraph marks.
+pub(crate) fn block_vanishes_on_accept(dom: &Dom, block: NodeId) -> bool {
+    block_vanishes(dom, block, false)
+}
+
+/// Whether rejecting removes the block, including its paragraph marks.
+pub(crate) fn block_vanishes_on_reject(dom: &Dom, block: NodeId) -> bool {
+    block_vanishes(dom, block, true)
+}
+
+fn block_vanishes(dom: &Dom, block: NodeId, inserted: bool) -> bool {
+    let kind = if inserted { W::ins() } else { W::del() };
+    let other = if inserted { W::del() } else { W::ins() };
+    if dom.name_is(block, &W::p()) {
+        // Text alone does not establish that an empty paragraph disappears.
+        // Section properties travel with the revised paragraph mark.
+        return para_mark_revision(dom, block, &kind)
+            && !para_mark_revision(dom, block, &other)
+            && para_replacement_class(dom, block) == Some(inserted);
+    }
+    if dom.name_is(block, &W::tbl()) {
+        let rows = dom.descendants(block, Some(&W::tr()));
+        return !rows.is_empty()
+            && rows.iter().all(|&row| {
+                dom.element(row, &W::tr_pr())
+                    .is_some_and(|props| dom.element(props, &kind).is_some())
+            });
+    }
+    if dom.name_is(block, &W::sdt())
+        && let Some(content) = dom.element(block, &W::sdt_content())
+    {
+        let children = dom.elements(content, None);
+        return !children.is_empty()
+            && children
+                .iter()
+                .all(|&child| block_vanishes(dom, child, inserted));
+    }
+    false
+}
+
+/// Reordering opposite revision blocks must not move a surviving empty paragraph.
+pub(crate) fn crossing_keeps_both_views(
+    dom: &Dom,
+    deleted: &[NodeId],
+    inserted: &[NodeId],
+) -> bool {
+    deleted.iter().all(|&b| block_vanishes_on_accept(dom, b))
+        && inserted.iter().all(|&b| block_vanishes_on_reject(dom, b))
+}
+
+/// Whether an element of a paragraph shows on the page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// A `w:pPr`: formatting, read with the paragraph it belongs to.
+    Properties,
+    /// Nothing to read: an anchor, a revision, a run's properties, a text
+    /// that holds no character.
+    Invisible,
+    /// A word, a break, a tab, a field, a picture, a table, a note mark.
+    Content,
+}
+
+fn how_it_reads(dom: &Dom, n: NodeId) -> Reading {
+    let Some(name) = dom.name(n) else {
+        return Reading::Content;
+    };
+    if name.namespace_name() != W::URI {
+        return Reading::Content;
+    }
+    match name.local_name() {
+        "pPr" | "rPr" => Reading::Properties,
+        "r"
+        | "hyperlink"
+        | "ins"
+        | "del"
+        | "moveFrom"
+        | "moveTo"
+        | "bookmarkStart"
+        | "bookmarkEnd"
+        | "proofErr"
+        | "lastRenderedPageBreak"
+        | "commentRangeStart"
+        | "commentRangeEnd"
+        | "permStart"
+        | "permEnd"
+        | "annotationRef"
+        | "commentReference"
+        | "moveFromRangeStart"
+        | "moveFromRangeEnd"
+        | "moveToRangeStart"
+        | "moveToRangeEnd"
+        | "customXmlInsRangeStart"
+        | "customXmlInsRangeEnd"
+        | "customXmlDelRangeStart"
+        | "customXmlDelRangeEnd"
+        | "customXmlMoveFromRangeStart"
+        | "customXmlMoveFromRangeEnd"
+        | "customXmlMoveToRangeStart"
+        | "customXmlMoveToRangeEnd" => Reading::Invisible,
+        "t" | "delText" if dom.value_str(n).is_empty() => Reading::Invisible,
+        _ => Reading::Content,
+    }
+}
+
+/// #174 — `paragraph` reads as nothing: no word, no break, no tab, no
+/// field, no picture. Its properties, bookmarks and comment anchors may
+/// stand. False for anything but a paragraph.
+pub(crate) fn paragraph_reads_nothing(dom: &Dom, paragraph: NodeId) -> bool {
+    fn reads_nothing(dom: &Dom, node: NodeId) -> bool {
+        dom.elements(node, None)
+            .into_iter()
+            .all(|child| match how_it_reads(dom, child) {
+                Reading::Properties => true,
+                Reading::Invisible => reads_nothing(dom, child),
+                Reading::Content => false,
+            })
+    }
+    dom.name_is(paragraph, &W::p()) && reads_nothing(dom, paragraph)
+}
+
+/// #174 — Accept All leaves `paragraph` with nothing to read: whatever it
+/// holds is deleted. The paragraph itself stays when its mark is not
+/// deleted; see [`block_vanishes_on_accept`] for the one that goes.
+pub(crate) fn paragraph_accepts_to_nothing(dom: &Dom, paragraph: NodeId) -> bool {
+    fn accepts_to_nothing(dom: &Dom, node: NodeId) -> bool {
+        dom.elements(node, None).into_iter().all(|child| {
+            if matches!(dom.name(child), Some(n) if n == W::del() || n == W::move_from()) {
+                return true;
+            }
+            match how_it_reads(dom, child) {
+                Reading::Properties => true,
+                Reading::Invisible => accepts_to_nothing(dom, child),
+                Reading::Content => false,
+            }
+        })
+    }
+    dom.name_is(paragraph, &W::p()) && accepts_to_nothing(dom, paragraph)
+}
+
 /// M4.F.4 — `ConjoinTransform` (:2947): collapse a `w:p` with ≥2 `w:pPr` into one
 /// cleaned pPr + all non-pPr children.
 ///

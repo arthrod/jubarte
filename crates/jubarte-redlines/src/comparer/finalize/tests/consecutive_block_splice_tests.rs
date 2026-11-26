@@ -140,13 +140,84 @@ fn inserted_text_on_a_deleted_mark_stays_between_the_deleted_tables() {
         dom.serialize_element(root),
         expected.serialize_element(expected_root)
     );
-    // One deleted table: the same inserted text on a deleted mark
-    // takes its inserted class and moves ahead of the table (#1926).
+    // #174: even beside one table, the deleted mark survives Reject All
+    // as an empty paragraph. Moving it ahead would change the original.
     let (mut dom, root) = parse(&format!("{}{mixed}", table("Only")));
     reorder_replaced_blocks(&mut dom, root);
-    let (expected, expected_root) = parse(&format!("{mixed}{}", table("Only")));
+    let (expected, expected_root) = parse(&format!("{}{mixed}", table("Only")));
     assert_eq!(
         dom.serialize_element(root),
         expected.serialize_element(expected_root)
+    );
+}
+
+#[test]
+fn m174_deleted_hyperlink_already_supplies_the_empty_revised_close() {
+    fn view(dom: &mut Dom, root: NodeId, accept: bool) -> Vec<String> {
+        let copy = dom.clone_subtree(root);
+        let copy = if accept {
+            crate::revision_processor::accept_revisions_document(dom, copy)
+        } else {
+            crate::revision_processor::reject_revisions_document(dom, copy)
+        };
+        let body = dom.element(copy, &W::body()).unwrap();
+        dom.descendants(body, Some(&W::p()))
+            .into_iter()
+            .map(|p| {
+                dom.descendants(p, Some(&W::t()))
+                    .into_iter()
+                    .map(|t| dom.value(t))
+                    .collect()
+            })
+            .collect()
+    }
+    let input = format!(
+        "{}<w:p><w:hyperlink w:anchor=\"Old\"><w:del><w:r><w:delText>Old</w:delText></w:r></w:del></w:hyperlink></w:p>",
+        paragraph("ins", "New")
+    );
+    let (mut dom, root) = parse(&input);
+    let source = dom.parse_xdocument(&format!(
+        "<w:body xmlns:w=\"{}\"><w:p><w:r><w:t>New</w:t></w:r></w:p><w:p/></w:body>",
+        W::URI
+    ));
+    let source = dom.root(source).unwrap();
+    let closing = revised_closing_paragraph(&mut dom, source);
+    assert_eq!(view(&mut dom, root, true), ["New", ""]);
+    assert_eq!(view(&mut dom, root, false), ["Old"]);
+    closing_paragraph_stands(
+        &mut dom,
+        root,
+        &closing,
+        &WmlComparerSettings::default(),
+        &mut 100,
+    );
+    assert_eq!(view(&mut dom, root, true), ["New", ""]);
+    assert_eq!(view(&mut dom, root, false), ["Old"]);
+}
+
+#[test]
+fn m174_paired_bare_cell_closes_fold_without_an_extra_original_paragraph() {
+    let input = "<w:tbl><w:tr><w:tc><w:p><w:del w:author=\"Jubarte\"><w:r><w:delText>Original</w:delText></w:r></w:del></w:p><w:p><w:pPr><w:rPr><w:ins/></w:rPr></w:pPr><w:ins w:author=\"Jubarte\"><w:r><w:t>New title</w:t></w:r></w:ins></w:p><w:p><w:ins w:author=\"Jubarte\"><w:r><w:t>New close</w:t></w:r></w:ins></w:p></w:tc></w:tr></w:tbl>";
+    let (mut dom, root) = parse(input);
+    merge_replaced_paragraphs_in(&mut dom, root, "Jubarte", true, true);
+    let rejected = crate::revision_processor::reject_revisions_document(&mut dom, root);
+    let paragraphs = dom.descendants(rejected, Some(&W::p()));
+    assert_eq!(paragraphs.len(), 1);
+    let text: String = dom
+        .descendants(paragraphs[0], Some(&W::t()))
+        .into_iter()
+        .map(|t| dom.value(t))
+        .collect();
+    assert_eq!(text, "Original");
+}
+
+#[test]
+fn m174_body_close_reconciliation_does_not_rewrite_footer_stories() {
+    let mut dom = Dom::new();
+    let source = dom.parse_xdocument(&format!("<w:ftr xmlns:w=\"{}\"><w:p/></w:ftr>", W::URI));
+    let source = dom.root(source).unwrap();
+    assert_eq!(
+        revised_closing_paragraph(&mut dom, source),
+        RevisedClosingParagraph::default()
     );
 }

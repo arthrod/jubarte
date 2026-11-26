@@ -140,6 +140,26 @@ fn digit_split_rejects_nonascii_empty_and_later_insertions() {
 
 #[test]
 fn trailing_insertion_peel_has_inclusive_token_bounds_and_keeps_punctuation() {
+    fn views(dom: &mut Dom, root: NodeId) -> [Vec<String>; 2] {
+        [true, false].map(|accept| {
+            let copy = dom.clone_subtree(root);
+            let copy = if accept {
+                crate::revision_processor::accept_revisions_document(dom, copy)
+            } else {
+                crate::revision_processor::reject_revisions_document(dom, copy)
+            };
+            let body = dom.element(copy, &W::body()).unwrap();
+            dom.descendants(body, Some(&W::p()))
+                .into_iter()
+                .map(|p| {
+                    dom.descendants(p, Some(&W::t()))
+                        .into_iter()
+                        .map(|t| dom.value(t))
+                        .collect()
+                })
+                .collect()
+        })
+    }
     for count in [1, 12] {
         let text = std::iter::repeat_n("shared", count)
             .collect::<Vec<_>>()
@@ -148,15 +168,42 @@ fn trailing_insertion_peel_has_inclusive_token_bounds_and_keeps_punctuation() {
         let tail = revision("ins", &text);
         let punct = "<w:r><w:t>.</w:t></w:r>";
         let old = revision("del", "shared old body has six whole words");
-        let props = "<w:pPr><w:jc w:val=\"right\"/></w:pPr>";
+        let joining = "<w:pPr><w:rPr><w:del/></w:rPr></w:pPr>";
+        let props = "<w:pPr><w:jc w:val=\"right\"/><w:rPr><w:del/></w:rPr></w:pPr>";
         let (mut dom, root, body) = document(&format!(
-            "<w:p>{lead}{tail}{punct}</w:p><w:p>{props}{old}</w:p>"
+            "<w:p>{joining}{lead}{punct}{tail}</w:p><w:p>{props}{old}</w:p>"
         ));
+        let before = views(&mut dom, root);
         peel_trailing_ins_from_mix_into_following_pure_del(&mut dom, root);
+        assert_eq!(views(&mut dom, root), before);
+        // A retained mark splits the accepted text, so it is a barrier.
+        let barrier = format!("<w:p>{lead}{punct}{tail}</w:p><w:p>{props}{old}</w:p>");
+        unchanged(&barrier, peel_trailing_ins_from_mix_into_following_pure_del);
+        let unrepairable =
+            format!("<w:p>{joining}{lead}{tail}{punct}</w:p><w:p>{props}{old}</w:p>");
+        unchanged(
+            &unrepairable,
+            peel_trailing_ins_from_mix_into_following_pure_del,
+        );
+        let finished = revision("del", "Shared old body has six whole words.");
+        // The existing sentence-period repair completes a punctuation peel.
+        // Check the two coupled passes against the real revision projections.
+        let (mut punct_dom, punct_root, _) = document(&format!(
+            "<w:p>{joining}{lead}{tail}{punct}</w:p><w:p>{props}{finished}</w:p>"
+        ));
+        let punct_before = views(&mut punct_dom, punct_root);
+        peel_trailing_ins_from_mix_into_following_pure_del(&mut punct_dom, punct_root);
+        repair_borrowed_sentence_period(
+            &mut punct_dom,
+            punct_root,
+            &WmlComparerSettings::default(),
+            &mut 100,
+        );
+        assert_eq!(views(&mut punct_dom, punct_root), punct_before);
         expect_body(
             &dom,
             body,
-            &format!("<w:p>{lead}{punct}</w:p><w:p>{props}{tail}{old}</w:p>"),
+            &format!("<w:p>{joining}{lead}{punct}</w:p><w:p>{props}{tail}{old}</w:p>"),
         );
     }
 }
@@ -439,13 +486,13 @@ fn demo_fold_heading_text_limits_and_table_barriers_are_exact() {
         (format!("1 {}", "a".repeat(78)), true),
         (format!("1 {}", "a".repeat(79)), false),
     ] {
-        let head = pure("ins", &text);
-        let del = pure("del", "Title Demo");
+        let head = marked("ins", &text, "");
+        let del = marked("del", "Title Demo", "");
         let prefix = (0..2)
-            .map(|n| pure("ins", &format!("Intro {n}")))
+            .map(|n| marked("ins", &format!("Intro {n}"), ""))
             .collect::<String>();
         let suffix = (0..4)
-            .map(|n| pure("ins", &format!("Body {n}")))
+            .map(|n| marked("ins", &format!("Body {n}"), ""))
             .collect::<String>();
         let fragment = format!("{prefix}{head}{del}{suffix}");
         let (mut dom, root, body) = document(&fragment);
@@ -462,14 +509,25 @@ fn demo_fold_heading_text_limits_and_table_barriers_are_exact() {
         expect_body(&dom, body, &expected);
     }
     let prefix = (0..5)
-        .map(|n| pure("ins", &format!("Intro {n}")))
+        .map(|n| marked("ins", &format!("Intro {n}"), ""))
         .collect::<String>();
     unchanged(
         &format!(
             "{}<w:tbl><w:tblGrid><w:gridCol w:w=\"2000\"/></w:tblGrid><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl>{prefix}{}{}",
-            pure("ins", "1. Heading"),
-            pure("del", "Title Demo"),
-            pure("ins", "after")
+            marked("ins", "1. Heading", ""),
+            marked("del", "Title Demo", ""),
+            marked("ins", "after", "")
+        ),
+        fold_midstream_demo_title_into_numbered_heading,
+    );
+    // A block content control is not a paragraph heading, even when all
+    // its paragraphs disappear on rejection. Never put pPr on the control.
+    unchanged(
+        &format!(
+            "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>{prefix}{}{}",
+            marked("ins", "1. Heading", ""),
+            marked("del", "Title Demo", ""),
+            marked("ins", "after", "")
         ),
         fold_midstream_demo_title_into_numbered_heading,
     );
@@ -482,9 +540,9 @@ fn demo_fold_heading_text_limits_and_table_barriers_are_exact() {
     unchanged(
         &format!(
             "{anchor}{prefix}{}{}{}",
-            pure("ins", "1. Heading"),
-            pure("del", "Title Demo"),
-            pure("ins", "after")
+            marked("ins", "1. Heading", ""),
+            marked("del", "Title Demo", ""),
+            marked("ins", "after", "")
         ),
         fold_midstream_demo_title_into_numbered_heading,
     );
@@ -1336,7 +1394,7 @@ fn strict_shape_repair_stops_at_nested_drawing_and_keeps_bad_percent_text() {
 
 #[test]
 fn block_reordering_requires_uniform_revision_rows_and_nonempty_sdt_content() {
-    let inserted = pure("ins", "new");
+    let inserted = marked("ins", "new", "");
     for (block, reorder) in [
         (
             "<w:tbl><w:tr><w:trPr><w:del/></w:trPr></w:tr></w:tbl>",
@@ -1352,15 +1410,15 @@ fn block_reordering_requires_uniform_revision_rows_and_nonempty_sdt_content() {
         ("<w:sdt/>", false),
         ("<w:sdt><w:sdtContent/></w:sdt>", false),
         (
-            "<w:sdt><w:sdtContent><w:p><w:del/></w:p></w:sdtContent></w:sdt>",
+            "<w:sdt><w:sdtContent><w:p><w:pPr><w:rPr><w:del/></w:rPr></w:pPr><w:del/></w:p></w:sdtContent></w:sdt>",
             true,
         ),
         (
-            "<w:sdt><w:sdtContent><w:p><w:del/></w:p><w:p><w:ins/></w:p></w:sdtContent></w:sdt>",
+            "<w:sdt><w:sdtContent><w:p><w:pPr><w:rPr><w:del/></w:rPr></w:pPr><w:del/></w:p><w:p><w:ins/></w:p></w:sdtContent></w:sdt>",
             false,
         ),
         (
-            "<w:sdt><w:sdtContent><w:p><w:del/></w:p><w:p><w:r><w:t>live</w:t></w:r></w:p></w:sdtContent></w:sdt>",
+            "<w:sdt><w:sdtContent><w:p><w:pPr><w:rPr><w:del/></w:rPr></w:pPr><w:del/></w:p><w:p><w:r><w:t>live</w:t></w:r></w:p></w:sdtContent></w:sdt>",
             false,
         ),
     ] {

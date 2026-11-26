@@ -37,7 +37,7 @@ pub fn windows_replaced_region_tail(dom: &mut Dom, root: NodeId) {
     let Some(&final_pilcrow) = kids.last() else {
         return;
     };
-    if !dom.name_is(final_pilcrow, &W::p()) || live_text(dom, final_pilcrow) {
+    if !super::paragraph_reads_nothing(dom, final_pilcrow) {
         return;
     }
     // The deleted region: blocks with no live text, each holding a deletion.
@@ -281,5 +281,21 @@ mod tests {
         );
         let after = serialized(&before, true);
         assert_eq!(shapes(&after), ["Gone¶-", "Tail¶+", "T", "Close¶+"]);
+    }
+
+    #[test]
+    fn m174_deleted_text_and_drawings_are_not_an_empty_final_pilcrow() {
+        for close in [
+            deleted("Original closing words"),
+            "<w:p><w:r><w:drawing/></w:r></w:p>".to_string(),
+        ] {
+            let before = format!(
+                "{}{}{}{close}",
+                deleted("Gone"),
+                inserted("Tail"),
+                table(true)
+            );
+            assert_eq!(serialized(&before, true), serialized(&before, false));
+        }
     }
 }
