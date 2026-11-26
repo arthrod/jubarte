@@ -1170,3 +1170,58 @@ def test_listing_fallback_checks_folder_before_scanning(tmp_path: Path, monkeypa
     monkeypatch.setattr(os, "scandir", scan)
     assert server.list_documents(root) == ([], True)
     assert scanned == [root]
+
+
+def package_with_bulk(reason: str) -> bytes:
+    from zipfile import ZIP_DEFLATED
+
+    raw = make_document("The price is ten dollars.")
+    out = BytesIO()
+    with ZipFile(BytesIO(raw)) as source, ZipFile(out, "w", ZIP_DEFLATED) as dest:
+        for info in source.infolist():
+            body = source.read(info)
+            if info.filename == "[Content_Types].xml":
+                text = body.decode()
+                if reason == "fonts":
+                    text = text.replace(
+                        "</Types>",
+                        '<Default Extension="odttf" ContentType="application/vnd.openxmlformats-officedocument.obfuscatedFont"/></Types>',
+                    )
+                elif reason == "thumbnail":
+                    text = text.replace(
+                        "</Types>",
+                        '<Default Extension="jpeg" ContentType="image/jpeg"/></Types>',
+                    )
+                elif reason == "ole":
+                    text = text.replace(
+                        "</Types>",
+                        '<Default Extension="bin" ContentType="application/vnd.openxmlformats-officedocument.oleObject"/></Types>',
+                    )
+                body = text.encode()
+            dest.writestr(info.filename, body)
+        if reason == "fonts":
+            dest.writestr("word/fonts/font1.odttf", b"\x00" * 40 * 1024 * 1024)
+        elif reason == "thumbnail":
+            dest.writestr("docProps/thumbnail.jpeg", b"\xff\xd8\xff" + b"\x00" * 40 * 1024 * 1024)
+        elif reason == "ole":
+            dest.writestr("word/embeddings/oleObject1.bin", b"\xd0\xcf\x11\xe0" + b"\x00" * 40 * 1024 * 1024)
+    return out.getvalue()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("reason", ["fonts", "thumbnail", "ole"])
+def test_preview_accepts_large_binary_non_media(tmp_path: Path, reason: str) -> None:
+    """R2-1: reuse bulk_part_probe.py's 40 MiB binary-part packages."""
+    (tmp_path / "bulk.docx").write_bytes(package_with_bulk(reason))
+    (preview,) = call(tmp_path, ("docx_preview", {"path": "bulk.docx"}))
+    assert not preview.is_error, preview.content[0].text
+    assert "The price is ten dollars." in preview.structured_content["markdown"]
+
+
+def test_preview_binary_budget_has_a_separate_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    data = package_with_bulk("fonts")
+    monkeypatch.setattr(server, "_PREVIEW_BINARY_LIMIT", 40 * 1024 * 1024, raising=False)
+    server._check_preview_budget(data, "font.docx")
+    monkeypatch.setattr(server, "_PREVIEW_BINARY_LIMIT", 40 * 1024 * 1024 - 1)
+    with pytest.raises(server.ToolError, match="too large"):
+        server._check_preview_budget(data, "font.docx")

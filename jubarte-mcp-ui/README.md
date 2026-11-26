@@ -36,16 +36,15 @@ changing anything here, rebuild and commit `document.html` with the change.
 
 Before rendering a preview, the server admits at most 64 MiB of compressed
 DOCX bytes, 4,096 ZIP entries and 32 MiB of total declared uncompressed
-non-media bytes. XML and relationship suffixes are case-insensitive; every
-other member counts too, except declared binary images under `word/media/`
-(PNG, JPEG, GIF, BMP, TIFF, WebP, x-emf and x-wmf content types) that no
-non-image relationship uses. The card receives picture stand-ins, not picture
-bytes. Unknown media formats and SVG count conservatively. XML named
-`word/media/main.png` still counts when its content type or a relationship
-identifies its XML role. These are separate input budgets, not estimates of
-the resulting Markdown size. Before engine work, the server checks ZIP
-metadata, bounds all non-media and `.xml`/`.rels` expansion, and then reads
-the bounded content-type and relationship metadata to identify exempt images.
+XML or unknown-part bytes, regardless of extension. Declared binary fonts,
+OLE objects and non-media images have a separate 256 MiB ceiling. Binary
+images under `word/media/` (PNG, JPEG, GIF, BMP, TIFF, WebP, x-emf and x-wmf)
+are classified separately for the card's picture stand-ins. Unknown formats
+and SVG count conservatively as markup. XML named `word/media/main.png`
+still counts when its content type or a relationship identifies its XML
+role. XML and relationship suffixes are case-insensitive. These are input
+budgets, separate from the resulting Markdown size. Before engine work,
+the server bounds content-type and relationship metadata before parsing it.
 Metadata DTDs are refused. The engine still validates the package. Rendered Markdown and the
 serialized UTF-8 preview response must each fit 2 MiB. Documents above a
 preview budget remain available through `docx_text`.

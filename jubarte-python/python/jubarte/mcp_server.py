@@ -88,13 +88,14 @@ _VIEW_META = {
 # few MiB at most.
 _PREVIEW_LIMIT = 2 * 1024 * 1024
 # Admission budgets, independent of the serialized response limit: inspect
-# ZIP metadata before any engine operation. Count every non-media member,
-# regardless of its extension. Only declared binary pictures under word/media/
-# that no non-image relationship uses are exempt: the card gets stand-ins.
+# ZIP metadata before any engine operation. XML and unknown parts share a
+# markup budget regardless of extension. Declared binary fonts, OLE objects
+# and pictures have a separate budget; card pictures get stand-ins.
 # Bound the structural metadata before parsing its types and relationships.
 # The engine still validates the package itself.
 _PREVIEW_COMPRESSED_LIMIT = 64 * 1024 * 1024
 _PREVIEW_UNCOMPRESSED_LIMIT = 32 * 1024 * 1024
+_PREVIEW_BINARY_LIMIT = 256 * 1024 * 1024
 _PREVIEW_ENTRIES = 4096
 # A picture's reference definition as the engine writes it. The card draws a
 # picture as a chip whose tooltip is this address, so it is sent its type and
@@ -108,14 +109,14 @@ class _PreviewXmlBuilder(ElementTree.TreeBuilder):
         raise ValueError("DOCTYPE is not allowed in preview metadata")
 
 
-def _preview_media_parts(package: zipfile.ZipFile, parts: list[zipfile.ZipInfo], candidates: set[str]) -> set[str]:
-    """Exempt only binary image parts that the package does not also use as XML.
+def _preview_binary_parts(package: zipfile.ZipFile, parts: list[zipfile.ZipInfo]) -> tuple[set[str], set[str]]:
+    """Classify declared binary parts that the package does not also use as XML.
 
     Call only after the metadata's total declared expansion fits the budget.
     DTDs are refused so declarations cannot amplify that bound via entities.
     """
     if "[Content_Types].xml" not in package.namelist():
-        return set()
+        return set(), set()
 
     def parse(part: str | zipfile.ZipInfo) -> ElementTree.Element:
         return ElementTree.fromstring(package.read(part), parser=ElementTree.XMLParser(target=_PreviewXmlBuilder()))
@@ -136,22 +137,39 @@ def _preview_media_parts(package: zipfile.ZipFile, parts: list[zipfile.ZipInfo],
         "image/x-emf",
         "image/x-wmf",
     }
-    media = {
-        name
-        for name in candidates
-        if overrides.get(name, defaults.get(name.rsplit(".", 1)[-1], "")).lower() in binary_images
+    binary_types = binary_images | {
+        "application/vnd.openxmlformats-officedocument.obfuscatedfont",
+        "application/x-fontdata",
+        "application/vnd.openxmlformats-officedocument.oleobject",
     }
+    binaries = set()
+    media = set()
+    for part in parts:
+        name = part.filename.lower()
+        content_type = overrides.get(name, defaults.get(name.rsplit(".", 1)[-1], "")).lower()
+        # Unknown declarations remain conservative. Extensions cannot override
+        # an XML content type, nor can a binary declaration hide XML metadata.
+        if name.endswith((".xml", ".rels")) or content_type not in binary_types:
+            continue
+        binaries.add(name)
+        if name.startswith("word/media/") and content_type in binary_images:
+            media.add(name)
     for part in parts:
         if not part.filename.lower().endswith(".rels"):
             continue
         # word/_rels/document.xml.rels resolves targets relative to word/.
         base = posixpath.dirname(posixpath.dirname(part.filename))
         for rel in parse(part).findall("{*}Relationship"):
-            if rel.get("TargetMode") == "External" or rel.get("Type", "").endswith("/image"):
+            if rel.get("TargetMode") == "External":
+                continue
+            kind = rel.get("Type", "").rsplit("/", 1)[-1]
+            if kind in {"image", "font", "oleObject", "package", "thumbnail"}:
                 continue
             target = unquote(rel.get("Target", "").split("#", 1)[0])
-            media.discard(posixpath.normpath(posixpath.join(base, target)).lstrip("/").lower())
-    return media
+            name = posixpath.normpath(posixpath.join(base, target)).lstrip("/").lower()
+            media.discard(name)
+            binaries.discard(name)
+    return binaries, media
 
 
 def _check_preview_budget(data: bytes, name: str) -> None:
@@ -164,23 +182,23 @@ def _check_preview_budget(data: bytes, name: str) -> None:
             parts = package.infolist()
             if len(parts) > _PREVIEW_ENTRIES:
                 raise ToolError(too_large)
-            candidates = {
-                part.filename.lower()
+            # Bound precisely the metadata we parse before trusting its types.
+            metadata = [
+                part
                 for part in parts
-                if part.filename.lower().startswith("word/media/")
-                and not part.filename.lower().endswith((".xml", ".rels"))
-            }
-            # Bound all metadata before reading any content-type or relationship
-            # XML. Unusual extensions outside media count without parsing them.
+                if part.filename == "[Content_Types].xml" or part.filename.lower().endswith(".rels")
+            ]
+            if sum(part.file_size for part in metadata) > _PREVIEW_UNCOMPRESSED_LIMIT:
+                raise ToolError(too_large)
+            binaries, media = _preview_binary_parts(package, parts)
             if (
-                sum(part.file_size for part in parts if part.filename.lower() not in candidates)
+                sum(part.file_size for part in parts if part.filename.lower() not in binaries)
                 > _PREVIEW_UNCOMPRESSED_LIMIT
             ):
                 raise ToolError(too_large)
-            media = _preview_media_parts(package, parts, candidates) if candidates else set()
             if (
-                sum(part.file_size for part in parts if part.filename.lower() not in media)
-                > _PREVIEW_UNCOMPRESSED_LIMIT
+                sum(part.file_size for part in parts if part.filename.lower() in binaries - media)
+                > _PREVIEW_BINARY_LIMIT
             ):
                 raise ToolError(too_large)
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError, ElementTree.ParseError, ValueError) as exc:
