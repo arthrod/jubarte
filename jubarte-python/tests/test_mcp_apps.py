@@ -2654,3 +2654,39 @@ def test_r8_sigterm_handler_only_from_main(tmp_path: Path) -> None:
                 _signal.signal(_signal.SIGTERM, previous)  # type: ignore[arg-type]
             except Exception:
                 pass
+
+
+@pytest.mark.integration
+def test_r8_worker_has_lifeline(tmp_path: Path) -> None:
+    """Finding 4: each worker dies when the parent's lifeline closes."""
+    import os as _os
+    import time as _time
+
+    import jubarte.mcp_server as _server
+
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        (tmp_path / "small.docx").write_bytes(make_document("hi"))
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
+        lifelines = getattr(_server, "_POOL_LIFELINES", None)
+        assert lifelines, "no lifeline pipe tracked for the pool worker"
+        with _server._WORKER_LOCK:
+            write_fds = list(lifelines.values())
+        assert write_fds, "lifeline table is empty"
+        pids = _server._worker_pids()
+        assert pids, "no worker after warm call"
+        for fd in write_fds:
+            with contextlib.suppress(Exception):
+                fd.close() if hasattr(fd, "close") else _os.close(fd)
+        end = _time.monotonic() + 5.0
+        remaining_pids = pids
+        while _time.monotonic() < end:
+            remaining_pids = _server._worker_pids()
+            if not remaining_pids:
+                break
+            _time.sleep(0.1)
+        assert remaining_pids == [], f"worker survived lifeline close: {remaining_pids}"
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()

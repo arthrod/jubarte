@@ -227,7 +227,7 @@ def _engine_plain(value: Any) -> Any:
     return value
 
 
-def _engine_worker_main(conn: Any) -> None:
+def _engine_worker_main(conn: Any, lifeline_fd: Any | None = None) -> None:
     """Long-lived engine worker: run ops, return plain data. Never raises."""
     import pickle as _pickle
     import threading as _threading
@@ -248,6 +248,23 @@ def _engine_worker_main(conn: Any) -> None:
         os._exit(1)
 
     _threading.Thread(target=_watch_parent, daemon=True).start()
+
+    def _watch_lifeline(fd: Any) -> None:
+        # The parent holds the write end of this pipe; when the parent dies
+        # (however it dies) every write end closes and this read sees EOF,
+        # even when the parent pid is recycled before the getppid poll
+        # notices. Any return means the parent is gone.
+        try:
+            if hasattr(fd, "recv"):
+                fd.recv()
+            else:
+                os.read(fd, 1)
+        except Exception:
+            pass
+        os._exit(1)
+
+    if lifeline_fd is not None:
+        _threading.Thread(target=_watch_lifeline, args=(lifeline_fd,), daemon=True).start()
 
     def _send(seq: Any, ok: bool, payload: Any) -> None:
         cap = _reply_cap_bytes()
@@ -323,6 +340,9 @@ _POOL_COND = threading.Condition(_WORKER_LOCK)
 _POOL_IDLE: list[tuple[Any, Any]] = []
 _POOL_TOTAL = 0
 _POOL_ALL: set[Any] = set()
+# Lifeline write ends, one per live worker: the worker holds the read end
+# and exits when it sees EOF (parent death, however the parent died).
+_POOL_LIFELINES: dict[Any, Any] = {}
 _WORKER_SEQ = 0
 _SHUTDOWN_INSTALLED = False
 
@@ -391,15 +411,31 @@ def _spawn_worker_locked() -> tuple[Any, Any]:
     global _POOL_TOTAL
     _install_shutdown_hooks()
     parent, child = _CTX.Pipe(duplex=True)
-    proc = _CTX.Process(target=_engine_worker_main, args=(child,), daemon=True)
+    # A lifeline pipe: the worker blocks on the read end; the parent holds
+    # only the write end, so any parent death closes it and the worker sees
+    # EOF even if the parent pid is recycled before the getppid poll
+    # notices. A multiprocessing pipe (not os.pipe) carries the read end
+    # to the spawn child reliably; the child never inherits the write end.
+    lifeline_r, lifeline_w = _CTX.Pipe(duplex=False)
+    # The child must not inherit the write end (or its own copy would keep
+    # the read end open after the parent dies); it receives only the read
+    # end through its arguments.
+    with contextlib.suppress(Exception):
+        os.set_inheritable(lifeline_w.fileno(), False)
+    proc = _CTX.Process(target=_engine_worker_main, args=(child, lifeline_r), daemon=True)
     proc.start()
     # The child side stays in the worker; close it here.
     try:
         child.close()
     except Exception:
         pass
+    try:
+        lifeline_r.close()
+    except Exception:
+        pass
     _POOL_TOTAL += 1
     _POOL_ALL.add(proc)
+    _POOL_LIFELINES[proc] = lifeline_w
     return proc, parent
 
 
@@ -412,6 +448,12 @@ def _drop_worker_locked(proc: Any, conn: Any) -> None:
     if conn is not None:
         try:
             conn.close()
+        except Exception:
+            pass
+    lifeline = _POOL_LIFELINES.pop(proc, None)
+    if lifeline is not None:
+        try:
+            lifeline.close()
         except Exception:
             pass
     if proc is not None:
@@ -450,6 +492,12 @@ def _stop_all_locked() -> None:
         if conn is not None:
             try:
                 conn.close()
+            except Exception:
+                pass
+        lifeline = _POOL_LIFELINES.pop(proc, None) if proc is not None else None
+        if lifeline is not None:
+            try:
+                lifeline.close()
             except Exception:
                 pass
         if proc is not None:
@@ -558,6 +606,10 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
                     continue
                 _POOL_ALL.discard(candidate_proc)
                 _POOL_TOTAL = max(0, _POOL_TOTAL - 1)
+                lifeline = _POOL_LIFELINES.pop(candidate_proc, None)
+                if lifeline is not None:
+                    with contextlib.suppress(Exception):
+                        lifeline.close()
             if proc is not None:
                 break
             if _POOL_TOTAL < desired:
