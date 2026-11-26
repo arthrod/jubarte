@@ -673,7 +673,14 @@ def _listing_swap_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry_ki
 @pytest.mark.parametrize("entry_kind", ["missing", "file", "directory"])
 def test_listing_fallback_refuses_swap_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry_kind: str) -> None:
     root = _listing_swap_back(tmp_path, monkeypatch, entry_kind)
-    assert server.list_documents(root) == ([], True)
+    files, truncated = server.list_documents(root)
+    if entry_kind == "missing":
+        # A vanished outside entry is never published. The verified inside
+        # hardlink remains safe to list, just as for a concurrent deletion.
+        assert [f["path"] for f in files] == ["sub/a.docx"]
+        assert truncated is False
+    else:
+        assert (files, truncated) == ([], True)
 
 
 @pytest.mark.integration
@@ -1369,3 +1376,43 @@ def test_text_bounds_utf8_response(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     (result,) = call(tmp_path, ("docx_text", {"path": "text.docx"}))
     assert result.is_error and "too large" in result.content[0].text
     assert "read it with docx_text" not in result.content[0].text
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("phase", ["resolve", "stat"])
+@pytest.mark.parametrize("kind", ["file", "directory"])
+def test_listing_fallback_skips_only_deleted_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str, kind: str
+) -> None:
+    """R2-5: deletion during final validation must not hide siblings."""
+    root = tmp_path / "root"
+    folder = root / "sub"
+    folder.mkdir(parents=True)
+    deleted = folder / "deleted.docx"
+    if kind == "file":
+        deleted.write_bytes(b"deleted")
+    else:
+        deleted.mkdir()
+    (folder / "kept.docx").write_bytes(b"kept")
+    real_resolve = Path.resolve
+
+    def resolve(path: Path, *args: Any, **kwargs: Any) -> Path:
+        if path == deleted and kwargs.get("strict"):
+            if kind == "file":
+                deleted.unlink()
+            else:
+                deleted.rmdir()
+            if phase == "resolve":
+                raise FileNotFoundError(path)
+            return path  # Disappears after resolution but before the final stat.
+        return real_resolve(path, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_FD_WALK", False)
+    monkeypatch.setattr(Path, "resolve", resolve)
+    files, truncated = server.list_documents(root)
+    if kind == "file":
+        assert [f["path"] for f in files] == ["sub/kept.docx"]
+        assert truncated is False
+    else:
+        # A vanished directory can hide an entire subtree; stay incomplete.
+        assert (files, truncated) == ([], True)

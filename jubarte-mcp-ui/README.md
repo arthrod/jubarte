@@ -60,7 +60,7 @@ smaller outside these MCP tools; switching read tools does not bypass admission.
 
 Automatic discovery uses descriptor-relative, no-follow directory traversal
 where available. Otherwise it scans by path, checking each folder's identity
-and containment before and after listing. Every non-link entry must still
+and containment before and after listing. Every surviving non-link entry must still
 exist inside root with the identity seen during the scan before any entries
 from that folder are published or traversed. A mismatch drops the whole
 folder and marks the result incomplete; file links are skipped. Content

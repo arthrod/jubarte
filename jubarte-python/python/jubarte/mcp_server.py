@@ -496,15 +496,24 @@ def list_documents(root: Path) -> tuple[list[dict[str, Any]], bool]:
                 if top is None:
                     # Validate the entire batch before exposing metadata or queuing
                     # children: a swap-back restores the folder, not its entries.
+                    validated = []
                     for name, st in entries:
                         if stat.S_ISLNK(st.st_mode):
                             continue
                         path = root / rel / name
-                        if not path.resolve(strict=True).is_relative_to(root):
-                            raise NotADirectoryError(rel)
-                        current = os.stat(path, follow_symlinks=False)
+                        try:
+                            if not path.resolve(strict=True).is_relative_to(root):
+                                raise NotADirectoryError(rel)
+                            current = os.stat(path, follow_symlinks=False)
+                        except FileNotFoundError:
+                            if stat.S_ISREG(st.st_mode):
+                                # Deleted after enumeration: skip only this file.
+                                continue
+                            raise
                         if (st.st_dev, st.st_ino, st.st_mode) != (current.st_dev, current.st_ino, current.st_mode):
                             raise NotADirectoryError(rel)
+                        validated.append((name, st))
+                    entries = validated
             except OSError:
                 truncated = True
                 continue
