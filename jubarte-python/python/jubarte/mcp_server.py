@@ -248,6 +248,7 @@ def _engine_worker_main(conn: Any) -> None:
         os._exit(1)
 
     _threading.Thread(target=_watch_parent, daemon=True).start()
+
     def _send(seq: Any, ok: bool, payload: Any) -> None:
         cap = _reply_cap_bytes()
         raw = _pickle.dumps((seq, ok, payload))
@@ -484,17 +485,20 @@ def _warm_pool_in_background() -> None:
     thread.start()
 
 
+def _pid_of(proc: Any) -> int | None:
+    try:
+        if proc.is_alive() and proc.pid:
+            return int(proc.pid)
+    except Exception:
+        return None
+    return None
+
+
 def _worker_pids() -> list[int]:
     """Live worker pids (best effort)."""
     with _WORKER_LOCK:
-        pids: list[int] = []
-        for proc in list(_POOL_ALL):
-            try:
-                if proc.is_alive() and proc.pid:
-                    pids.append(int(proc.pid))
-            except Exception:
-                continue
-        return sorted(pids)
+        procs = list(_POOL_ALL)
+    return sorted(p for p in (_pid_of(proc) for proc in procs) if p is not None)
 
 
 def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
@@ -505,6 +509,7 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
     deadline kill drops only the worker it killed; other calls keep
     their workers.
     """
+    global _POOL_TOTAL
     deadline = _deadline_s()
     end = time.monotonic() + deadline
     desired = _pool_size()
@@ -525,7 +530,6 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
                         candidate_conn.close()
                     continue
                 _POOL_ALL.discard(candidate_proc)
-                global _POOL_TOTAL
                 _POOL_TOTAL = max(0, _POOL_TOTAL - 1)
             if proc is not None:
                 break
@@ -580,8 +584,8 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
             with _WORKER_LOCK:
                 _drop_worker_locked(proc, conn)
             raise ToolError(_crash_message(name, proc))
+    cap = _reply_cap_bytes()
     try:
-        cap = _reply_cap_bytes()
         raw = conn.recv_bytes(maxlength=cap + _REPLY_MARGIN)
     except Exception as exc:
         with _WORKER_LOCK:

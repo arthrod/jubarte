@@ -2352,9 +2352,7 @@ def test_r7_concurrent_small_not_blocked(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "5")
     monkeypatch.delenv("JUBARTE_MCP_WORKERS", raising=False)
     t = _escape("word " * (1024 * 1024 // 5))
-    (tmp_path / "slow.docx").write_bytes(
-        package(f"<w:p><w:pPr/><w:r><w:t>{t}</w:t></w:r></w:p>")
-    )
+    (tmp_path / "slow.docx").write_bytes(package(f"<w:p><w:pPr/><w:r><w:t>{t}</w:t></w:r></w:p>"))
     (tmp_path / "small.docx").write_bytes(make_document("hello"))
     with _within():
         # Warm the pool so the timer measures the deadline, not the spawn.
@@ -2436,9 +2434,7 @@ def test_r7_sigkill_midcall_reports_crash(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "30")
     monkeypatch.delenv("JUBARTE_MCP_WORKERS", raising=False)
     t = _escape("word " * (1024 * 1024 // 5))
-    (tmp_path / "slow.docx").write_bytes(
-        package(f"<w:p><w:pPr/><w:r><w:t>{t}</w:t></w:r></w:p>")
-    )
+    (tmp_path / "slow.docx").write_bytes(package(f"<w:p><w:pPr/><w:r><w:t>{t}</w:t></w:r></w:p>"))
     (tmp_path / "small.docx").write_bytes(make_document("hello"))
     with _within():
         (warmed,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
