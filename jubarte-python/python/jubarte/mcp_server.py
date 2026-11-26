@@ -87,6 +87,7 @@ _VIEW_META = {
 # The serialized UTF-8 JSON of one preview; hosts persist tool results of a
 # few MiB at most.
 _PREVIEW_LIMIT = 2 * 1024 * 1024
+_TEXT_LIMIT = 2 * 1024 * 1024
 # Admission budgets, independent of the serialized response limit: inspect
 # ZIP metadata before any engine operation. XML and unknown parts share a
 # markup budget regardless of extension. Declared binary fonts, OLE objects
@@ -178,7 +179,7 @@ def _preview_binary_parts(package: zipfile.ZipFile, parts: list[zipfile.ZipInfo]
 
 def _check_preview_budget(data: bytes, name: str) -> None:
     """Refuse oversized packages before generating their Markdown view."""
-    too_large = f"{name} is too large to preview; read it with docx_text"
+    too_large = f"{name} is too large to preview or read through MCP; use a smaller document"
     if len(data) > _PREVIEW_COMPRESSED_LIMIT:
         raise ToolError(too_large)
     try:
@@ -631,13 +632,19 @@ def build_server(*, root: Path) -> MCPServer:
         and every revision (r12) and comment (c5) with its id.
 
         Those ids are the coordinates an edit plan uses (`p12` as written).
-        Read before you edit. Warnings follow the view, one per line.
+        Read before you edit. Pictures use type/size stand-ins. Warnings
+        follow the view, one per line; the response is limited to 2 MiB.
         """
         from . import _native
 
         doc = load(path)
-        markdown, warnings = engine(lambda: _native.read_view(doc.to_bytes(), source=Path(path).name))
-        return markdown + "".join(f"warning: {w}\n" for w in warnings)
+        data = doc.to_bytes()
+        _check_preview_budget(data, Path(path).name)
+        markdown, warnings = engine(lambda: _native.read_view(data, source=Path(path).name))
+        text = _image_stand_ins(markdown) + "".join(f"warning: {w}\n" for w in warnings)
+        if len(text.encode("utf-8")) > _TEXT_LIMIT:
+            raise ToolError(f"{Path(path).name} is too large to read through MCP; use a smaller document")
+        return text
 
     @mcp.tool(annotations=_READ)
     def docx_inspect(path: str) -> dict[str, Any]:
@@ -904,6 +911,7 @@ def build_server(*, root: Path) -> MCPServer:
             )
         doc = load(path)
         p = contained(path)
+        _check_preview_budget(doc.to_bytes(), p.name)
         changes = engine(doc.changes)
         counts = change_counts(changes)
         summary = ", ".join(f"{n} {k}" for k, n in counts.items() if n) or "no tracked changes"
@@ -925,7 +933,7 @@ def build_server(*, root: Path) -> MCPServer:
         markdown, warnings = engine(lambda: _native.read_view(data, track_changes=track, page_markers=False))
         markdown = _image_stand_ins(markdown)
         if len(markdown.encode("utf-8")) > _PREVIEW_LIMIT:
-            raise ToolError(f"{p.name} is too large to preview; read it with docx_text")
+            raise ToolError(f"{p.name} is too large to preview or read through MCP; use a smaller document")
         preview = {
             "path": relative(p),
             "name": p.name,
@@ -937,7 +945,7 @@ def build_server(*, root: Path) -> MCPServer:
             "counts": change_counts(engine(doc.changes)),
         }
         if len(json.dumps(preview, ensure_ascii=False).encode()) > _PREVIEW_LIMIT:
-            raise ToolError(f"{p.name} is too large to preview; read it with docx_text")
+            raise ToolError(f"{p.name} is too large to preview or read through MCP; use a smaller document")
         c = preview["counts"]
         text = f"{p.name}: {c['inserted']} inserted, {c['deleted']} deleted, {c['moved']} moved, {c['formatted']} formatted."
         return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=preview)

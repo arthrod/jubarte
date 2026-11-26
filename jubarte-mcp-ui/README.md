@@ -34,7 +34,8 @@ changing anything here, rebuild and commit `document.html` with the change.
 
 ## Server budgets and discovery
 
-Before rendering a preview, the server admits at most 64 MiB of compressed
+Before reading via `docx_text`, `docx_view(path)` or `docx_preview`, the
+server admits at most 64 MiB of compressed
 DOCX bytes, 4,096 ZIP entries and 32 MiB of total declared uncompressed
 XML or unknown-part bytes, regardless of extension. Declared binary fonts,
 OLE objects and non-media images have a separate 256 MiB ceiling. Binary
@@ -50,8 +51,12 @@ role. XML and relationship suffixes are case-insensitive. These are input
 budgets, separate from the resulting Markdown size. Before engine work,
 the server bounds content-type and relationship metadata before parsing it.
 Metadata DTDs are refused. The engine still validates the package. Rendered Markdown and the
-serialized UTF-8 preview response must each fit 2 MiB. Documents above a
-preview budget remain available through `docx_text`.
+serialized UTF-8 preview response must each fit 2 MiB. `docx_text` also
+returns picture stand-ins and limits its UTF-8 text (including warnings) to
+2 MiB. Text uses the same input limits because the native reader currently
+materializes pictures there too. `docx_view(path)` checks admission before
+reading revisions or advertising a preview. A refused document must be made
+smaller outside these MCP tools; switching read tools does not bypass admission.
 
 Automatic discovery uses descriptor-relative, no-follow directory traversal
 where available. Otherwise it scans by path, checking each folder's identity

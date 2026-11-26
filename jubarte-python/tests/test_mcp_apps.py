@@ -1296,3 +1296,62 @@ def test_preview_accepts_largest_available_media_fixture(tmp_path: Path) -> None
     assert not result.is_error, result.content[0].text
     assert "image/" in result.structured_content["markdown"]
     assert "base64" not in result.structured_content["markdown"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("tool", ["docx_text", "docx_view", "docx_preview"])
+def test_every_read_tool_refuses_expanded_text_quickly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
+) -> None:
+    """R2-3: text_escape_probe.py's 36 MB ordinary-text package."""
+    from zipfile import ZIP_DEFLATED
+
+    raw = make_document("ordinary text " * 2_600_000)
+    data = BytesIO()
+    with ZipFile(BytesIO(raw)) as source, ZipFile(data, "w", ZIP_DEFLATED) as dest:
+        for info in source.infolist():
+            dest.writestr(info.filename, source.read(info))
+    (tmp_path / "large.docx").write_bytes(data.getvalue())
+    calls = []
+
+    def read_view(*args: Any, **kwargs: Any) -> tuple[str, list[str]]:
+        calls.append("read_view")
+        return "small", []
+
+    def changes(doc: Any) -> list[Any]:
+        calls.append("changes")
+        return []
+
+    monkeypatch.setattr(_native, "read_view", read_view)
+    monkeypatch.setattr(server.Document, "changes", changes)
+    start = time.monotonic()
+    (result,) = call(tmp_path, (tool, {"path": "large.docx"}))
+    assert time.monotonic() - start < 5
+    assert result.is_error and "too large" in result.content[0].text
+    assert "read it with docx_text" not in result.content[0].text
+    assert calls == []
+
+
+@pytest.mark.integration
+def test_text_uses_picture_stand_ins(tmp_path: Path) -> None:
+    import base64
+
+    # The reader embeds picture data even for text; the MCP response need not.
+    uri = base64.b64encode(_png(1)).decode()
+    raw = _native.markdown_to_docx(f"Before ![photo](data:image/png;base64,{uri}) after")
+    (tmp_path / "image.docx").write_bytes(bytes(raw[0] if isinstance(raw, tuple) else raw))
+    (result,) = call(tmp_path, ("docx_text", {"path": "image.docx"}))
+    assert not result.is_error, result.content[0].text
+    assert "Before ![photo][image1] after" in result.content[0].text
+    assert "[image1]: <image/png, 0 KB>" in result.content[0].text
+    assert "base64" not in result.content[0].text
+
+
+@pytest.mark.integration
+def test_text_bounds_utf8_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / "text.docx").write_bytes(make_document("small"))
+    monkeypatch.setattr(server, "_TEXT_LIMIT", 10, raising=False)
+    monkeypatch.setattr(_native, "read_view", lambda *args, **kwargs: ("契約" * 2, []))
+    (result,) = call(tmp_path, ("docx_text", {"path": "text.docx"}))
+    assert result.is_error and "too large" in result.content[0].text
+    assert "read it with docx_text" not in result.content[0].text
