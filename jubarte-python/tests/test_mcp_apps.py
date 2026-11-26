@@ -632,9 +632,7 @@ def test_listing_fallback_refuses_a_swap_after_containment_check(
     assert str(root / "sub") in scanned
 
 
-@pytest.mark.integration
-@pytest.mark.parametrize("entry_kind", ["missing", "file", "directory"])
-def test_listing_fallback_refuses_swap_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry_kind: str) -> None:
+def _listing_swap_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry_kind: str) -> Path:
     """K53: restored paths must not authorize cached outside entry metadata."""
     root, outside = tmp_path / "root", tmp_path / "outside"
     (root / "sub").mkdir(parents=True)
@@ -668,7 +666,23 @@ def test_listing_fallback_refuses_swap_back(tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(
         os, "scandir", lambda target: SwapBackScan() if target == root / "sub" else real_scandir(target)
     )
+    return root
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("entry_kind", ["missing", "file", "directory"])
+def test_listing_fallback_refuses_swap_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, entry_kind: str) -> None:
+    root = _listing_swap_back(tmp_path, monkeypatch, entry_kind)
     assert server.list_documents(root) == ([], True)
+
+
+@pytest.mark.integration
+def test_listing_fallback_swap_back_reports_incomplete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _listing_swap_back(tmp_path, monkeypatch, "file")
+    (result,) = call(root, ("docx_view", {}))
+    assert result.structured_content == {"files": [], "truncated": True}
+    assert "incomplete" in result.content[0].text.lower()
+    assert "No .docx files under the root." not in result.content[0].text
 
 
 @pytest.mark.integration

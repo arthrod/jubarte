@@ -899,11 +899,15 @@ def build_server(*, root: Path) -> MCPServer:
         if path is None or path == "":
             files, truncated = list_documents(root)
             lines = [f["path"] for f in files]
-            more = " (more files exist; name one with path)" if truncated else ""
+            more = " (listing incomplete; name a file with path)" if truncated else ""
             text = (
                 f"{len(files)} .docx files under the root{more}:\n" + "\n".join(lines)
                 if files
-                else "No .docx files under the root."
+                else (
+                    "Listing incomplete; no .docx files could be listed."
+                    if truncated
+                    else "No .docx files under the root."
+                )
             )
             return CallToolResult(
                 content=[TextContent(type="text", text=text)],
