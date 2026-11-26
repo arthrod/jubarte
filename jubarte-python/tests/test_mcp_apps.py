@@ -484,17 +484,18 @@ def test_preview_stops_before_revision_work_when_markdown_exceeds_budget(
     (tmp_path / "small.docx").write_bytes(make_document("small"))
     calls: list[str] = []
 
-    def changes(doc: Any) -> list[Any]:
-        calls.append("changes")
+    def fake_run(op: str, args: tuple[Any, ...], name: str) -> Any:
+        if op == "read_view":
+            return ("契約" * 100, [])
+        calls.append(op)
         return []
 
     def moves(data: bytes) -> dict[str, str]:
         calls.append("moves")
         return {}
 
-    monkeypatch.setattr(_native, "read_view", lambda *a, **kw: ("契約" * 100, []))
+    monkeypatch.setattr("jubarte.mcp_server._run_engine_op", fake_run)
     monkeypatch.setattr(server, "_PREVIEW_LIMIT", 256)
-    monkeypatch.setattr(server.Document, "changes", changes)
     monkeypatch.setattr(server, "move_kinds", moves)
     (preview,) = call(tmp_path, ("docx_preview", {"path": "small.docx"}))
     assert preview.is_error and "too large" in preview.content[0].text
@@ -1417,7 +1418,7 @@ def _r4_photo_docx(count: int, per_part: int, folder: str = "word/media") -> byt
 
     uris = [_b64.b64encode(_r4_png(10, i)).decode() for i in range(count)]
     raw = _native.markdown_to_docx(
-        "".join(f"Page {i}\n\n![scan{i}](data:image/png;base64,{u})\n\n" for i, u in enumerate(uris))
+        "".join(f"Page {i}\n![scan{i}](data:image/png;base64,{u})\n" for i, u in enumerate(uris))
     )
     raw = bytes(raw[0] if isinstance(raw, tuple) else raw)
     out = BytesIO()
@@ -1505,12 +1506,6 @@ def test_r4_binary_parts_preview_and_read_without_payload(
     else:
         data = _r4_photo_docx(40, 6 * 1024 * 1024, folder="word/pictures")
     (tmp_path / "s.docx").write_bytes(data)
-    seen: list[bytes] = []
-    real = _native.read_view
-
-    def spy(payload: bytes, **kwargs: object) -> tuple[str, list[str]]:
-        seen.append(bytes(payload))
-        return real(payload, **kwargs)
 
     def declared(blob: bytes) -> int:
         """Declared uncompressed bytes of the package the engine was handed.
@@ -1523,13 +1518,15 @@ def test_r4_binary_parts_preview_and_read_without_payload(
         with ZipFile(BytesIO(blob)) as admitted_zip:
             return sum(info.file_size for info in admitted_zip.infolist())
 
-    monkeypatch.setattr(_native, "read_view", spy)
+    # Admission (parent process) decides what the engine is handed; the
+    # engine itself runs in a worker process, so spying on _native.read_view
+    # here would never fire. Assert on the admitted bytes directly.
+    rebuilt, _xml_total = server._admitted_view(data, "s.docx")
+    assert declared(rebuilt) < 8 * 1024 * 1024, "payload bytes would reach the engine"
     with _within():
         preview, text = call(tmp_path, ("docx_preview", {"path": "s.docx"}), ("docx_text", {"path": "s.docx"}))
     assert not preview.is_error, preview.content[0].text
     assert not text.is_error, text.content[0].text
-    assert seen, "engine never ran"
-    assert all(declared(blob) < 8 * 1024 * 1024 for blob in seen), "payload bytes reached the engine"
     assert "base64" not in preview.structured_content["markdown"]
     assert "base64" not in text.content[0].text
 
@@ -1701,29 +1698,33 @@ def _r5_single_para_docx(kib_text: int) -> bytes:
 
 
 @pytest.mark.integration
-def test_r5_single_paragraph_refused_quickly(tmp_path: Path) -> None:
-    """F5/F2: a 1 MiB single paragraph is refused in under 1 s, naming the limit."""
+def test_r6_single_paragraph_hits_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R5-1/4: a 1 MiB single paragraph answers with the deadline, not a hang."""
     import time as _time
 
-    from mcp.server.mcpserver.exceptions import ToolError
-
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "2")
     raw = _r5_single_para_docx(1024)
     (tmp_path / "one.docx").write_bytes(raw)
     start = _time.monotonic()
     with _within():
         (result,) = call(tmp_path, ("docx_text", {"path": "one.docx"}))
     elapsed = _time.monotonic() - start
-    assert elapsed < 1, elapsed
+    assert elapsed < 5, elapsed
     assert result.is_error, result.content[0].text[:200] if result.content else result
-    assert "128 KiB" in result.content[0].text
+    assert "2 s" in result.content[0].text
     assert "#189" in result.content[0].text or "issue #189" in result.content[0].text
-    with pytest.raises(ToolError):
-        server._admitted_view(raw, "one.docx")
+    # Admission no longer refuses it: the budget scan sees only XML bytes.
+    server._admitted_view(raw, "one.docx")
 
 
 @pytest.mark.integration
 def test_r5_corpus_all_read_tools_pass(tmp_path: Path) -> None:
-    """F2: every present corpus doc passes all 8 read tools (audit raised)."""
+    """F2/R5-7: every present corpus doc passes all 8 read tools (audit raised).
+
+    Resolved from __file__, so it passes from jubarte-python/ the way CI
+    runs it; fetched fixtures under tests/corpus/broken_ones_two and
+    tests/corpus/batch_to_fix are included when present.
+    """
     import shutil as _shutil
 
     tools = [
@@ -1736,7 +1737,16 @@ def test_r5_corpus_all_read_tools_pass(tmp_path: Path) -> None:
         "docx_audit",
         "docx_inspect",
     ]
-    docs = sorted(Path("tests/corpus").rglob("*.docx"))
+    repo = Path(__file__).resolve().parents[2]
+    dirs = [repo / "tests/corpus"]
+    dirs.extend(
+        repo / extra
+        for extra in ("tests/corpus/broken_ones_two", "tests/corpus/batch_to_fix")
+        if (repo / extra).is_dir()
+    )
+    docs: list[Path] = []
+    for d in dirs:
+        docs.extend(sorted(d.rglob("*.docx")))
     assert docs, "no corpus docs present"
     for doc in docs:
         dest = tmp_path / doc.name
@@ -1820,3 +1830,381 @@ def test_r5_utf16le_declared_image_kept_as_xml(tmp_path: Path) -> None:
     rebuilt, _xml_total = server._admitted_view(data, "u.docx")
     with ZipFile(_io.BytesIO(rebuilt)) as z:
         assert z.read("word/media/custom.xml") == utf16le
+
+
+# -- round 6: bound the time, not the bytes -----------------------------------
+
+_R6_W = W
+_R6_R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_R6_PKG_REL = "http://schemas.openxmlformats.org/package/2006/relationships"
+_R6_CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+_R6_V = "urn:schemas-microsoft-com:vml"
+_R6_WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+_R6_MAIN_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+_R6_HEADER_CT = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"
+
+
+def _r6_text(kib: float) -> str:
+    return "word " * int(kib * 1024 // 5)
+
+
+def _r6_doc(body: str) -> str:
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        f'<w:document xmlns:w="{_R6_W}"><w:body>{body}<w:sectPr/></w:body></w:document>'
+    )
+
+
+def _r6_content_types(overrides: list[tuple[str, str]]) -> bytes:
+    more = "".join(f'<Override PartName="/{n}" ContentType="{t}"/>' for n, t in overrides)
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        f'<Types xmlns="{_R6_CT_NS}"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        f'<Default Extension="xml" ContentType="application/xml"/>{more}</Types>'
+    ).encode()
+
+
+def _r6_root_rels(main: str) -> bytes:
+    return (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        f'<Relationships xmlns="{_R6_PKG_REL}"><Relationship Id="rId1" Type="{_R6_R}/officeDocument" Target="{main}"/></Relationships>'
+    ).encode()
+
+
+def _r6_build(parts: dict[str, bytes], main: str = "word/document.xml") -> bytes:
+    from zipfile import ZIP_DEFLATED
+
+    out = BytesIO()
+    with ZipFile(out, "w", ZIP_DEFLATED) as zf:
+        for name, body in parts.items():
+            zf.writestr(name, body)
+    return out.getvalue()
+
+
+def _r6_bypass_docx(case: str) -> bytes:
+    """One review bypass shape: ~1 MiB of text in one logical paragraph."""
+    from xml.sax.saxutils import escape as _escape
+
+    t = _escape(_r6_text(1024))
+    one = f"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>"
+    doc = _r6_doc
+    main = "word/document.xml"
+    parts: dict[str, bytes] = {}
+    if case == "ppr":
+        parts[main] = doc(f'<w:p><w:pPr><w:pStyle w:val="Normal"/></w:pPr><w:r><w:t>{t}</w:t></w:r></w:p>').encode()
+    elif case == "ppr-wordlike":
+        parts[main] = doc(
+            f'<w:p w14:paraId="1A2B3C4D" w:rsidR="00A1B2C3" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml">'
+            f'<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>'
+            f'<w:r><w:rPr><w:rFonts w:ascii="Times New Roman"/></w:rPr><w:t>{t}</w:t></w:r></w:p>'
+        ).encode()
+    elif case == "attr-slash":
+        parts[main] = doc(f'<w:p w:rsidRPr="ABCD/"><w:r><w:t>{t}</w:t></w:r></w:p>').encode()
+    elif case == "attr-slash-inside":
+        parts[main] = doc(f'<w:p w:rsidRPr="AB/>CD"><w:r><w:t>{t}</w:t></w:r></w:p>').encode()
+    elif case == "comment":
+        chunks = [t[i : i + 100 * 1024] for i in range(0, len(t), 100 * 1024)]
+        runs = "<!-- </w:p> -->".join(f"<w:r><w:t>{x}</w:t></w:r>" for x in chunks)
+        parts[main] = doc(f"<w:p>{runs}</w:p>").encode()
+    elif case == "cdata":
+        chunks = [t[i : i + 100 * 1024] for i in range(0, len(t), 100 * 1024)]
+        parts[main] = doc(f"<w:p><w:r><w:t>{'<![CDATA[</w:p>]]>'.join(chunks)}</w:t></w:r></w:p>").encode()
+    elif case == "pi":
+        chunks = [t[i : i + 100 * 1024] for i in range(0, len(t), 100 * 1024)]
+        runs = "<?x </w:p> ?>".join(f"<w:r><w:t>{x}</w:t></w:r>" for x in chunks)
+        parts[main] = doc(f"<w:p>{runs}</w:p>").encode()
+    elif case == "txbx-vml":
+        box = (
+            f'<w:r><w:pict><v:shape xmlns:v="{_R6_V}"><v:textbox><w:txbxContent>'
+            "<w:p><w:r><w:t>in the box</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></w:r>"
+        )
+        parts[main] = doc(f"<w:p>{box}<w:r><w:t>{t}</w:t></w:r></w:p>").encode()
+    elif case == "txbx-drawingml":
+        box = (
+            '<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+            f'<mc:Choice Requires="wps"><w:drawing><wp:inline xmlns:wp="{_R6_WP}"><wp:extent cx="1" cy="1"/>'
+            '<wp:docPr id="1" name="tb"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">'
+            '<wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:spBody><w:txbxContent>'
+            "<w:p><w:r><w:t>in the box</w:t></w:r></w:p></w:txbxContent></wps:spBody></wps:wsp>"
+            "</a:graphicData></a:graphic></wp:inline></w:drawing></mc:Choice>"
+            f'<mc:Fallback><w:pict><v:shape xmlns:v="{_R6_V}"><v:textbox><w:txbxContent>'
+            "<w:p><w:r><w:t>in the box</w:t></w:r></w:p></w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>"
+            "</mc:AlternateContent></w:r>"
+        )
+        parts[main] = doc(f"<w:p>{box}<w:r><w:t>{t}</w:t></w:r></w:p>").encode()
+    elif case == "prefix":
+        parts[main] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            f'<q:document xmlns:q="{_R6_W}"><q:body><q:p><q:r><q:t>{t}</q:t></q:r></q:p><q:sectPr/></q:body></q:document>'
+        ).encode()
+    elif case == "default-ns":
+        parts[main] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            f'<document xmlns="{_R6_W}"><body><p><r><t>{t}</t></r></p><sectPr/></body></document>'
+        ).encode()
+    elif case == "header-odd-name":
+        main = "word/document.xml"
+        parts[main] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            f'<w:document xmlns:w="{_R6_W}" xmlns:r="{_R6_R}"><w:body>'
+            "<w:p><w:r><w:t>small body</w:t></w:r></w:p>"
+            '<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/></w:sectPr>'
+            "</w:body></w:document>"
+        ).encode()
+        hdr = (
+            f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:hdr xmlns:w="{_R6_W}">{one}</w:hdr>'
+        ).encode()
+        parts["word/h1.xml"] = hdr
+        parts["word/_rels/document.xml.rels"] = (
+            '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+            f'<Relationships xmlns="{_R6_PKG_REL}">'
+            f'<Relationship Id="rIdH" Type="{_R6_R}/header" Target="h1.xml"/>'
+            "</Relationships>"
+        ).encode()
+        full = dict(parts)
+        full["[Content_Types].xml"] = _r6_content_types([(main, _R6_MAIN_CT), ("word/h1.xml", _R6_HEADER_CT)])
+        full["_rels/.rels"] = _r6_root_rels(main)
+        return _r6_build(full)
+    elif case == "main-odd-path":
+        main = "word/main.xml"
+        parts[main] = doc(one).encode()
+        full = dict(parts)
+        full["[Content_Types].xml"] = _r6_content_types([(main, _R6_MAIN_CT)])
+        full["_rels/.rels"] = _r6_root_rels(main)
+        return _r6_build(full)
+    else:
+        raise AssertionError(f"unknown bypass case {case!r}")
+    full = dict(parts)
+    full["[Content_Types].xml"] = _r6_content_types([(main, _R6_MAIN_CT)])
+    full["_rels/.rels"] = _r6_root_rels(main)
+    return _r6_build(full)
+
+
+_R6_BYPASS_CASES = [
+    "ppr",
+    "ppr-wordlike",
+    "attr-slash",
+    "attr-slash-inside",
+    "comment",
+    "cdata",
+    "pi",
+    "txbx-vml",
+    "txbx-drawingml",
+    "prefix",
+    "default-ns",
+    "header-odd-name",
+    "main-odd-path",
+]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("case", _R6_BYPASS_CASES)
+@pytest.mark.parametrize("tool", ["docx_text", "docx_preview"])
+def test_r6_bypass_shapes_hit_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, tool: str) -> None:
+    """R5-1/2/3: every admitted bypass shape answers with the deadline, fast."""
+    import time as _time
+
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "2")
+    (tmp_path / "one.docx").write_bytes(_r6_bypass_docx(case))
+    start = _time.monotonic()
+    with _within():
+        (result,) = call(tmp_path, (tool, {"path": "one.docx"}))
+    elapsed = _time.monotonic() - start
+    assert elapsed < 5, (case, tool, elapsed)
+    assert result.is_error, (case, tool, result.content[0].text[:200] if result.content else result)
+    assert "2 s" in result.content[0].text, (case, tool, result.content[0].text[:200])
+    assert "#189" in result.content[0].text or "issue #189" in result.content[0].text
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("tool", ["docx_text", "docx_preview"])
+def test_r6_many_small_paragraphs_hit_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+    """R5-4: 24 paragraphs just under the old limit cost minutes; the deadline bounds the call."""
+    import time as _time
+    from xml.sax.saxutils import escape as _escape
+
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "2")
+    t = _escape(_r6_text(127))
+    body = "".join(f"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>" for _ in range(24))
+    (tmp_path / "many.docx").write_bytes(package(body))
+    start = _time.monotonic()
+    with _within():
+        (result,) = call(tmp_path, (tool, {"path": "many.docx"}))
+    elapsed = _time.monotonic() - start
+    assert elapsed < 5, (tool, elapsed)
+    assert result.is_error, (tool, result.content[0].text[:200] if result.content else result)
+    assert "2 s" in result.content[0].text
+    assert "#189" in result.content[0].text or "issue #189" in result.content[0].text
+
+
+@pytest.mark.integration
+def test_r6_worker_restarts_after_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next call on a small document succeeds after a deadline kill."""
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "2")
+    (tmp_path / "one.docx").write_bytes(_r6_bypass_docx("ppr"))
+    with _within():
+        (bad,) = call(tmp_path, ("docx_text", {"path": "one.docx"}))
+    assert bad.is_error and "2 s" in bad.content[0].text
+    (tmp_path / "small.docx").write_bytes(make_document("hello after deadline"))
+    with _within():
+        (good,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+        (preview,) = call(tmp_path, ("docx_preview", {"path": "small.docx"}))
+    assert not good.is_error, good.content[0].text[:200]
+    assert not preview.is_error, preview.content[0].text[:200]
+    assert "hello after deadline" in good.content[0].text
+
+
+def _r6_inflate_package(gib: float) -> bytes:
+    """A package whose document.xml declares `gib` GiB of paragraph-less text."""
+    from zipfile import ZIP_DEFLATED
+
+    n = int(gib * 1024**3)
+    head = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+        f'<w:document xmlns:w="{_R6_W}"><w:body><w:sectPr/>'.encode()
+    )
+    tail = b"</w:body></w:document>"
+    out = BytesIO()
+    with ZipFile(out, "w", ZIP_DEFLATED) as zf:
+        zf.writestr("[Content_Types].xml", _r6_content_types([("word/document.xml", _R6_MAIN_CT)]))
+        zf.writestr("_rels/.rels", _r6_root_rels("word/document.xml"))
+        with zf.open("word/document.xml", "w", force_zip64=True) as stream:  # type: ignore[arg-type]
+            stream.write(head)
+            chunk = b"x" * (64 * 1024 * 1024)
+            left = n - len(head) - len(tail)
+            while left > 0:
+                take = min(left, len(chunk))
+                stream.write(chunk[:take])
+                left -= take
+            stream.write(tail)
+    return out.getvalue()
+
+
+def _r6_rss_mib() -> float:
+    import resource as _resource
+
+    rss = _resource.getrusage(_resource.RUSAGE_SELF).ru_maxrss
+    # macOS reports bytes, Linux KiB.
+    return rss / (1024 * 1024) if rss > 10**7 else rss / 1024
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("gib", [1, 2])
+def test_r6_inflate_refused_without_inflating(tmp_path: Path, gib: float) -> None:
+    """R5-5: GiB story parts are refused from the central directory alone.
+
+    Admission runs in a fresh subprocess, so its peak RSS proves nothing
+    was inflated; the parent only builds the (highly compressible) probe.
+    """
+    import json as _json
+    import subprocess as _subprocess
+    import sys as _sys
+
+    data = _r6_inflate_package(gib)
+    probe = tmp_path / "big.docx"
+    probe.write_bytes(data)
+    code = (
+        "import json, resource, sys, time\n"
+        "from jubarte import mcp_server as server\n"
+        "t0 = time.monotonic()\n"
+        "try:\n"
+        "    server._admitted_view(open(sys.argv[1], 'rb').read(), 'big.docx')\n"
+        "    out = {'admitted': True}\n"
+        "except Exception as exc:\n"
+        "    out = {'admitted': False, 'error': str(exc)}\n"
+        "out['elapsed'] = time.monotonic() - t0\n"
+        "rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss\n"
+        "out['rss_mib'] = rss / (1024 * 1024) if rss > 10**7 else rss / 1024\n"
+        "print(json.dumps(out))\n"
+    )
+    with _within():
+        proc = _subprocess.run(
+            [_sys.executable, "-c", code, str(probe)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    assert proc.returncode == 0, proc.stderr[-500:]
+    out = _json.loads(proc.stdout.strip().splitlines()[-1])
+    assert not out["admitted"], out
+    assert "too large" in out["error"], out
+    assert out["elapsed"] < 1, out
+    assert out["rss_mib"] < 400, out
+
+
+@pytest.mark.integration
+def test_r6_tracked_change_paragraph_reads_normally(tmp_path: Path) -> None:
+    """R5-6: a 480-run tracked-change paragraph (134 KiB XML, 17 K text) reads."""
+    from xml.sax.saxutils import escape as _escape
+
+    runs = "".join(
+        f'<w:ins w:id="{i}" w:author="A" w:date="2026-01-01T00:00:00Z">'
+        f"<w:r><w:t>{_escape('change text ')}</w:t></w:r></w:ins>"
+        for i in range(240)
+    ) + "".join(
+        f'<w:del w:id="{1000 + i}" w:author="A" w:date="2026-01-01T00:00:00Z">'
+        f"<w:r><w:delText>{_escape('gone text ')}</w:delText></w:r></w:del>"
+        for i in range(240)
+    )
+    (tmp_path / "redline.docx").write_bytes(package(f"<w:p>{runs}</w:p>"))
+    with _within():
+        (text,) = call(tmp_path, ("docx_text", {"path": "redline.docx"}))
+        (preview,) = call(tmp_path, ("docx_preview", {"path": "redline.docx"}))
+        (changes,) = call(tmp_path, ("docx_changes", {"path": "redline.docx"}))
+    assert not text.is_error, text.content[0].text[:200]
+    assert not preview.is_error, preview.content[0].text[:200]
+    assert not changes.is_error
+    assert "change text" in text.content[0].text
+
+
+@pytest.mark.integration
+def test_r6_inspect_reports_original_sha_deterministically(tmp_path: Path) -> None:
+    """R5-8: docx_inspect names the user's sha; the rebuild is deterministic."""
+    import hashlib as _hashlib
+
+    fixture = (
+        Path(__file__).resolve().parents[2]
+        / "tests/corpus/fresh_docx_fixtures_and_redlines/docx_lots_of_comments_addition_removal.docx"
+    )
+    data = fixture.read_bytes()
+    (tmp_path / "pictures.docx").write_bytes(data)
+    with _within():
+        (first,) = call(tmp_path, ("docx_inspect", {"path": "pictures.docx"}))
+        (second,) = call(tmp_path, ("docx_inspect", {"path": "pictures.docx"}))
+    assert not first.is_error and not second.is_error
+    expect = _hashlib.sha256(data).hexdigest()
+    assert first.structured_content["source_sha256"] == expect
+    assert second.structured_content["source_sha256"] == expect
+    assert first.structured_content == second.structured_content
+    a, _ = server._admitted_view(data, "pictures.docx")
+    b, _ = server._admitted_view(data, "pictures.docx")
+    assert a == b
+
+
+@pytest.mark.integration
+def test_r6_utf32_bom_sniffed_before_utf16(tmp_path: Path) -> None:
+    """R5-11: a UTF-32 BOM is sniffed as XML even when declared as image/png."""
+    import io as _io
+
+    for bom, enc in (
+        (b"\xff\xfe\x00\x00", "utf-32-le"),
+        (b"\x00\x00\xfe\xff", "utf-32-be"),
+    ):
+        payload = bom + '<?xml version="1.0"?><root/>'.encode(enc)
+        raw = _native.markdown_to_docx("hello")
+        raw = bytes(raw[0] if isinstance(raw, tuple) else raw)
+        out = _io.BytesIO()
+        with ZipFile(_io.BytesIO(raw)) as src, ZipFile(out, "w") as dst:
+            for info in src.infolist():
+                body = src.read(info)
+                if info.filename == "[Content_Types].xml":
+                    body = body.replace(
+                        b"</Types>",
+                        b'<Override PartName="/word/media/custom.xml" ContentType="image/png"/></Types>',
+                    )
+                dst.writestr(info.filename, body)
+            dst.writestr("word/media/custom.xml", payload)
+        rebuilt, _xml_total = server._admitted_view(out.getvalue(), "u.docx")
+        with ZipFile(_io.BytesIO(rebuilt)) as zf:
+            assert zf.read("word/media/custom.xml") == payload

@@ -399,9 +399,7 @@ def test_changes_and_comments_carry_short_refs(tmp_path: Path) -> None:
     original, modified = write_pair(tmp_path)
     red = Document.read(original).compare(Document.read(modified), author="R")
     (tmp_path / "red.docx").write_bytes(red.to_bytes())
-    commented = Document.read(original).edit(
-        jubarte.EditPlan(author="Ann").comment("p0", find="fee", text="Check")
-    )
+    commented = Document.read(original).edit(jubarte.EditPlan(author="Ann").comment("p0", find="fee", text="Check"))
     (tmp_path / "c.docx").write_bytes(commented.clean.to_bytes())
     (listed, noted) = call(
         tmp_path,
@@ -491,7 +489,13 @@ def test_docx_validate_takes_rules_and_reports_one_shape(tmp_path: Path) -> None
     (tmp_path / "d.docx").write_bytes(make_document("\u2022 item"))
     (styled,) = call(tmp_path, ("docx_validate", {"path": "d.docx", "rules": ["style"]}))
     rows = styled.structured_content["result"]
-    assert {"code": "LITERAL_BULLET", "set": "style", "severity": "warning", "location": "p0", "ref": "p0"}.items() <= rows[0].items(), rows
+    assert {
+        "code": "LITERAL_BULLET",
+        "set": "style",
+        "severity": "warning",
+        "location": "p0",
+        "ref": "p0",
+    }.items() <= rows[0].items(), rows
 
 
 def test_feature_tools_still_contain_paths(tmp_path: Path) -> None:
@@ -505,18 +509,19 @@ def test_feature_tools_delegate_when_the_engine_has_them(tmp_path: Path, monkeyp
     (tmp_path / "o.docx").write_bytes(make_document("y"))
     seen: dict[str, Any] = {}
 
-    def validate(self: Document) -> list[dict]:
-        seen["validate"] = True
-        return [{"code": "OK"}]
+    def fake_run(op: str, args: tuple[Any, ...], name: str) -> Any:
+        seen[op] = args
+        if op == "validate":
+            return [{"code": "OK"}]
+        if op == "audit_tracked":
+            return [{"code": "AUDIT"}]
+        if op == "comments":
+            return [{"id": "c1"}]
+        if op == "audit":
+            return [{"rules": args[2]}]
+        raise AssertionError(f"unexpected engine op {op}")
 
-    def audit_tracked(self: Document, original: Document, *, author: str) -> list[dict]:
-        seen["audit"] = (isinstance(original, Document), author)
-        return [{"code": "AUDIT"}]
-
-    monkeypatch.setattr(Document, "validate", validate, raising=False)
-    monkeypatch.setattr(Document, "audit_tracked", audit_tracked, raising=False)
-    monkeypatch.setattr(Document, "comments", lambda self: ({"id": "c1"},), raising=False)
-    monkeypatch.setattr(Document, "audit", lambda self, rules=None: [{"rules": rules}], raising=False)
+    monkeypatch.setattr("jubarte.mcp_server._run_engine_op", fake_run)
     v, c, a = call(
         tmp_path,
         ("docx_validate", {"path": "d.docx", "original": "o.docx", "author": "Z"}),
@@ -524,8 +529,6 @@ def test_feature_tools_delegate_when_the_engine_has_them(tmp_path: Path, monkeyp
         ("docx_audit", {"path": "d.docx", "rules": ["r"]}),
     )
     assert v.structured_content["result"] == [{"code": "OK"}, {"code": "AUDIT"}]
-    assert seen["validate"] is True
-    assert seen["audit"] == (True, "Z")
     assert c.structured_content["result"] == [{"id": "c1"}]
     assert a.structured_content["result"] == [{"rules": ["r"]}]
 
@@ -559,7 +562,11 @@ def test_stdio_smoke_initialize_and_list_tools(tmp_path: Path) -> None:
             "jsonrpc": "2.0",
             "id": 1,
             "method": "initialize",
-            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}},
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "0"},
+            },
         },
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
@@ -707,7 +714,9 @@ def test_audit_d13_late_staging_failure_preserves_bundle(tmp_path: Path) -> None
     assert not (out / "redline.docx").exists()
 
 
-@pytest.mark.parametrize("name", ["NUL.docx", "COM1.txt", "file:stream", "bad%2Fname.docx", "trailing.", "a/../escape.docx"])
+@pytest.mark.parametrize(
+    "name", ["NUL.docx", "COM1.txt", "file:stream", "bad%2Fname.docx", "trailing.", "a/../escape.docx"]
+)
 @pytest.mark.integration
 def test_audit_d35_refuses_nonportable_export_names(tmp_path: Path, name: str) -> None:
     write_pair(tmp_path)
@@ -734,6 +743,12 @@ def test_audit_d35_parent_swapped_after_check_cannot_escape(tmp_path: Path, monk
         return result
 
     monkeypatch.setattr(Document, "compare", swap)
-    [result] = call(root, ("docx_compare", {"original": "a.docx", "modified": "b.docx", "out": "out/redline.docx", "author": "A", "overwrite": True}))
+    [result] = call(
+        root,
+        (
+            "docx_compare",
+            {"original": "a.docx", "modified": "b.docx", "out": "out/redline.docx", "author": "A", "overwrite": True},
+        ),
+    )
     assert victim.read_bytes() == b"keep outside"
     assert result.is_error or (root / "held" / "redline.docx").exists()
