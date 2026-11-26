@@ -2578,3 +2578,40 @@ def test_r8_deadline_covers_recv_read(tmp_path: Path, monkeypatch: pytest.Monkey
         assert "hello after deadline" in good.content[0].text
         with _server._WORKER_LOCK:
             _server._stop_all_locked()
+
+
+@pytest.mark.integration
+def test_r8_pool_wait_counts_against_deadline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 2: waiting for a free worker counts against the call's deadline."""
+    import time as _time
+
+    import jubarte.mcp_server as _server
+
+    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "1")
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "30")
+    (tmp_path / "small.docx").write_bytes(make_document("hello"))
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        # Warm so one worker exists, then hold it to simulate saturation.
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
+        with _server._WORKER_LOCK:
+            assert _server._POOL_IDLE, "no idle worker to hold"
+            held = _server._POOL_IDLE.pop()
+        try:
+            monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "2")
+            start = _time.monotonic()
+            (result,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+            elapsed = _time.monotonic() - start
+        finally:
+            with _server._WORKER_LOCK:
+                _server._POOL_IDLE.append(held)
+                _server._POOL_COND.notify_all()
+        assert elapsed < 3.0, f"waited past the deadline without an error: {elapsed:.2f}s"
+        assert result.is_error, "expected a busy-pool error while saturated"
+        text = result.content[0].text
+        assert "JUBARTE_MCP_WORKERS" in text, text[:300]
+        assert "busy" in text.lower(), text[:300]
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()

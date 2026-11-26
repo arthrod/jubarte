@@ -505,6 +505,17 @@ def _worker_pids() -> list[int]:
     return sorted(p for p in (_pid_of(proc) for proc in procs) if p is not None)
 
 
+def _pool_busy_message(name: str, deadline: float) -> str:
+    """A call that waited for a free worker past its deadline (finding 2)."""
+    size = _pool_size()
+    secs = int(deadline) if float(deadline).is_integer() else deadline
+    return (
+        f"{name} waited for a free worker past its {secs} s deadline: the pool was busy "
+        f"(JUBARTE_MCP_WORKERS={size}); with {size} workers, more than {size} concurrent "
+        "slow documents queue; very long paragraphs are slow, see issue #189"
+    )
+
+
 def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
     """Run one engine op in a pool worker, bounded by the deadline.
 
@@ -542,7 +553,7 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
                 break
             remaining = end - time.monotonic()
             if remaining <= 0:
-                raise ToolError(_deadline_message(name, deadline))
+                raise ToolError(_pool_busy_message(name, deadline))
             _POOL_COND.wait(timeout=min(remaining, 0.05))
     global _WORKER_SEQ
     _WORKER_SEQ += 1

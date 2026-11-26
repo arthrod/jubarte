@@ -68,7 +68,10 @@ it killed is replaced, and the tool answers with an error
 naming the deadline (very long paragraphs are slow, see issue #189). The
 pool holds `JUBARTE_MCP_WORKERS` workers (default 2, minimum 1): a call
 takes an idle worker, starts one if the pool has room, or waits for one,
-so one slow document does not block the other tools. A worker whose
+so one slow document does not block the other tools. With N workers, more
+than N concurrent slow documents queue: a call that cannot get a worker
+before its own deadline answers with a busy-pool error naming
+`JUBARTE_MCP_WORKERS` instead of waiting longer. A worker whose
 serialized reply would exceed `JUBARTE_MCP_MAX_REPLY_BYTES` (default
 64 MiB) sends a short error instead, and the parent reads at most that
 plus a margin, so an oversized reply is a tool error, never an unbounded
