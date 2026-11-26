@@ -11,13 +11,13 @@
 //! none. `--mode word` keeps the redline Mac Word 16 gives, which is built on
 //! the original package.
 
-use jubarte::comparer::{CompareMode, WmlComparerSettings};
-use jubarte::document_comparer::compare_documents_with_settings;
+use jubarte::comparer::CompareMode;
 use jubarte::namespaces::W;
 use jubarte::settings::SETTINGS_ORDER;
 use jubarte::xmllinq::{Dom, NodeId, XName};
 
 use crate::common::docx::{self, Part, W_NS};
+use crate::common::redline_probe::{parse, part, redline};
 
 const STYLES_REL: &str =
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
@@ -131,25 +131,6 @@ fn revised_settings() -> String {
             r#"<w:compatSetting w:name="overrideTableStyleFontSizeAndJustification" w:uri="http://schemas.microsoft.com/office/word" w:val="1"/>"#
         )
     ))
-}
-
-/// The redline of `original` against `revised` in `mode`.
-fn redline(original: &[u8], revised: &[u8], mode: CompareMode) -> Vec<u8> {
-    compare_documents_with_settings(original, revised, &WmlComparerSettings::new(mode))
-        .expect("the compare succeeds")
-}
-
-/// One XML part of a package, as text.
-fn part(docx: &[u8], name: &str) -> String {
-    docx::part_string(docx, name).unwrap_or_else(|| panic!("{name} is in the package"))
-}
-
-/// `xml` parsed, with its root element.
-fn parse(xml: &str) -> (Dom, NodeId) {
-    let mut dom = Dom::new();
-    let document = dom.parse_xdocument(xml);
-    let root = dom.root(document).expect("a root element");
-    (dom, root)
 }
 
 /// The first `w:local` child of `node`.

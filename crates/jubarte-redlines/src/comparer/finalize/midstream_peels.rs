@@ -168,28 +168,6 @@ fn para_disappears_on_rejection(dom: &Dom, p: NodeId) -> bool {
         && para_replacement_class(dom, p) == Some(true)
 }
 
-/// Rows of `tbl` in order, through row-level content-control wrappers but
-/// not into nested tables. Mirrors the rejection processor's `wrapped_children`
-/// ownership: a live row under `w:sdt`/`w:sdtContent` keeps the outer table
-/// alive on Reject All, so the splice must see it.
-fn table_rows_through_wrappers(dom: &Dom, tbl: NodeId) -> Vec<NodeId> {
-    fn walk(dom: &Dom, parent: NodeId, out: &mut Vec<NodeId>) {
-        for child in dom.elements(parent, None) {
-            if dom.name_is(child, &W::tr()) {
-                out.push(child);
-            } else if dom.name_is(child, &W::sdt())
-                || dom.name_is(child, &W::sdt_content())
-                || dom.name_is(child, &W::custom_xml())
-            {
-                walk(dom, child, out);
-            }
-        }
-    }
-    let mut out = Vec::new();
-    walk(dom, tbl, &mut out);
-    out
-}
-
 /// The numbered-heading anchor moves the short title alone, out of a
 /// block of deleted paragraphs. That is a whole-body replacement's
 /// layout, so it asks that nothing of base stands ahead of the deleted
@@ -282,9 +260,10 @@ pub fn splice_trailing_short_pure_dels_midstream(dom: &mut Dom, root: NodeId) {
     // Crossing any original content changes the rejected source order.
     // A table disappears with its structurally inserted rows, including
     // all nested payload owned by those rows. Rows under row-level
-    // wrappers (`w:sdt`/`w:sdtContent`) belong to the outer table and keep
-    // it alive on Reject All. Revised cell text alone cannot establish that
-    // ownership: an existing row may still survive rejection.
+    // wrappers (`w:sdt`/`w:sdtContent`/`w:customXml`, the last a custom-XML
+    // wrapper rather than a content control) belong to the outer table and
+    // keep it alive on Reject All. Revised cell text alone cannot establish
+    // that ownership: an existing row may still survive rejection.
     // A paragraph must lose its own mark: inserted text alone leaves base's
     // empty paragraph behind.
     let disappears_on_rejection = |node| {
@@ -294,7 +273,7 @@ pub fn splice_trailing_short_pure_dels_midstream(dom: &mut Dom, root: NodeId) {
         if !dom.name_is(node, &W::tbl()) {
             return false;
         }
-        let rows = table_rows_through_wrappers(dom, node);
+        let rows = crate::revision_processor::wrapped_children(dom, node, &W::tr());
         !rows.is_empty()
             && rows.iter().all(|&row| {
                 dom.element(row, &W::tr_pr()).is_some_and(|properties| {

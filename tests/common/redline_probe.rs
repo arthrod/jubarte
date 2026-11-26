@@ -6,8 +6,6 @@
 //! in a mode, reading one XML part of a package, parsing it, and reading the
 //! `w:t`/`w:delText` stream under a node.
 
-use std::io::{Cursor, Read};
-
 use jubarte::comparer::{CompareMode, WmlComparerSettings};
 use jubarte::document_comparer::compare_documents_with_settings;
 use jubarte::namespaces::W;
@@ -21,13 +19,7 @@ pub fn redline(original: &[u8], revised: &[u8], mode: CompareMode) -> Vec<u8> {
 
 /// One XML part of a package.
 pub fn part(docx: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(Cursor::new(docx.to_vec())).unwrap();
-    let mut text = String::new();
-    zip.by_name(name)
-        .unwrap()
-        .read_to_string(&mut text)
-        .unwrap();
-    text
+    super::docx::part_string(docx, name).unwrap_or_else(|| panic!("{name} is in the package"))
 }
 
 /// `xml` parsed, with its root element.

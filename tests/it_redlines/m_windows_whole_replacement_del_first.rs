@@ -22,14 +22,12 @@
 //! two kept words, so Accept All and Reject All still read as the two
 //! documents.
 
-use std::io::{Cursor, Read};
-
-use jubarte::comparer::{CompareMode, WmlComparerSettings};
-use jubarte::document_comparer::compare_documents_with_settings;
+use jubarte::comparer::CompareMode;
 use jubarte::namespaces::W;
 use jubarte::xmllinq::{Dom, NodeId, XName};
 
 use crate::common::docx::{self, para};
+use crate::common::redline_probe::{parse, part, redline, text};
 
 const BASE: [&str; 3] = [
     "Helvetica Font Demo",
@@ -39,42 +37,6 @@ const BASE: [&str; 3] = [
 
 /// The revision: a title, two blank paragraphs and a checklist table.
 const REVISION: [&str; 3] = ["HR Onboarding Checklist", "", ""];
-
-/// The redline of `original` against `revised` in `mode`.
-fn redline(original: &[u8], revised: &[u8], mode: CompareMode) -> Vec<u8> {
-    compare_documents_with_settings(original, revised, &WmlComparerSettings::new(mode))
-        .expect("the compare succeeds")
-}
-
-/// One XML part of a package.
-fn part(docx: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(Cursor::new(docx.to_vec())).unwrap();
-    let mut text = String::new();
-    zip.by_name(name)
-        .unwrap()
-        .read_to_string(&mut text)
-        .unwrap();
-    text
-}
-
-/// `xml` parsed, with its root element.
-fn parse(xml: &str) -> (Dom, NodeId) {
-    let mut dom = Dom::new();
-    let document = dom.parse_xdocument(xml);
-    let root = dom.root(document).expect("a root element");
-    (dom, root)
-}
-
-/// The `w:t` and `w:delText` under `node`, in order.
-fn text(dom: &Dom, node: NodeId) -> String {
-    let mut out = String::new();
-    for n in dom.descendants(node, None) {
-        if dom.name_is(n, &W::t()) || dom.name_is(n, &W::del_text()) {
-            out.push_str(&dom.value(n));
-        }
-    }
-    out
-}
 
 /// A checklist table.
 fn table() -> String {

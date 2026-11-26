@@ -5,54 +5,19 @@
 //! #155 -- `--mode word-windows` takes the result's headers and footers from
 //! the revised document, as Windows Word 2024 does.
 
-use std::io::{Cursor, Read};
-
-use jubarte::comparer::{CompareMode, WmlComparerSettings};
-use jubarte::document_comparer::compare_documents_with_settings;
+use jubarte::comparer::CompareMode;
 use jubarte::namespaces::W;
-use jubarte::xmllinq::{Dom, NodeId};
 
 use crate::common::docx::{self, Part, W_NS};
+use crate::common::redline_probe::{parse, part, redline, text};
 
 const OD_REL: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const HEADER: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml";
 const FOOTER: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml";
 
-fn redline(original: &[u8], revised: &[u8], mode: CompareMode) -> Vec<u8> {
-    compare_documents_with_settings(original, revised, &WmlComparerSettings::new(mode))
-        .expect("the compare succeeds")
-}
-
-fn part(docx: &[u8], name: &str) -> String {
-    let mut zip = zip::ZipArchive::new(Cursor::new(docx.to_vec())).unwrap();
-    let mut text = String::new();
-    zip.by_name(name)
-        .unwrap()
-        .read_to_string(&mut text)
-        .unwrap();
-    text
-}
-
 fn has_part(docx: &[u8], name: &str) -> bool {
-    let mut zip = zip::ZipArchive::new(Cursor::new(docx.to_vec())).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx.to_vec())).unwrap();
     zip.by_name(name).is_ok()
-}
-
-fn parse(xml: &str) -> (Dom, NodeId) {
-    let mut dom = Dom::new();
-    let document = dom.parse_xdocument(xml);
-    let root = dom.root(document).expect("a root element");
-    (dom, root)
-}
-
-fn text(dom: &Dom, node: NodeId) -> String {
-    let mut out = String::new();
-    for n in dom.descendants(node, None) {
-        if dom.name_is(n, &W::t()) || dom.name_is(n, &W::del_text()) {
-            out.push_str(&dom.value(n));
-        }
-    }
-    out
 }
 
 fn with_header_footer(header_text: &str, footer_text: &str) -> Vec<u8> {

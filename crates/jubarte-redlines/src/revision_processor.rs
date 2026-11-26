@@ -3469,7 +3469,7 @@ fn row_tbl_pr_ex(dom: &mut Dom, tr: NodeId, own: &[NodeId]) -> NodeId {
 }
 
 /// Matching children in order, through wrappers but not into nested tables.
-fn wrapped_children(dom: &Dom, parent: NodeId, name: &XName) -> Vec<NodeId> {
+pub(crate) fn wrapped_children(dom: &Dom, parent: NodeId, name: &XName) -> Vec<NodeId> {
     let mut children = Vec::new();
     for child in dom.elements(parent, None) {
         if dom.name_is(child, name) {

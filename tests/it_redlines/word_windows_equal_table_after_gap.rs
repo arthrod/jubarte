@@ -27,54 +27,21 @@
 //!
 //! [`WordPlatform::Mac`], the `word` preset, is unchanged throughout.
 
-use std::io::{Cursor, Read};
-
-use jubarte::comparer::{CompareMode, WmlComparerSettings};
-use jubarte::document_comparer::compare_documents_with_settings;
+use jubarte::comparer::CompareMode;
 use jubarte::namespaces::W;
 use jubarte::xmllinq::{Dom, NodeId};
 
 use crate::common::docx::{self, para};
+use crate::common::redline_probe::{parse, part, redline, text};
 
 const HEADING: &str =
     "3. Capability matrix: Word has all the expected basics plus professional depth";
 const PREFIX: &str = "1. Executive summary keeps its place in both documents here";
 const TAIL: &str = "4. Visual proof: capability depth continues after the table";
 
-/// The redline of `original` against `revised` in `mode`.
-fn redline(original: &[u8], revised: &[u8], mode: CompareMode) -> Vec<u8> {
-    compare_documents_with_settings(original, revised, &WmlComparerSettings::new(mode))
-        .expect("the compare succeeds")
-}
-
 /// `word/document.xml` of a package.
 fn document_xml(docx: &[u8]) -> String {
-    let mut zip = zip::ZipArchive::new(Cursor::new(docx.to_vec())).unwrap();
-    let mut text = String::new();
-    zip.by_name("word/document.xml")
-        .unwrap()
-        .read_to_string(&mut text)
-        .unwrap();
-    text
-}
-
-/// `xml` parsed, with its root element.
-fn parse(xml: &str) -> (Dom, NodeId) {
-    let mut dom = Dom::new();
-    let document = dom.parse_xdocument(xml);
-    let root = dom.root(document).expect("a root element");
-    (dom, root)
-}
-
-/// The `w:t` and `w:delText` under `node`, in order.
-fn text(dom: &Dom, node: NodeId) -> String {
-    let mut out = String::new();
-    for n in dom.descendants(node, None) {
-        if dom.name_is(n, &W::t()) || dom.name_is(n, &W::del_text()) {
-            out.push_str(&dom.value(n));
-        }
-    }
-    out
+    part(docx, "word/document.xml")
 }
 
 /// The revision kinds under `node`: the local names of its `w:ins`,

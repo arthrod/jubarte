@@ -1647,7 +1647,10 @@ fn short_title_splice_crosses_only_tables_whose_every_row_is_structurally_insert
 /// under `w:sdt`/`w:sdtContent` must not be crossed. The wrapped live row
 /// survives Reject All (the rejection processor reads wrapped rows), so the
 /// table does not disappear with the inserted row and the deleted title must
-/// stay in its block.
+/// stay in its block. The table covers the review's probe shapes: an
+/// inserted wrapped row still crosses (s02/s03), a `w:customXml` live row
+/// (s06), a wrapped `w:del` row (s04), nested `sdt`/`customXml` (s11), and
+/// the table ahead of the anchor (s14).
 #[test]
 fn short_title_splice_does_not_cross_table_with_wrapped_live_row() {
     fn projected(dom: &mut Dom, root: NodeId, accepting: bool) -> String {
@@ -1659,52 +1662,217 @@ fn short_title_splice_does_not_cross_table_with_wrapped_live_row() {
         };
         dom.serialize_element(dom.element(copy, &W::body()).unwrap())
     }
-    let mut fragment = String::new();
-    for index in 0..40 {
-        if index == 10 {
-            fragment.push_str(&format!(
-                "<w:tbl><w:tr><w:trPr><w:ins/></w:trPr><w:tc>{}</w:tc></w:tr>\
-                 <w:sdt><w:sdtPr><w:alias w:val=\"wrapped\"/></w:sdtPr><w:sdtContent>\
-                 <w:tr><w:tc><w:p><w:r><w:t xml:space=\"preserve\">Live cell</w:t></w:r></w:p></w:tc></w:tr>\
-                 </w:sdtContent></w:sdt></w:tbl>",
-                para("ins", "New cell", "")
-            ));
-        } else {
-            fragment.push_str(&para(
-                "ins",
-                if index == 4 {
-                    "1. First section"
+    fn rejected_order(dom: &mut Dom, root: NodeId) -> Vec<String> {
+        let copy = dom.clone_subtree(root);
+        let copy = crate::revision_processor::reject_revisions_document(dom, copy);
+        let body = dom.element(copy, &W::body()).unwrap();
+        dom.elements(body, None)
+            .into_iter()
+            .filter(|&n| !dom.name_is(n, &W::sect_pr()))
+            .map(|b| {
+                let kind = if dom.name_is(b, &W::p()) {
+                    "p"
+                } else if dom.name_is(b, &W::tbl()) {
+                    "tbl"
                 } else {
-                    "New body"
-                },
-                "",
-            ));
+                    "other"
+                };
+                let txt: String = dom
+                    .descendants(b, None)
+                    .into_iter()
+                    .filter(|&d| dom.name_is(d, &W::t()) || dom.name_is(d, &W::del_text()))
+                    .map(|d| dom.value(d))
+                    .collect();
+                let short: String = txt.chars().take(24).collect();
+                format!("{kind}:{short}")
+            })
+            .collect()
+    }
+    fn tr(mark: &str, cell: &str) -> String {
+        if mark.is_empty() {
+            format!("<w:tr><w:tc>{cell}</w:tc></w:tr>")
+        } else {
+            format!("<w:tr><w:trPr>{mark}</w:trPr><w:tc>{cell}</w:tc></w:tr>")
         }
     }
-    fragment.push_str(&para("del", "Old Demo", ""));
-    fragment.push_str(&para(
-        "del",
-        "Substantially longer original body paragraph number one",
-        "",
-    ));
-    fragment.push_str(&para(
-        "del",
-        "Substantially longer original body paragraph number two",
-        "",
-    ));
-    fragment.push_str("<w:sectPr/>");
-    let (mut dom, root, _) = document(&fragment);
-    let before = dom.serialize_element(root);
-    let accepted = projected(&mut dom, root, true);
-    let rejected = projected(&mut dom, root, false);
-    splice_trailing_short_pure_dels_midstream(&mut dom, root);
-    assert_eq!(
-        dom.serialize_element(root),
-        before,
-        "the pass must not move the title across a table with a wrapped live row"
-    );
-    assert_eq!(projected(&mut dom, root, true), accepted);
-    assert_eq!(projected(&mut dom, root, false), rejected);
+    fn sdt(inner: &str) -> String {
+        format!(
+            "<w:sdt><w:sdtPr><w:alias w:val=\"wrapped\"/></w:sdtPr>\
+             <w:sdtContent>{inner}</w:sdtContent></w:sdt>"
+        )
+    }
+    fn custom_xml(inner: &str) -> String {
+        format!("<w:customXml w:element=\"row\"><w:customXmlPr/>{inner}</w:customXml>")
+    }
+    fn table(rows: &str) -> String {
+        format!("<w:tbl>{rows}</w:tbl>")
+    }
+    let ins_cell = || para("ins", "New cell", "");
+    let live_cell = || live("Live cell");
+    // Each case: (label, table xml, table position, whether the pass moves
+    // the title, snippet the rejected table must keep).
+    let cases: Vec<(&str, String, usize, bool, Option<&str>)> = vec![
+        (
+            "s01 direct ins row + sdt(live row)",
+            table(&format!(
+                "{}{}",
+                tr("<w:ins/>", &ins_cell()),
+                sdt(&tr("", &live_cell()))
+            )),
+            10,
+            false,
+            Some("Live cell"),
+        ),
+        (
+            "s02 direct ins row + sdt(ins row)",
+            table(&format!(
+                "{}{}",
+                tr("<w:ins/>", &ins_cell()),
+                sdt(&tr("<w:ins/>", &ins_cell()))
+            )),
+            10,
+            true,
+            None,
+        ),
+        (
+            "s03 only nested wrapped ins rows",
+            table(&sdt(&sdt(&tr("<w:ins/>", &ins_cell())))),
+            10,
+            true,
+            None,
+        ),
+        (
+            "s04 direct ins row + sdt(del row)",
+            table(&format!(
+                "{}{}",
+                tr("<w:ins/>", &ins_cell()),
+                sdt(&tr("<w:del/>", &para("del", "Old wrapped", "")))
+            )),
+            10,
+            false,
+            Some("Old wrapped"),
+        ),
+        (
+            "s06 direct ins row + customXml(live row)",
+            table(&format!(
+                "{}{}",
+                tr("<w:ins/>", &ins_cell()),
+                custom_xml(&tr("", &live_cell()))
+            )),
+            10,
+            false,
+            Some("Live cell"),
+        ),
+        (
+            "s11 direct ins row + sdt(customXml(live row))",
+            table(&format!(
+                "{}{}",
+                tr("<w:ins/>", &ins_cell()),
+                sdt(&custom_xml(&tr("", &live_cell())))
+            )),
+            10,
+            false,
+            Some("Live cell"),
+        ),
+        (
+            "s14 table at 3, direct ins + sdt(live row)",
+            table(&format!(
+                "{}{}",
+                tr("<w:ins/>", &ins_cell()),
+                sdt(&tr("", &live_cell()))
+            )),
+            3,
+            false,
+            Some("Live cell"),
+        ),
+    ];
+    for (label, table_xml, table_at, expected_moved, expected_snippet) in cases {
+        let mut fragment = String::new();
+        for index in 0..40 {
+            if index == table_at {
+                fragment.push_str(&table_xml);
+            } else {
+                fragment.push_str(&para(
+                    "ins",
+                    if index == 4 {
+                        "1. First section"
+                    } else {
+                        "New body"
+                    },
+                    "",
+                ));
+            }
+        }
+        fragment.push_str(&para("del", "Old Demo", ""));
+        fragment.push_str(&para(
+            "del",
+            "Substantially longer original body paragraph number one",
+            "",
+        ));
+        fragment.push_str(&para(
+            "del",
+            "Substantially longer original body paragraph number two",
+            "",
+        ));
+        fragment.push_str("<w:sectPr/>");
+        let (mut dom, root, _) = document(&fragment);
+        let before = dom.serialize_element(root);
+        let accepted = projected(&mut dom, root, true);
+        let rejected = projected(&mut dom, root, false);
+        let rejected_blocks = rejected_order(&mut dom, root);
+        splice_trailing_short_pure_dels_midstream(&mut dom, root);
+        let moved = dom.serialize_element(root) != before;
+        assert_eq!(
+            moved,
+            expected_moved,
+            "{label}: the pass {} the short title, expected {}",
+            if moved { "moves" } else { "leaves" },
+            if expected_moved {
+                "to nest it: everything it crosses vanishes on Reject All"
+            } else {
+                "to leave it: something of base survives ahead of the deleted run"
+            }
+        );
+        assert_eq!(
+            projected(&mut dom, root, true),
+            accepted,
+            "{label}: Accept All's projection changes across the pass"
+        );
+        assert_eq!(
+            projected(&mut dom, root, false),
+            rejected,
+            "{label}: Reject All's projection changes across the pass"
+        );
+        let after_blocks = rejected_order(&mut dom, root);
+        assert_eq!(
+            after_blocks, rejected_blocks,
+            "{label}: Reject All's block order changes across the pass"
+        );
+        if expected_moved {
+            assert!(
+                !after_blocks.iter().any(|b| b.starts_with("tbl:")),
+                "{label}: Reject All must drop the all-inserted table, got {after_blocks:?}"
+            );
+            assert!(
+                after_blocks.first().is_some_and(|b| b.contains("Old Demo")),
+                "{label}: Reject All starts with the deleted title, got {after_blocks:?}"
+            );
+        } else {
+            assert!(
+                after_blocks.first().is_some_and(|b| b.starts_with("tbl:")),
+                "{label}: Reject All keeps the table first, got {after_blocks:?}"
+            );
+            let snippet = expected_snippet.expect("kept tables name their premise");
+            assert!(
+                after_blocks.iter().any(|b| b.contains(snippet)),
+                "{label}: Reject All keeps the table with {snippet:?}, got {after_blocks:?}"
+            );
+            assert!(
+                after_blocks.iter().any(|b| b.contains("Old Demo")),
+                "{label}: Reject All keeps the deleted title after the table, got {after_blocks:?}"
+            );
+        }
+    }
 }
 
 #[test]
