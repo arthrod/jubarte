@@ -391,7 +391,6 @@ def _install_sigterm_handler() -> None:
     global _SIGTERM_INSTALLED
     if _SIGTERM_INSTALLED:
         return
-    _SIGTERM_INSTALLED = True
     import signal as _signal
 
     try:
@@ -400,6 +399,7 @@ def _install_sigterm_handler() -> None:
         return
     if previous not in (None, _signal.SIG_DFL):
         # A host that already handles SIGTERM keeps its handler.
+        _SIGTERM_INSTALLED = True
         return
 
     def _on_sigterm(signum: Any, frame: Any) -> None:
@@ -413,8 +413,11 @@ def _install_sigterm_handler() -> None:
             os.kill(os.getpid(), _signal.SIGTERM)
         sys.exit(128 + 15)
 
-    with contextlib.suppress(Exception):
+    try:
         _signal.signal(_signal.SIGTERM, _on_sigterm)
+    except Exception:
+        return
+    _SIGTERM_INSTALLED = True
 
 
 def _spawn_worker_locked() -> tuple[Any, Any]:
@@ -814,7 +817,7 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
             raise ToolError(_deadline_message(name, deadline)) from exc
         if isinstance(exc, _mp.BufferTooShort):
             raise ToolError(_reply_too_large_message(cap)) from exc
-        if isinstance(exc, (EOFError, ConnectionResetError, BrokenPipeError)):
+        if isinstance(exc, (EOFError, ConnectionResetError, BrokenPipeError, OSError)):
             raise ToolError(_crash_message(name, proc)) from exc
         raise ToolError(f"{name} engine worker failed: {exc}") from exc
     finally:

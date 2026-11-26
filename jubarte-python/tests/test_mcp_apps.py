@@ -3025,3 +3025,232 @@ def test_r9_pool_busy_grammar_single_worker(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setenv("JUBARTE_MCP_WORKERS", "3")
     text3 = _server._pool_busy_message("docx_text s.docx", 2)
     assert "3 workers were busy" in text3, text3
+
+
+@pytest.mark.integration
+def test_r9_partial_frame_reports_crash(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nit 5: a worker that dies mid-frame reports a crash with its exit code."""
+    import multiprocessing as _mp
+    import time as _time
+
+    import jubarte.mcp_server as _server
+
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "20")
+    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "1")
+    (tmp_path / "s.docx").write_bytes(make_document("hello"))
+
+    ctx = _mp.get_context("spawn")
+
+    def fake_spawn() -> Any:
+        parent, child = ctx.Pipe(duplex=True)
+        proc = ctx.Process(target=_r9_partial_frame_child, args=(child,), daemon=True)
+        proc.start()
+        child.close()
+        _server._POOL_TOTAL += 1
+        _server._POOL_ALL.add(proc)
+        return proc, parent
+
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        monkeypatch.setattr(_server, "_spawn_worker_locked", fake_spawn)
+        (result,) = call(tmp_path, ("docx_text", {"path": "s.docx"}))
+        text = result.content[0].text[:300] if result.content else ""
+        _time.sleep(0.5)
+        with _server._WORKER_LOCK:
+            total = _server._POOL_TOTAL
+            _server._stop_all_locked()
+    assert result.is_error, text
+    assert "crashed" in text, text
+    assert "3" in text, text
+    assert total == 0, total
+
+
+def test_r9_sigterm_flag_only_on_success(tmp_path: Path) -> None:
+    """Nit 6 (flag half): a failed install (non-main thread) marks nothing installed."""
+    import threading as _threading
+
+    import jubarte.mcp_server as _server
+
+    old_flag = _server._SIGTERM_INSTALLED
+    _server._SIGTERM_INSTALLED = False
+    try:
+        outcome: dict[str, Any] = {}
+
+        def from_other_thread() -> None:
+            _server._install_sigterm_handler()
+            outcome["flag"] = _server._SIGTERM_INSTALLED
+
+        th = _threading.Thread(target=from_other_thread)
+        th.start()
+        th.join(timeout=10)
+        assert not th.is_alive()
+        # signal.signal raises ValueError off the main thread, so the
+        # install cannot have succeeded and the flag must stay clear.
+        assert outcome.get("flag") is False, outcome
+    finally:
+        _server._SIGTERM_INSTALLED = old_flag
+
+
+def test_r9_main_installs_sigterm_handler(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nit 6 (positive half): main() installs the SIGTERM handler."""
+    import signal as _signal
+
+    import jubarte.mcp_server as _server
+
+    old_flag = bool(getattr(_server, "_SIGTERM_INSTALLED", False))
+    previous = _signal.getsignal(_signal.SIGTERM)
+    setattr(_server, "_SIGTERM_INSTALLED", False)
+    try:
+        _signal.signal(_signal.SIGTERM, _signal.SIG_DFL)
+        seen: dict[str, Any] = {}
+
+        class _FakeMCP:
+            def run(self, transport: str = "stdio") -> None:
+                seen["transport"] = transport
+
+        monkeypatch.setattr(_server, "build_server", lambda root: _FakeMCP())
+        rc = _server.main(["--root", str(tmp_path)])
+        assert rc == 0, rc
+        assert seen.get("transport") == "stdio", seen
+        assert bool(getattr(_server, "_SIGTERM_INSTALLED", False)) is True
+        assert _signal.getsignal(_signal.SIGTERM) is not _signal.SIG_DFL
+    finally:
+        setattr(_server, "_SIGTERM_INSTALLED", old_flag)
+        with contextlib.suppress(Exception):
+            _signal.signal(_signal.SIGTERM, previous)
+
+
+@pytest.mark.integration
+def test_r9_real_kill_unblocks_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nit 7: the reply-read kill path unblocks a real blocked recv_bytes.
+
+    A child sends a partial frame (header + a fragment) and then stalls
+    forever; the parent blocks in a real recv_bytes. The pool drop (close
+    then terminate, exactly as the deadline timer does) must unblock the
+    read promptly with an OSError/EOFError — no hang, no fake pipe.
+    """
+    import multiprocessing as _mp
+    import threading as _threading
+    import time as _time
+
+    import jubarte.mcp_server as _server
+
+    (tmp_path / "s.docx").write_bytes(make_document("hello"))
+
+    ctx = _mp.get_context("spawn")
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        parent, child = ctx.Pipe(duplex=True)
+        proc = ctx.Process(target=_r9_stall_child, args=(child,), daemon=True)
+        proc.start()
+        child.close()
+        with _server._WORKER_LOCK:
+            _server._POOL_TOTAL += 1
+            _server._POOL_ALL.add(proc)
+        try:
+            parent.send((1, "read_view", (b"{}", "s.docx", True, True), {}))
+            out: dict[str, Any] = {}
+
+            def blocked_read() -> None:
+                start = _time.monotonic()
+                try:
+                    parent.recv_bytes(maxlength=2 * 1024 * 1024)
+                    out["exc"] = None
+                except Exception as exc:
+                    out["exc"] = exc
+                out["elapsed"] = round(_time.monotonic() - start, 3)
+
+            th = _threading.Thread(target=blocked_read)
+            th.start()
+            _time.sleep(0.5)
+            assert th.is_alive(), "reader returned before the kill; stall harder"
+            start = _time.monotonic()
+            with _server._WORKER_LOCK:
+                _server._drop_worker_locked(proc, parent)
+            th.join(timeout=10)
+            kill_elapsed = round(_time.monotonic() - start, 3)
+            assert not th.is_alive(), out
+            assert isinstance(out.get("exc"), (EOFError, OSError)), out
+            assert float(out.get("elapsed", 1e9)) < 5.0, out
+            assert kill_elapsed < 5.0, kill_elapsed
+        finally:
+            with contextlib.suppress(Exception):
+                proc.terminate()
+            with _server._WORKER_LOCK:
+                _server._stop_all_locked()
+
+
+@pytest.mark.integration
+def test_r9_fd_growth_bounded_over_deadline_kills(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nit 10: deadline kills leak no more fds than ordinary calls do.
+
+    The round-8 review found 10 -> 14 parent fds over 50 kills in a
+    standalone probe (tool-layer noise, not the lifeline). The pytest
+    harness itself accumulates fds per call (50 fast calls grow 6 -> 23
+    here), so an absolute ceiling would be flaky. This test is
+    differential: 50 deadline kills must not grow the parent's fds more
+    than 30 ordinary successful calls do. A pipe leaked per kill (+50)
+    fails decisively; harness noise cancels out.
+    """
+    import gc as _gc
+    import os as _os
+    import time as _time
+    from xml.sax.saxutils import escape as _escape
+
+    import jubarte.mcp_server as _server
+
+    (tmp_path / "small.docx").write_bytes(make_document("hello"))
+    t = _escape("word " * (400 * 1024 // 5))
+    (tmp_path / "slow.docx").write_bytes(package(f"<w:p><w:r><w:t>{t}</w:t></w:r></w:p>"))
+
+    def _fds() -> int:
+        return len(_os.listdir("/dev/fd"))
+
+    def _settled_fds() -> int:
+        # Reap other tests' garbage first: dead workers and their pipes are
+        # collected late, so sample only after a collection + a beat.
+        _gc.collect()
+        _time.sleep(0.5)
+        return _fds()
+
+    with _within():
+        monkeypatch.setenv("JUBARTE_MCP_WORKERS", "1")
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "30")
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
+        for _ in range(10):
+            (result,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+            assert not result.is_error, result.content[0].text[:200]
+        fast_base = _settled_fds()
+        for _ in range(30):
+            (result,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+            assert not result.is_error, result.content[0].text[:200]
+        kill_base = _settled_fds()
+        monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "0.5")
+        kinds = {"deadline": 0, "other": 0}
+        for _ in range(50):
+            (result,) = call(tmp_path, ("docx_text", {"path": "slow.docx"}))
+            head = result.content[0].text if result.content else ""
+            if "took longer than" in head or "no worker became free" in head:
+                kinds["deadline"] += 1
+            else:
+                kinds["other"] += 1
+        with _server._WORKER_LOCK:
+            total = _server._POOL_TOTAL
+            idle = len(_server._POOL_IDLE)
+            all_tracked = len(_server._POOL_ALL)
+        kill_end = _settled_fds()
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+    assert kinds["deadline"] == 50, kinds
+    assert total == 0 and all_tracked == 0 and idle == 0, (total, all_tracked, idle)
+    fast_growth = kill_base - fast_base
+    kill_growth = kill_end - kill_base
+    assert kill_growth <= max(fast_growth, 0) + 8, (
+        f"deadline kills leak fds: 30 fast calls {fast_base} -> {kill_base} "
+        f"(+{fast_growth}), 50 kills {kill_base} -> {kill_end} (+{kill_growth})"
+    )
