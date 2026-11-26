@@ -344,6 +344,12 @@ _POOL_ALL: set[Any] = set()
 # and exits when it sees EOF (parent death, however the parent died).
 _POOL_LIFELINES: dict[Any, Any] = {}
 _WORKER_SEQ = 0
+# A call owns a worker from checkout to release: the owner's call id is
+# held under _WORKER_LOCK. The reply-read timer kills the worker only if,
+# under that lock, the owner is still the call that armed it and the reader
+# has not finished. Release and drop clear the owner first.
+_CALL_SEQ = 0
+_WORKER_OWNER: dict[Any, int] = {}
 _SHUTDOWN_INSTALLED = False
 
 
@@ -443,8 +449,12 @@ def _drop_worker_locked(proc: Any, conn: Any) -> None:
     """Kill one worker and stop counting it; only its own call pays (lock held).
 
     Idempotent: the deadline timer and the reader can both reach it.
+    Clears the owner token first so a stale timer never touches a worker
+    that is idle or owned by another call.
     """
     global _POOL_TOTAL
+    if proc is not None:
+        _WORKER_OWNER.pop(proc, None)
     if conn is not None:
         try:
             conn.close()
@@ -474,6 +484,8 @@ def _drop_worker_locked(proc: Any, conn: Any) -> None:
 
 def _release_worker_locked(proc: Any, conn: Any) -> None:
     """Return a healthy worker to the idle pool (lock held)."""
+    if proc is not None:
+        _WORKER_OWNER.pop(proc, None)
     try:
         alive = proc.is_alive() if proc is not None else False
     except Exception:
@@ -489,6 +501,8 @@ def _stop_all_locked() -> None:
     """Kill every idle worker; checked-out ones die with their call (lock held)."""
     while _POOL_IDLE:
         proc, conn = _POOL_IDLE.pop()
+        if proc is not None:
+            _WORKER_OWNER.pop(proc, None)
         if conn is not None:
             try:
                 conn.close()
@@ -584,10 +598,14 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
     deadline kill drops only the worker it killed; other calls keep
     their workers.
     """
-    global _POOL_TOTAL
+    global _POOL_TOTAL, _CALL_SEQ
     deadline = _deadline_s()
     end = time.monotonic() + deadline
     desired = _pool_size()
+    with _WORKER_LOCK:
+        _CALL_SEQ += 1
+        call_id = _CALL_SEQ
+    reader_done = threading.Event()
     # Take an idle worker, start one if the pool has room, or wait for one.
     with _WORKER_LOCK:
         proc: Any = None
@@ -598,6 +616,7 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
                 try:
                     if candidate_proc.is_alive():
                         proc, conn = candidate_proc, candidate_conn
+                        _WORKER_OWNER[proc] = call_id
                         break
                     candidate_conn.close()
                 except Exception:
@@ -614,6 +633,7 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
                 break
             if _POOL_TOTAL < desired:
                 proc, conn = _spawn_worker_locked()
+                _WORKER_OWNER[proc] = call_id
                 break
             remaining = end - time.monotonic()
             if remaining <= 0:
@@ -678,11 +698,21 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
     timed_out = threading.Event()
 
     def _kill_on_timeout() -> None:
-        timed_out.set()
         with contextlib.suppress(Exception):
             with _WORKER_LOCK:
-                if proc in _POOL_ALL:
-                    _drop_worker_locked(proc, conn)
+                if reader_done.is_set():
+                    return
+                if _WORKER_OWNER.get(proc) != call_id:
+                    # Stale: the call already returned (its worker is idle
+                    # or owned by another call). Touch nothing.
+                    return
+                timed_out.set()
+                # Close first so the blocked read unblocks even if the
+                # drop below ever skips bookkeeping; then drop.
+                if conn is not None:
+                    with contextlib.suppress(Exception):
+                        conn.close()
+                _drop_worker_locked(proc, conn)
 
     timer = threading.Timer(remaining, _kill_on_timeout)
     timer.daemon = True
@@ -691,7 +721,8 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
         raw = conn.recv_bytes(maxlength=cap + _REPLY_MARGIN)
     except Exception as exc:
         with _WORKER_LOCK:
-            if proc in _POOL_ALL:
+            reader_done.set()
+            if _WORKER_OWNER.get(proc) == call_id:
                 _drop_worker_locked(proc, conn)
         if timed_out.is_set():
             raise ToolError(_deadline_message(name, deadline)) from exc
@@ -702,9 +733,10 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
         raise ToolError(f"{name} engine worker failed: {exc}") from exc
     finally:
         timer.cancel()
+        reader_done.set()
     if timed_out.is_set():
         with _WORKER_LOCK:
-            if proc in _POOL_ALL:
+            if _WORKER_OWNER.get(proc) == call_id:
                 _drop_worker_locked(proc, conn)
         raise ToolError(_deadline_message(name, deadline))
     try:

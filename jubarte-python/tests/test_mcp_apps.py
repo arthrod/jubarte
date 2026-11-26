@@ -2690,3 +2690,135 @@ def test_r8_worker_has_lifeline(tmp_path: Path) -> None:
         assert remaining_pids == [], f"worker survived lifeline close: {remaining_pids}"
         with _server._WORKER_LOCK:
             _server._stop_all_locked()
+
+
+# -- round 9: worker ownership, honest pool errors, FIFO ----------------------
+
+
+def _r9_partial_frame_child(conn: Any) -> None:
+    """Send a reply header plus a fragment, then die mid-frame (exit 3)."""
+    import os as _os
+    import struct as _struct
+
+    try:
+        conn.recv()
+    except Exception:
+        pass
+    frame = _struct.pack("!I", 1024 * 1024) + b"z" * 128
+    _os.write(conn.fileno(), frame)
+    _os._exit(3)
+
+
+def _r9_stall_child(conn: Any) -> None:
+    """Send a partial frame, then stall forever (never completes the frame)."""
+    import os as _os
+    import struct as _struct
+    import time as _time
+
+    try:
+        conn.recv()
+    except Exception:
+        pass
+    try:
+        _os.write(conn.fileno(), _struct.pack("!I", 1024 * 1024) + b"z" * 128)
+    except Exception:
+        pass
+    _time.sleep(60)
+
+
+@pytest.mark.integration
+def test_r9_stale_timer_kills_nobody(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 1: a reply-read timer that fires after its call ended touches nothing.
+
+    Call A completes (its timer is only "cancelled"); the already-decided
+    callback is then fired while call B owns the same worker. B must still
+    succeed. The race is injected with a monkeypatched hook, not a likely
+    sleep: B taking the worker out of the idle pool is the event (polled
+    under the lock with a timeout), and the 0.3 s afterwards is bounded
+    positioning, not likelihood — B's 20000-paragraph document renders for
+    seconds, so B is guaranteed to be blocked waiting for its reply while
+    holding the worker when the stale callback fires.
+    """
+    import threading as _threading
+    import time as _time
+    from xml.sax.saxutils import escape as _escape
+
+    import jubarte.mcp_server as _server
+
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "20")
+    monkeypatch.setenv("JUBARTE_MCP_WORKERS", "1")
+    (tmp_path / "a.docx").write_bytes(make_document("call A payload"))
+    body = "".join(
+        f"<w:p><w:r><w:t>{_escape('line ' + str(i) + ' ' + 'y' * 120)}</w:t></w:r></w:p>" for i in range(20000)
+    )
+    (tmp_path / "b.docx").write_bytes(package(body))
+    pending: list[Any] = []
+
+    class _DeferredTimer:
+        def __init__(self, interval: float, function: Any, *args: Any, **kwargs: Any) -> None:
+            self.interval = interval
+            self.function = function
+            self.daemon = False
+            self.cancelled = False
+            pending.append(self)
+
+        def start(self) -> None:
+            pass
+
+        def cancel(self) -> None:
+            self.cancelled = True
+
+        def fire(self) -> None:
+            self.function()
+
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "a.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
+        monkeypatch.setattr(_server.threading, "Timer", _DeferredTimer)
+        try:
+            (done_a,) = call(tmp_path, ("docx_text", {"path": "a.docx"}))
+            assert not done_a.is_error, done_a.content[0].text[:200]
+            assert len(pending) == 1, pending
+            stale = pending[0]
+            assert stale.cancelled and stale.interval > 0
+            out: dict[str, Any] = {}
+
+            def run_b() -> None:
+                start = _time.monotonic()
+                (result,) = call(tmp_path, ("docx_text", {"path": "b.docx"}))
+                full = result.content[0].text if result.content else ""
+                out["elapsed"] = round(_time.monotonic() - start, 3)
+                out["err"] = result.is_error
+                out["head"] = full[:160]
+                out["has_line_0"] = "line 0" in full
+
+            th = _threading.Thread(target=run_b)
+            th.start()
+            # The event is B taking the worker: the idle pool drains while
+            # B holds it. 0.3 s later B has sent its op and is blocked in
+            # the reply-poll loop — its 20000-paragraph document renders for
+            # seconds, so the stale callback below lands mid-render, while
+            # B owns the worker. (Waiting for B to arm its own timer would
+            # be too late: the timer arms only once the reply is ready.)
+            owned = _time.monotonic() + 30
+            while _time.monotonic() < owned:
+                with _server._WORKER_LOCK:
+                    if not _server._POOL_IDLE:
+                        break
+                _time.sleep(0.01)
+            with _server._WORKER_LOCK:
+                assert not _server._POOL_IDLE, f"B never took the worker: {out}"
+            _time.sleep(0.3)
+            stale.fire()
+            th.join(timeout=40)
+            assert not th.is_alive(), out
+            assert out.get("err") is False, out
+            assert out.get("has_line_0") is True, out
+            (recovery,) = call(tmp_path, ("docx_text", {"path": "a.docx"}))
+            assert not recovery.is_error, recovery.content[0].text[:200]
+        finally:
+            monkeypatch.undo()
+            with _server._WORKER_LOCK:
+                _server._stop_all_locked()
