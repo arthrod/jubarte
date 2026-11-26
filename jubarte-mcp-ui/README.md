@@ -49,9 +49,11 @@ for other binary parts larger than 1 MiB; small non-image binaries are
 kept, so tools that read them keep their fidelity — while content types
 and relationships are
 kept, so the engine still sees each picture and the picture placeholders
-keep working. Only the central directory and the first 512 bytes of each
-part's zip stream are read, so a binary part never costs engine work
-however large it declares itself. The rebuild stamps a fixed DOS date on
+keep working. Classification and budgets read only the central directory
+and the first 512 bytes of each part's zip stream, so a binary part never
+costs engine work however large it declares itself; when a binary part
+forces a rebuild, the XML parts — already bounded by the 32 MiB XML budget —
+are then read whole and repackaged with the stand-ins. The rebuild stamps a fixed DOS date on
 every entry, so it is deterministic, and `docx_inspect` reports the
 user's file sha256, not the rebuild's. These are input budgets, separate
 from the resulting Markdown size. Only the content types are parsed
@@ -61,9 +63,21 @@ must each fit 2 MiB. `docx_text` also returns picture stand-ins. Above
 8 MiB of XML `docx_text` omits the page markers (a notice in its answer
 says so) but returns the full text. Time, not bytes, bounds a call: each
 read tool runs its engine call in a worker process and waits at most
-`JUBARTE_MCP_DEADLINE_S` seconds (default 30 s); on expiry the worker is
-killed, a fresh one starts lazily, and the tool answers with an error
-naming the deadline (very long paragraphs are slow, see issue #189). A
+`JUBARTE_MCP_DEADLINE_S` seconds (default 30 s); on expiry only the worker
+it killed is replaced, and the tool answers with an error
+naming the deadline (very long paragraphs are slow, see issue #189). The
+pool holds `JUBARTE_MCP_WORKERS` workers (default 2, minimum 1): a call
+takes an idle worker, starts one if the pool has room, or waits for one,
+so one slow document does not block the other tools. A worker whose
+serialized reply would exceed `JUBARTE_MCP_MAX_REPLY_BYTES` (default
+64 MiB) sends a short error instead, and the parent reads at most that
+plus a margin, so an oversized reply is a tool error, never an unbounded
+allocation; the deadline covers the whole call, including reading and
+decoding the reply. A worker watches its parent and exits when the parent
+dies, whatever the signal, and the server kills its workers on a clean
+shutdown and on SIGTERM; a worker that dies mid-call reports `engine
+worker crashed (exit code N)`, and the next call recovers on a fresh
+worker. A
 refused document must be made smaller outside these MCP tools, unless
 the error names the deadline — then a smaller paragraph, not a smaller
 document, is what helps; switching read tools does not bypass admission.
