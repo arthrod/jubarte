@@ -57,7 +57,10 @@ size. Only the content types are parsed before the engine runs, with
 DTDs refused; relationships are never parsed. The engine still
 validates the package. Rendered Markdown and the serialized UTF-8
 preview response must each fit 2 MiB. `docx_text` also returns picture
-stand-ins. A refused document must be made smaller outside these MCP
+stand-ins. Above 8 MiB of XML `docx_text` omits the page markers (a
+notice in its answer says so) but returns the full text: page layout
+for the markers is the slow part, measured near 1 s per MiB of XML on
+ordinary multi-paragraph prose. A refused document must be made smaller outside these MCP
 tools; switching read tools does not bypass admission.
 
 Automatic discovery uses descriptor-relative, no-follow directory traversal

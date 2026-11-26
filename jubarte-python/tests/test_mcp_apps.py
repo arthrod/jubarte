@@ -1337,13 +1337,15 @@ def test_text_uses_picture_stand_ins(tmp_path: Path) -> None:
 
 
 @pytest.mark.integration
-def test_text_bounds_utf8_response(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    (tmp_path / "text.docx").write_bytes(make_document("small"))
-    monkeypatch.setattr(server, "_TEXT_LIMIT", 10, raising=False)
-    monkeypatch.setattr(_native, "read_view", lambda *args, **kwargs: ("契約" * 2, []))
-    (result,) = call(tmp_path, ("docx_text", {"path": "text.docx"}))
-    assert result.is_error and "too large" in result.content[0].text
-    assert "read it with docx_text" not in result.content[0].text
+def test_text_bounds_its_response_by_input_admission(tmp_path: Path) -> None:
+    """Finding 3's guard: ordinary text inside the XML budget is never response-capped."""
+    raw = _r4_text_docx(2)
+    (tmp_path / "text.docx").write_bytes(raw)
+    with _within():
+        (result,) = call(tmp_path, ("docx_text", {"path": "text.docx"}))
+        expect, _ = _native.read_view(raw, source="text.docx")
+    assert not result.is_error, result.content[0].text
+    assert result.content[0].text == server._image_stand_ins(expect)
 
 
 @pytest.mark.integration
@@ -1457,6 +1459,24 @@ def _r4_add_parts(data: bytes, parts: dict[str, bytes]) -> bytes:
         for name, body in parts.items():
             dest.writestr(name, body)
     return out.getvalue()
+
+
+def _r4_text_docx(mib: int, words_per_para: int = 500) -> bytes:
+    """~mib MiB of ordinary prose in paragraphs of `words_per_para` words.
+
+    Multi-paragraph like real documents: a single megabytes-long paragraph
+    costs minutes in the reader with or without page markers (683 KiB in
+    one paragraph: 55 s unmarked, 53 s marked; in 500-word paragraphs:
+    0.8 s either way), so the big-text tests use this shape.
+    """
+    from xml.sax.saxutils import escape as _escape
+
+    words = ["ordinary", "text"] * (mib * 1024 * 1024 // 14)
+    paras = "".join(
+        "<w:p><w:r><w:t>" + _escape(" ".join(words[i : i + words_per_para])) + "</w:t></w:r></w:p>"
+        for i in range(0, len(words), words_per_para)
+    )
+    return package(paras)
 
 
 @pytest.mark.integration
@@ -1573,3 +1593,33 @@ def test_r4_xml_under_odd_name_still_refused(tmp_path: Path, monkeypatch: pytest
         (preview,) = call(tmp_path, ("docx_preview", {"path": "large.docx"}))
     assert preview.is_error and "too large" in preview.content[0].text
     assert calls == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("mib", [2, 3])
+def test_r4_text_reads_multimegabyte_prose_in_full(tmp_path: Path, mib: int) -> None:
+    """Finding 3: 2 MiB and 3 MiB of ordinary text read as before."""
+    raw = _r4_text_docx(mib)
+    (tmp_path / "t.docx").write_bytes(raw)
+    with _within():
+        (result,) = call(tmp_path, ("docx_text", {"path": "t.docx"}))
+        expect, _ = _native.read_view(raw, source="t.docx")
+    assert not result.is_error, result.content[0].text[:200]
+    assert result.content[0].text == server._image_stand_ins(expect)
+
+
+@pytest.mark.integration
+def test_r4_text_drops_page_markers_above_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Addendum: above the measured threshold docx_text omits page markers with a notice, not a refusal."""
+    monkeypatch.setattr(server, "_TEXT_PAGE_MARKER_LIMIT", 64 * 1024, raising=False)
+    raw = _r4_text_docx(1)
+    (tmp_path / "t.docx").write_bytes(raw)
+    with _within():
+        (result,) = call(tmp_path, ("docx_text", {"path": "t.docx"}))
+        expect, _ = _native.read_view(raw, source="t.docx", page_markers=False)
+    assert not result.is_error, result.content[0].text[:200]
+    text = result.content[0].text
+    assert "page markers omitted" in text
+    assert "<!-- page " not in text
+    assert server._image_stand_ins(expect) in text
+    assert text.count("ordinary text") == expect.count("ordinary text")

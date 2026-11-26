@@ -86,7 +86,6 @@ _VIEW_META = {
 # The serialized UTF-8 JSON of one preview; hosts persist tool results of a
 # few MiB at most.
 _PREVIEW_LIMIT = 2 * 1024 * 1024
-_TEXT_LIMIT = 2 * 1024 * 1024
 # Admission budgets, independent of the serialized response limit: inspect
 # ZIP metadata before any engine operation, then rebuild the package in
 # memory with every non-XML part replaced by a tiny stand-in of the same
@@ -106,6 +105,17 @@ _PREVIEW_COMPRESSED_LIMIT = 64 * 1024 * 1024
 _PREVIEW_XML_LIMIT = 32 * 1024 * 1024
 _PREVIEW_BINARY_LIMIT = 1024 * 1024 * 1024
 _PREVIEW_ENTRIES = 4096
+# docx_text's page markers come from the full page-layout pass, whose cost
+# grows with the XML input. Measured on ordinary multi-paragraph prose
+# (500-word paragraphs): 1.0 MiB of XML reads in 1.1 s with markers and
+# 0.9 s without; 1.6 MiB in 1.5 s with markers and 1.4 s without. Above
+# this XML size docx_text reads with page_markers=False and says so in
+# its answer, instead of refusing: text without page markers stays
+# readable up to the XML budget. (Single-paragraph megabytes cost
+# minutes with or without markers -- 683 KiB in one paragraph took
+# 55 s unmarked and 53 s marked -- so the big-text tests use ordinary
+# multi-paragraph documents.)
+_TEXT_PAGE_MARKER_LIMIT = 8 * 1024 * 1024
 # A picture's reference definition as the engine writes it. The card draws a
 # picture as a chip whose tooltip is this address, so it is sent its type and
 # size, not its bytes (a document's pictures can pass the limit alone).
@@ -681,8 +691,8 @@ def build_server(*, root: Path) -> MCPServer:
     def missing(feature: str) -> ToolError:
         return ToolError(f"this engine build lacks {feature}; upgrade jubarte-docx")
 
-    def admitted(path: str, xml_limit: int = _PREVIEW_XML_LIMIT) -> tuple[Path, bytes, bytes]:
-        """The contained path, the admitted (rebuilt) bytes and the source bytes.
+    def admitted(path: str, xml_limit: int = _PREVIEW_XML_LIMIT) -> tuple[Path, bytes, bytes, int]:
+        """The contained path, the admitted (rebuilt) bytes, the source bytes and the XML size.
 
         Every read tool passes through here before the engine runs, so
         switching read tools cannot bypass admission.
@@ -690,8 +700,8 @@ def build_server(*, root: Path) -> MCPServer:
         doc = load(path)
         p = contained(path)
         data = doc.to_bytes()
-        rebuilt, _xml_total = _admitted_view(data, p.name, xml_limit)
-        return p, rebuilt, data
+        rebuilt, xml_total = _admitted_view(data, p.name, xml_limit)
+        return p, rebuilt, data, xml_total
 
     @mcp.tool(annotations=_READ)
     def docx_capabilities() -> dict[str, Any]:
@@ -706,17 +716,24 @@ def build_server(*, root: Path) -> MCPServer:
 
         Those ids are the coordinates an edit plan uses (`p12` as written).
         Read before you edit. Pictures use type/size stand-ins. Warnings
-        follow the view, one per line; the response is limited to 2 MiB.
+        follow the view, one per line. Above 8 MiB of XML the page
+        markers are omitted (a notice says so) but the text is complete.
         """
         from . import _native
 
-        p, rebuilt, _data = admitted(path)
+        p, rebuilt, _data, xml_total = admitted(path)
+        if xml_total > _TEXT_PAGE_MARKER_LIMIT:
+            markdown, warnings = engine(lambda: _native.read_view(rebuilt, source=p.name, page_markers=False))
+            notice = (
+                f"note: page markers omitted "
+                f"(XML {xml_total // (1024 * 1024)} MiB exceeds "
+                f"page-marker budget {_TEXT_PAGE_MARKER_LIMIT // (1024 * 1024)} MiB); text is complete.\n"
+            )
+            return notice + _image_stand_ins(markdown) + "".join(f"warning: {w}\n" for w in warnings)
         markdown, warnings = engine(lambda: _native.read_view(rebuilt, source=p.name))
-        text = _image_stand_ins(markdown) + "".join(f"warning: {w}\n" for w in warnings)
-        if len(text.encode("utf-8")) > _TEXT_LIMIT:
-            raise ToolError(f"{Path(path).name} is too large to read through MCP; use a smaller document")
-        return text
+        return _image_stand_ins(markdown) + "".join(f"warning: {w}\n" for w in warnings)
 
+    @mcp.tool(annotations=_READ)
     def docx_inspect(path: str) -> dict[str, Any]:
         """The engine snapshot: summary, paragraphs with ids, styles, runs and limitations, stories."""
         doc = load(path)
@@ -984,7 +1001,7 @@ def build_server(*, root: Path) -> MCPServer:
                 structured_content={"files": files, "truncated": truncated},
             )
         p = contained(path)
-        _p, rebuilt, _data = admitted(relative(p))
+        _p, rebuilt, _data, _xml_total = admitted(relative(p))
         changes = engine(Document(rebuilt, p.name).changes)
         counts = change_counts(changes)
         summary = ", ".join(f"{n} {k}" for k, n in counts.items() if n) or "no tracked changes"
@@ -999,7 +1016,7 @@ def build_server(*, root: Path) -> MCPServer:
         from . import _native
 
         p = contained(path)
-        _p, rebuilt, data = admitted(relative(p))
+        _p, rebuilt, data, _xml_total = admitted(relative(p))
         track = {"tracked": None, "accepted": "accept", "original": "reject"}[view]
         markdown, warnings = engine(lambda: _native.read_view(rebuilt, track_changes=track, page_markers=False))
         markdown = _image_stand_ins(markdown)
