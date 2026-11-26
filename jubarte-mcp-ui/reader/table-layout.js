@@ -6,6 +6,14 @@ import {fontBox} from './line-box.mjs';
 import {composeLayout,NO_LINE_START,NO_LINE_END} from '@premirror/composer';
 import {createFootnoteAllocator,flattenLayoutBlocks} from './footnote-layout.js';
 
+// A paragraph overrides its style per side. First-line and hanging form one
+// property: specifying either replaces the style's pair, including explicit zero.
+export function paragraphIndents(data){
+ const own=data?.paragraphProperties?.indents||{},style=data?.documentStyle?.indents||{};
+ const firstOwn=own['first-line']!=null||own.hanging!=null;
+ return {left:own.left??style.left,right:own.right??style.right,'first-line':firstOwn?own['first-line']:style['first-line'],hanging:firstOwn?own.hanging:style.hanging};
+}
+
 /** A table extension around the real Premirror measurer and line composer.
  * Coordinates in tableFragments are frame-relative; cell coordinates are local
  * to the fragment, line coordinates local to the cell. Repeated header copies
@@ -153,10 +161,7 @@ export function composeWithTables(snapshot,runtime,input){
  // narrows it, and an obstacle carves the first line (first-line) or the lines after it
  // (hanging). A note continued from another page, and the text after a manual line break (#66), has no first line here. List paragraphs
  // keep the list's own geometry (#63).
- function paragraphIndent(block){const none={shift:0,right:0,first:0,rest:0};if(block.attrs?.context?.list){const li=block.attrs.listIndent;if(!li)return none;const first=block.attrs?.clipFrom!=null||block.attrs?.first===false?li.rest:li.first,shift=Math.min(first,li.rest);return {shift,right:li.right,first:first-shift,rest:li.rest-shift};}const own=block.attrs?.sourceData?.paragraphProperties?.indents||{},style=block.attrs?.sourceData?.documentStyle?.indents||{};
-  // The style's indents stand where the paragraph states none (#96). first-line and hanging are one property in w:ind, so the
-  // paragraph's own either one replaces the style's pair.
-  const firstOwn=own['first-line']!=null||own.hanging!=null,p={left:own.left??style.left,right:own.right??style.right,'first-line':firstOwn?own['first-line']:style['first-line'],hanging:firstOwn?own.hanging:style.hanging};
+ function paragraphIndent(block){const p=paragraphIndents(block.attrs?.sourceData),none={shift:0,right:0,first:0,rest:0};if(block.attrs?.context?.list){const li=block.attrs.listIndent;if(!li)return {...none,right:Number.isFinite(p.right)?p.right*96:0};const first=block.attrs?.clipFrom!=null||block.attrs?.first===false?li.rest:li.first,shift=Math.min(first,li.rest);return {shift,right:li.right,first:first-shift,rest:li.rest-shift};}
   if(Object.values(p).every(v=>v==null))return none;
   const px=v=>Number.isFinite(v)?v*96:0,left=px(p.left),first=block.attrs?.clipFrom!=null||block.attrs?.first===false?0:px(p['first-line'])-px(p.hanging),shift=Math.min(left,left+first);
   // A negative start or right indent runs into the margin, as Word draws it (#83).

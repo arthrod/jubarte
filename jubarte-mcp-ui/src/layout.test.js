@@ -8,7 +8,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { parseJubarte } from "../reader/jubarte.mjs";
 
-let mountPagination;
+let mountPagination, buildSnapshot, applyListGeometry;
 beforeAll(async () => {
   globalThis.ResizeObserver ??= class {
     observe() {}
@@ -16,7 +16,7 @@ beforeAll(async () => {
     disconnect() {}
   };
   HTMLCanvasElement.prototype.getContext = () => null;
-  ({ mountPagination } = await import("../reader/pagination.js"));
+  ({ mountPagination, buildSnapshot, applyListGeometry } = await import("../reader/pagination.js"));
 });
 
 const compose = (markdown, options) => {
@@ -602,6 +602,85 @@ describe("paragraph indents are Word's w:ind (#63)", () => {
     expect(markers[0]).toBeCloseTo(0.4924 * 96, 0);
     expect(markers[1]).toBeCloseTo(24, 0);
     done();
+  });
+  it.each(["**lead**", "*lead*", "`lead`"])("K166: inline %s leaves the list marker font and tab unchanged", (lead) => {
+    // Premirror exposes measureSnapshot, but no font-measurement test utility.
+    // This in-memory implementation makes a changed marker face cross a tab stop.
+    const runtime = {
+      measureSnapshot(snapshot) {
+        return { ...snapshot, measuredRuns: Object.fromEntries(snapshot.blocks.flatMap((b) =>
+          b.runs.map((r) => [r.id, { widthPx: /700|italic|JetBrains/.test(r.font) ? 50 : 20 }]),
+        )) };
+      },
+    };
+    const marker = (text, style = "Calibri 11pt") => {
+      const snapshot = buildSnapshot(parseJubarte(
+        `${header(`styles:\n  Normal: ${style}\n`)}<!-- p0 Normal, left 0.5in, hanging 0.25in, num "1." -->\n1. ${text} rest\n`,
+      ));
+      applyListGeometry(snapshot, runtime);
+      return snapshot.blocks.find((b) => b.attrs.context?.list).attrs;
+    };
+    const plain = marker("lead"), marked = marker(lead);
+    expect(plain.markerGeometry.width).toBe(20);
+    expect(plain.listIndent.first).toBe(48);
+    expect(marked.markerGeometry).toEqual(plain.markerGeometry);
+    expect(marked.listIndent).toEqual(plain.listIndent);
+    // Paragraph formatting still controls the marker independently of inline marks.
+    const styled = marker("lead", "Arial bold italic 14pt");
+    expect(styled.markerGeometry.font).toContain('italic 700');
+    expect(styled.markerGeometry.font).toContain('Arial');
+    expect(styled.markerGeometry.font).toContain(`${14 * 4 / 3}px`);
+    expect(styled.markerGeometry.width).toBe(50);
+    expect(styled.listIndent.first).toBe(96);
+  });
+  it("K167: a right-only list indent narrows wrapping without changing default left geometry", () => {
+    const render = (right) => compose(
+      `${header()}<!-- p0${right ? ', right 1in' : ''}, num "1." -->\n1. ${words("rightlist")}\n`,
+    );
+    const plain = render(false), narrow = render(true);
+    try {
+      const block = (view) => view.composed.snapshot.blocks.find((b) => b.attrs.context?.list);
+      const drawn = (view) => view.composed.layout.pages.flatMap((p) => p.frames.flatMap((f) =>
+        f.fragments.filter((f) => f.blockId === block(view).id).flatMap((f) => f.lines),
+      ));
+      const edge = (view) => Math.max(...drawn(view).flatMap((l) =>
+        l.runs.filter((r) => r.text.trim()).map((r) => r.x + r.width),
+      ));
+      const limit = contentWidth(narrow.composed.layout.pages[0]) - 96;
+      expect(edge(narrow)).toBeLessThanOrEqual(limit + 1);
+      expect(edge(plain)).toBeGreaterThan(limit);
+      expect(drawn(narrow).length).toBeGreaterThan(drawn(plain).length);
+      expect(block(narrow).attrs.markerGeometry).toEqual(block(plain).attrs.markerGeometry);
+      expect(lines(narrow.composed, "rightlist")).toEqual(
+        Array(drawn(narrow).length).fill(lines(plain.composed, "rightlist")[0]),
+      );
+    } finally { plain.done(); narrow.done(); }
+  });
+  it.each([
+    ["", "left 1in, hanging 0.5in, right 0.25in", 48, 96, 96],
+    [", left 2in", "left 2in, hanging 0.5in, right 0.25in", 144, 192, 192],
+    [", first-line 0.25in", "left 1in, first-line 0.25in, right 0.25in", 120, 144, 96],
+    [", hanging 0in, right 0in", "left 1in, hanging 0in, right 0in", 96, 144, 96],
+  ])("K168: parsed list style indents match direct indents with own overrides %s", (own, direct, label, first, rest) => {
+    const styles = "styles:\n  Normal: Calibri 11pt\n  List: Calibri 11pt, indent 1in, hanging 0.5in, right 0.25in\n";
+    const styled = compose(`${header(styles)}<!-- p0 List${own}, num "1." -->\n1. ${words("stylelist")}\n`);
+    const explicit = compose(`${header(styles)}<!-- p0 Normal, ${direct}, num "1." -->\n1. ${words("stylelist")}\n`);
+    try {
+      const attrs = (view) => view.composed.snapshot.blocks.find((b) => b.attrs.context?.list).attrs;
+      expect(attrs(styled).sourceData.documentStyle.indents).toEqual({left: 1, hanging: 0.5, right: 0.25});
+      expect(attrs(styled).listIndent).toEqual(attrs(explicit).listIndent);
+      expect(attrs(styled).markerGeometry).toEqual(attrs(explicit).markerGeometry);
+      expect(attrs(styled).markerGeometry.left).toBe(label);
+      const starts = lines(styled.composed, "stylelist");
+      expect(starts.length).toBeGreaterThan(1);
+      expect(starts[0]).toBe(first);
+      expect(starts[1]).toBe(rest);
+      expect(starts).toEqual(lines(explicit.composed, "stylelist"));
+      const drawn = (view) => view.composed.layout.pages.flatMap((p) => p.frames.flatMap((f) =>
+        f.fragments.flatMap((f) => f.lines.flatMap((l) => l.runs.map((r) => [r.text, r.x, r.width]))),
+      ));
+      expect(drawn(styled)).toEqual(drawn(explicit));
+    } finally { styled.done(); explicit.done(); }
   });
   it("a manual line break continues the paragraph: the first-line indent applies once (#66)", () => {
     const { composed, done } = compose(
