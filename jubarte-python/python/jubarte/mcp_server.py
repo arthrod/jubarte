@@ -19,6 +19,7 @@ import hashlib
 import json
 import multiprocessing as _mp
 import os
+import pickle
 import re
 import stat
 import sys
@@ -195,6 +196,26 @@ def _deadline_message(name: str, deadline: float) -> str:
     return f"{name} took longer than {secs} s; very long paragraphs are slow, see issue #189"
 
 
+def _reply_cap_bytes() -> int:
+    """Max serialized reply bytes a worker sends (env override)."""
+    try:
+        return max(1, int(os.environ.get("JUBARTE_MCP_MAX_REPLY_BYTES", str(64 * 1024 * 1024))))
+    except (TypeError, ValueError):
+        return 64 * 1024 * 1024
+
+
+# Headroom past the cap for the reply tuple framing; the parent reads at
+# most cap + margin bytes, so an oversized reply is a tool error, never an
+# unbounded allocation.
+_REPLY_MARGIN = 1024 * 1024
+
+
+def _reply_too_large_message(cap: int) -> str:
+    mib = cap / (1024 * 1024)
+    size = f"{mib:g} MiB" if mib >= 1 else f"{cap} bytes"
+    return f"engine worker reply exceeded the {size} reply budget; use a smaller document"
+
+
 def _engine_plain(value: Any) -> Any:
     """Dataclasses, tuples and lists as JSON-ready plain data (worker side)."""
     if hasattr(value, "__dataclass_fields__"):
@@ -208,6 +229,7 @@ def _engine_plain(value: Any) -> Any:
 
 def _engine_worker_main(conn: Any) -> None:
     """Long-lived engine worker: run ops, return plain data. Never raises."""
+    import pickle as _pickle
     import threading as _threading
     import time as _time
 
@@ -226,6 +248,13 @@ def _engine_worker_main(conn: Any) -> None:
         os._exit(1)
 
     _threading.Thread(target=_watch_parent, daemon=True).start()
+    def _send(seq: Any, ok: bool, payload: Any) -> None:
+        cap = _reply_cap_bytes()
+        raw = _pickle.dumps((seq, ok, payload))
+        if len(raw) > cap:
+            raw = _pickle.dumps((seq, False, _reply_too_large_message(cap)))
+        conn.send_bytes(raw)
+
     try:
         from . import _native
         from .document import Document
@@ -235,7 +264,7 @@ def _engine_worker_main(conn: Any) -> None:
                 seq, _op, _args, _kwargs = conn.recv()
             except EOFError:
                 return
-            conn.send((seq, False, f"engine worker failed to start: {exc}"))
+            _send(seq, False, f"engine worker failed to start: {exc}")
         return
     while True:
         try:
@@ -248,38 +277,38 @@ def _engine_worker_main(conn: Any) -> None:
                 md, warnings = _native.read_view(
                     rebuilt, source=source, page_markers=page_markers, track_changes=track
                 )
-                conn.send((seq, True, (md, list(warnings))))
+                _send(seq, True, (md, list(warnings)))
             elif op == "inspect":
                 (rebuilt,) = args
-                conn.send((seq, True, json.loads(Document(rebuilt).inspect_json())))
+                _send(seq, True, json.loads(Document(rebuilt).inspect_json()))
             elif op == "changes":
                 (rebuilt, name) = args
-                conn.send((seq, True, _engine_plain(Document(rebuilt, name).changes())))
+                _send(seq, True, _engine_plain(Document(rebuilt, name).changes()))
             elif op == "comments":
                 (rebuilt, name) = args
-                conn.send((seq, True, _engine_plain(Document(rebuilt, name).comments())))
+                _send(seq, True, _engine_plain(Document(rebuilt, name).comments()))
             elif op == "audit":
                 rebuilt, name, rules = args
-                conn.send((seq, True, _engine_plain(Document(rebuilt, name).audit(rules=rules))))
+                _send(seq, True, _engine_plain(Document(rebuilt, name).audit(rules=rules)))
             elif op == "validate":
                 (rebuilt, name) = args
-                conn.send((seq, True, _engine_plain(Document(rebuilt, name).validate())))
+                _send(seq, True, _engine_plain(Document(rebuilt, name).validate()))
             elif op == "audit_tracked":
                 rebuilt, name, original_bytes, author = args
                 base = Document(original_bytes)
                 findings = Document(rebuilt, name).audit_tracked(base, author=author)
-                conn.send((seq, True, _engine_plain(findings)))
+                _send(seq, True, _engine_plain(findings))
             elif op == "validate_run":
                 rebuilt, rules, original_bytes, author = args
                 jsonl, text, failed = _native.validate_run(
                     rebuilt, rules=rules, original=original_bytes, author=author
                 )
-                conn.send((seq, True, (jsonl, text, bool(failed))))
+                _send(seq, True, (jsonl, text, bool(failed)))
             else:
-                conn.send((seq, False, f"unknown engine op {op!r}"))
+                _send(seq, False, f"unknown engine op {op!r}")
         except Exception as exc:
             try:
-                conn.send((seq, False, f"{type(exc).__name__}: {exc}"))
+                _send(seq, False, f"{type(exc).__name__}: {exc}")
             except Exception:
                 return
 
@@ -526,11 +555,23 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
                 _drop_worker_locked(proc, conn)
             raise ToolError(f"{name} engine worker crashed")
     try:
-        got_seq, ok, payload = conn.recv()
+        cap = _reply_cap_bytes()
+        raw = conn.recv_bytes(maxlength=cap + _REPLY_MARGIN)
     except Exception as exc:
         with _WORKER_LOCK:
             _drop_worker_locked(proc, conn)
         raise ToolError(f"{name} engine worker failed: {exc}") from exc
+    try:
+        got_seq, ok, payload = pickle.loads(raw)
+    except Exception as exc:
+        with _WORKER_LOCK:
+            _drop_worker_locked(proc, conn)
+        raise ToolError(f"{name} engine worker failed: {exc}") from exc
+    if time.monotonic() > end:
+        # The deadline covers the whole call: poll, read, and decode.
+        with _WORKER_LOCK:
+            _drop_worker_locked(proc, conn)
+        raise ToolError(_deadline_message(name, deadline))
     if got_seq != seq:
         with _WORKER_LOCK:
             _drop_worker_locked(proc, conn)

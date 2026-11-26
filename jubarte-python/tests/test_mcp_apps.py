@@ -2383,3 +2383,29 @@ def test_r7_concurrent_small_not_blocked(tmp_path: Path, monkeypatch: pytest.Mon
     assert results["slow"]["err"] is True, results
     assert "5 s" in str(results["slow"]["head"]), results
     assert wall < 8, results
+
+
+@pytest.mark.integration
+def test_r7_oversized_reply_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 3: a reply past JUBARTE_MCP_MAX_REPLY_BYTES is a tool error."""
+    import jubarte.mcp_server as _server
+
+    (tmp_path / "big.docx").write_bytes(make_document("x" * 5000))
+    (tmp_path / "small.docx").write_bytes(make_document("hi"))
+    with _within():
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        monkeypatch.setenv("JUBARTE_MCP_MAX_REPLY_BYTES", "1024")
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        (bad,) = call(tmp_path, ("docx_text", {"path": "big.docx"}))
+        assert bad.is_error, bad.content
+        assert "reply" in bad.content[0].text.lower(), bad.content[0].text[:200]
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
+        monkeypatch.delenv("JUBARTE_MCP_MAX_REPLY_BYTES", raising=False)
+        (good,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+        assert not good.is_error, good.content[0].text[:200]
+        assert "hi" in good.content[0].text
+        with _server._WORKER_LOCK:
+            _server._stop_all_locked()
