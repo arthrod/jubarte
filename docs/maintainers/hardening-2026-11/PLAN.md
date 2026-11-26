@@ -50,7 +50,7 @@ Tick a row when the layer is green, reviewed, and its issue is closed.
 - [ ] Check the open branches that touch the same code, before their layers start:
   - [ ] `compare/gridcol-no-width` (worktree `.scratch/wt-gridcol`) overlaps FIN4 (`w:gridCol` with no `w:w`) in Task 8A. Merge it first or fold it in, but don't fix it twice.
   - [ ] The `compare/word-windows*` stack (headers and footers, #153–#156) touches the story handling that FIN1's header case needs in Task 8A. Rebase Task 8A on top of it once it merges.
-- [ ] Arthur creates the trusted-publisher entries on crates.io and PyPI. Task 2 needs them; there is no OIDC publishing without them.
+- [x] ~~Arthur creates the trusted-publisher entries~~ Obsolete: OIDC publishing exists since #1642 (corrected 2026-11-25).
 - [ ] Reviewer K (grok) needs its xai OAuth fixed. Until then, the layers assigned "K, or G" go to G.
 - [ ] Create the stack: `gh stack init` on `main`, with layer names `harden/<nn>-<slug>` as listed in each task.
 
@@ -157,22 +157,24 @@ Under the "Word valid" definition, each check passes when `open file.docx` shows
 
 ### Task 2: Release and CI supply chain (SC2, SC3, SC4)
 
+> **Superseded 2026-11-25 by `SECURITY_MIN_PLAN.md` (L2, L3).** Kept for history.
+
 **Files:**
 - `.github/workflows/ci.yml`: PR jobs move to GitHub-hosted runners, or to an ephemeral runner label that is never used for publishing.
 - `.github/workflows/release.yml`, three changes:
   - `cargo install zipsign --locked` goes in a separate step with no secrets in its env, and the signing step only runs the installed binary.
   - Images are pinned to `@sha256:` digests.
-  - The publish jobs run on hosted runners with OIDC trusted publishing for crates.io and PyPI. This also removes the long-lived token from the job env, which brings it in line with CLAUDE.md.
+  - ~~The publish jobs run on hosted runners with OIDC trusted publishing~~ Already true since #1642 (corrected 2026-11-25). Superseded by SECURITY_MIN_PLAN.md L2/L3.
 - `scripts/ci_policy.py`: a static check of the workflows.
 
 **Acceptance criteria:**
 - [ ] **AC1:** No job that `pull_request` can trigger shares a runner label with `publish-*` or `release` jobs. Measure: `uv run scripts/ci_policy.py runners` exits 0. It exits 1 on `main` today.
 - [ ] **AC2:** No step that has `ZIPSIGN_PRIVATE_KEY` (or any `secrets.*`) in its env runs `cargo install`, `cargo build`, `pip install` or `pnpm install`. Measure: `ci_policy.py secrets-in-build` exits 0.
 - [ ] **AC3:** Every `image:` and `container:` reference is digest-pinned. Measure: `ci_policy.py digests` exits 0.
-- [ ] **AC4:** The publish jobs use `id-token: write` with no `CARGO_REGISTRY_TOKEN` and no `PYPI_TOKEN`. Measure: `ci_policy.py oidc` exits 0.
+- [ ] ~~**AC4:** OIDC publishing~~ Obsolete: already in place (#1642).
 - [ ] **AC5:** The workflows still parse. Measure: `actionlint` exits 0.
 
-**Note for Arthur:** the OIDC trusted-publisher entries must be created on crates.io and PyPI by you. That step can't be done from here.
+~~**Note for Arthur:** trusted-publisher entries~~ Obsolete: they exist (#1642).
 
 **Checklist:**
 - [ ] Issue filed on `arthrod/jubarte`; the body's **first line** is `@coderabbitai plan`
@@ -191,6 +193,8 @@ Under the "Word valid" definition, each check passes when `open file.docx` shows
 ---
 
 ### Task 3: Self-update verifies signatures and bounds downloads (SC1, F11, F12)
+
+> **SC1 part superseded 2026-11-25 by `SECURITY_MIN_PLAN.md` (L1, L4, A1–A6).** F11/F12 stay here as hardening.
 
 **Files:**
 - `crates/jubarte-cli/src/update.rs`:
