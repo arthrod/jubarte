@@ -61,7 +61,11 @@ stand-ins. Above 8 MiB of XML `docx_text` omits the page markers (a
 notice in its answer says so) but returns the full text: page layout
 for the markers is the slow part, measured near 1 s per MiB of XML on
 ordinary multi-paragraph prose. A refused document must be made smaller outside these MCP
-tools; switching read tools does not bypass admission.
+tools; switching read tools does not bypass admission. `docx_audit`
+scales with its XML input (683 KiB of text took 45 s), so it has its own
+smaller XML budget of 256 KiB and answers within about 10 s; its refusal
+names the limit. `docx_inspect` answers are bounded to 1 MiB of
+serialized JSON (a normal picture fixture returns 170 KiB).
 
 Automatic discovery uses descriptor-relative, no-follow directory traversal
 where available. Otherwise it scans by path, checking each folder's identity

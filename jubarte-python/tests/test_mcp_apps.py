@@ -1623,3 +1623,67 @@ def test_r4_text_drops_page_markers_above_threshold(tmp_path: Path, monkeypatch:
     assert "<!-- page " not in text
     assert server._image_stand_ins(expect) in text
     assert text.count("ordinary text") == expect.count("ordinary text")
+
+
+@pytest.mark.integration
+def test_r4_every_read_tool_refuses_huge_package_quickly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 4: the 36 MB text package is refused in under 5 s by every read tool."""
+    from zipfile import ZIP_DEFLATED
+
+    raw = make_document("ordinary text " * 2_600_000)
+    data = BytesIO()
+    with ZipFile(BytesIO(raw)) as source, ZipFile(data, "w", ZIP_DEFLATED) as dest:
+        for info in source.infolist():
+            dest.writestr(info.filename, source.read(info))
+    (tmp_path / "large.docx").write_bytes(data.getvalue())
+    calls: list[str] = []
+
+    def read_view(*args: object, **kwargs: object) -> tuple[str, list[str]]:
+        calls.append("read_view")
+        return "small", []
+
+    monkeypatch.setattr(_native, "read_view", read_view)
+    import time as _time
+
+    tools = [
+        "docx_text",
+        "docx_view",
+        "docx_preview",
+        "docx_changes",
+        "docx_comments",
+        "docx_validate",
+        "docx_audit",
+        "docx_inspect",
+    ]
+    start = _time.monotonic()
+    with _within():
+        results = call(tmp_path, *[(t, {"path": "large.docx"}) for t in tools])
+    elapsed = _time.monotonic() - start
+    assert elapsed < 5, elapsed
+    for tool, result in zip(tools, results):
+        assert result.is_error, (tool, result.content[0].text[:200] if result.content else result)
+        assert "too large" in result.content[0].text, (tool, result.content[0].text[:200])
+    assert calls == []
+
+
+@pytest.mark.integration
+def test_r4_audit_budget_names_the_limit(tmp_path: Path) -> None:
+    """Finding 4: the audit refusal names its smaller budget."""
+    raw = make_document("ordinary text " * 50_000)
+    (tmp_path / "a.docx").write_bytes(raw)
+    (result,) = call(tmp_path, ("docx_audit", {"path": "a.docx"}))
+    assert result.is_error and "too large" in result.content[0].text
+    assert "audit" in result.content[0].text.lower()
+
+
+@pytest.mark.integration
+def test_r4_inspect_response_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 4: docx_inspect answers are bounded with clear wording."""
+    (tmp_path / "s.docx").write_bytes(make_document("small"))
+    (ok,) = call(tmp_path, ("docx_inspect", {"path": "s.docx"}))
+    assert not ok.is_error
+    fixture_size = len(server.json.dumps(ok.structured_content).encode())
+    assert fixture_size < server._INSPECT_LIMIT
+    monkeypatch.setattr(server, "_INSPECT_LIMIT", fixture_size - 1, raising=False)
+    (refused,) = call(tmp_path, ("docx_inspect", {"path": "s.docx"}))
+    assert refused.is_error and "too large" in refused.content[0].text

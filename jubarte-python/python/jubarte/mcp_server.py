@@ -105,6 +105,10 @@ _PREVIEW_COMPRESSED_LIMIT = 64 * 1024 * 1024
 _PREVIEW_XML_LIMIT = 32 * 1024 * 1024
 _PREVIEW_BINARY_LIMIT = 1024 * 1024 * 1024
 _PREVIEW_ENTRIES = 4096
+# docx_audit scales with its XML input (683 KiB of text took 45 s); it gets
+# its own smaller XML budget so that it answers within about 10 s
+# (10 KiB of text took 1.5 s, 210 KiB 3.3 s, 280 KiB 6.4 s, 350 KiB 10.5 s).
+_AUDIT_XML_LIMIT = 256 * 1024
 # docx_text's page markers come from the full page-layout pass, whose cost
 # grows with the XML input. Measured on ordinary multi-paragraph prose
 # (500-word paragraphs): 1.0 MiB of XML reads in 1.1 s with markers and
@@ -116,6 +120,9 @@ _PREVIEW_ENTRIES = 4096
 # 55 s unmarked and 53 s marked -- so the big-text tests use ordinary
 # multi-paragraph documents.)
 _TEXT_PAGE_MARKER_LIMIT = 8 * 1024 * 1024
+# docx_inspect's serialized JSON for a normal picture fixture is 170 KiB;
+# bound it well above that but far below a whole-document dump.
+_INSPECT_LIMIT = 1024 * 1024
 # A picture's reference definition as the engine writes it. The card draws a
 # picture as a chip whose tooltip is this address, so it is sent its type and
 # size, not its bytes (a document's pictures can pass the limit alone).
@@ -700,7 +707,15 @@ def build_server(*, root: Path) -> MCPServer:
         doc = load(path)
         p = contained(path)
         data = doc.to_bytes()
-        rebuilt, xml_total = _admitted_view(data, p.name, xml_limit)
+        try:
+            rebuilt, xml_total = _admitted_view(data, p.name, xml_limit)
+        except ToolError as exc:
+            if xml_limit == _AUDIT_XML_LIMIT and "too large" in str(exc):
+                raise ToolError(
+                    f"{p.name} is too large to audit through MCP "
+                    f"(audit XML budget {_AUDIT_XML_LIMIT // 1024} KiB); use a smaller document"
+                ) from exc
+            raise
         return p, rebuilt, data, xml_total
 
     @mcp.tool(annotations=_READ)
@@ -736,8 +751,14 @@ def build_server(*, root: Path) -> MCPServer:
     @mcp.tool(annotations=_READ)
     def docx_inspect(path: str) -> dict[str, Any]:
         """The engine snapshot: summary, paragraphs with ids, styles, runs and limitations, stories."""
-        doc = load(path)
-        return json.loads(engine(doc.inspect_json))
+        p, rebuilt, _data, _xml_total = admitted(path)
+        snapshot = json.loads(engine(lambda: Document(rebuilt, p.name).inspect_json()))
+        if len(json.dumps(snapshot, ensure_ascii=False).encode()) > _INSPECT_LIMIT:
+            raise ToolError(
+                f"{p.name} is too large to inspect through MCP "
+                f"(inspect response budget {_INSPECT_LIMIT // 1024} KiB); use a smaller document"
+            )
+        return snapshot
 
     @mcp.tool(annotations=_WRITE, meta=_CARD_MODEL_ONLY)
     def docx_edit(
@@ -871,8 +892,8 @@ def build_server(*, root: Path) -> MCPServer:
     @mcp.tool(annotations=_READ)
     def docx_changes(path: str) -> list[dict[str, Any]]:
         """Every tracked change in path, with the id docx_accept and docx_reject select by."""
-        doc = load(path)
-        return _plain(engine(doc.changes))
+        p, rebuilt, _data, _xml_total = admitted(path)
+        return _plain(engine(Document(rebuilt, p.name).changes))
 
     def resolve(
         action: str,
@@ -923,7 +944,8 @@ def build_server(*, root: Path) -> MCPServer:
         path: str, original: str | None = None, author: str | None = None, rules: list[str] | None = None
     ) -> list[dict[str, Any]]:
         """Findings in one shape (code, set, severity, part, location, ref, message, word_fatal, repairable; ref is the short id the CLI prints for location). By default the Word-validity set: what would make Word refuse or repair path. With original and author, also the edits set: every edit against original must be a tracked change by author. rules picks sets (word, edits, a11y, style, structure) or audit codes."""
-        doc = load(path)
+        p, rebuilt, _data, _xml_total = admitted(path)
+        doc = Document(rebuilt, p.name)
         base = load(original) if original is not None else None
         if not hasattr(Document, "validate"):
             raise missing("validate")
@@ -938,7 +960,7 @@ def build_server(*, root: Path) -> MCPServer:
 
         jsonl, _text, _failed = engine(
             lambda: _native.validate_run(
-                doc.to_bytes(), rules=rules, original=None if base is None else base.to_bytes(), author=author
+                rebuilt, rules=rules, original=None if base is None else base.to_bytes(), author=author
             )
         )
         return [json.loads(line) for line in jsonl.splitlines()]
@@ -946,7 +968,8 @@ def build_server(*, root: Path) -> MCPServer:
     @mcp.tool(annotations=_READ)
     def docx_comments(path: str) -> list[dict[str, Any]]:
         """Comment records in path: id, author, date, anchor and text."""
-        doc = load(path)
+        p, rebuilt, _data, _xml_total = admitted(path)
+        doc = Document(rebuilt, p.name)
         if not hasattr(Document, "comments"):
             raise missing("comments")
         return _plain(engine(doc.comments))
@@ -954,7 +977,8 @@ def build_server(*, root: Path) -> MCPServer:
     @mcp.tool(annotations=_READ)
     def docx_audit(path: str, rules: list[str] | None = None) -> list[dict[str, Any]]:
         """Accessibility, style and structure findings for path, each with its paragraph id; rules names rule sets (a11y, style, structure) or codes (default: every rule)."""
-        doc = load(path)
+        p, rebuilt, _data, _xml_total = admitted(path, _AUDIT_XML_LIMIT)
+        doc = Document(rebuilt, p.name)
         if not hasattr(Document, "audit"):
             raise missing("audit")
         return _plain(engine(lambda: doc.audit(rules=rules)))
