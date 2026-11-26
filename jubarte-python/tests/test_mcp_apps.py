@@ -2232,9 +2232,7 @@ def _r7_probe_source(tmpdir: str, slow_name: str = "slow.docx") -> str:
         "    (tmp / 's.docx').write_bytes(tma.make_document('hi'))\n"
         "    tma.call(tmp, ('docx_text', {'path': 's.docx'}))\n"
         "    import jubarte.mcp_server as _s\n"
-        "    with _s._WORKER_LOCK:\n"
-        "        _p = _s._WORKER_PROC\n"
-        "        pids = [_p.pid] if _p is not None else []\n"
+        "    pids = _s._worker_pids()\n"
         "    print(json.dumps({'pids': pids}), flush=True)\n"
         "    def go():\n"
         "        try:\n"
@@ -2330,3 +2328,58 @@ def test_r7_sigkill_parent_no_orphan(tmp_path: Path) -> None:
     with _within():
         out = _r7_run_probe(tmp_path, "SIGKILL")
     assert out["alive_after_3s"] == [], out
+
+
+@pytest.mark.integration
+def test_r7_concurrent_small_not_blocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Finding 2: a slow call does not head-of-line block a small one."""
+    import threading as _threading
+    import time as _time
+    from xml.sax.saxutils import escape as _escape
+
+    monkeypatch.setenv("JUBARTE_MCP_DEADLINE_S", "5")
+    monkeypatch.delenv("JUBARTE_MCP_WORKERS", raising=False)
+    t = _escape("word " * (1024 * 1024 // 5))
+    (tmp_path / "slow.docx").write_bytes(
+        package(f"<w:p><w:pPr/><w:r><w:t>{t}</w:t></w:r></w:p>")
+    )
+    (tmp_path / "small.docx").write_bytes(make_document("hello"))
+    with _within():
+        # Warm the pool so the timer measures the deadline, not the spawn.
+        (warmed,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+        assert not warmed.is_error, warmed.content[0].text[:200]
+        results: dict[str, dict[str, object]] = {}
+
+        def run_slow() -> None:
+            start = _time.monotonic()
+            (result,) = call(tmp_path, ("docx_text", {"path": "slow.docx"}))
+            results["slow"] = {
+                "elapsed": round(_time.monotonic() - start, 3),
+                "err": result.is_error,
+                "head": result.content[0].text[:100],
+            }
+
+        def run_small() -> None:
+            _time.sleep(0.3)
+            start = _time.monotonic()
+            (result,) = call(tmp_path, ("docx_text", {"path": "small.docx"}))
+            results["small"] = {
+                "elapsed": round(_time.monotonic() - start, 3),
+                "err": result.is_error,
+                "head": result.content[0].text[:60],
+            }
+
+        slow_th = _threading.Thread(target=run_slow)
+        small_th = _threading.Thread(target=run_small)
+        wall_start = _time.monotonic()
+        slow_th.start()
+        small_th.start()
+        slow_th.join(40)
+        small_th.join(40)
+        wall = round(_time.monotonic() - wall_start, 3)
+        assert not slow_th.is_alive() and not small_th.is_alive(), results
+    assert results["small"]["err"] is False, results
+    assert float(results["small"]["elapsed"]) < 2, results
+    assert results["slow"]["err"] is True, results
+    assert "5 s" in str(results["slow"]["head"]), results
+    assert wall < 8, results

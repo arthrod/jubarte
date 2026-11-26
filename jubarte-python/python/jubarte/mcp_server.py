@@ -286,14 +286,27 @@ def _engine_worker_main(conn: Any) -> None:
 
 _CTX = _mp.get_context("spawn")
 _WORKER_LOCK = threading.Lock()
-_WORKER_PROC: Any = None
-_WORKER_CONN: Any = None
+_POOL_COND = threading.Condition(_WORKER_LOCK)
+# Idle (proc, conn) pairs and the number of live workers (idle + checked
+# out). A call takes an idle worker, starts one if the pool has room, or
+# waits for one. A deadline kill drops only the worker it killed.
+_POOL_IDLE: list[tuple[Any, Any]] = []
+_POOL_TOTAL = 0
+_POOL_ALL: set[Any] = set()
 _WORKER_SEQ = 0
 _SHUTDOWN_INSTALLED = False
 
 
+def _pool_size() -> int:
+    """Worker count from `JUBARTE_MCP_WORKERS` (default 2, minimum 1)."""
+    try:
+        return max(1, int(os.environ.get("JUBARTE_MCP_WORKERS", "2")))
+    except (TypeError, ValueError):
+        return 2
+
+
 def _install_shutdown_hooks() -> None:
-    """Kill the worker on clean shutdown and on SIGTERM (finding 1)."""
+    """Kill the workers on clean shutdown and on SIGTERM (finding 1)."""
     global _SHUTDOWN_INSTALLED
     if _SHUTDOWN_INSTALLED:
         return
@@ -304,7 +317,7 @@ def _install_shutdown_hooks() -> None:
     def _shutdown() -> None:
         with contextlib.suppress(Exception):
             with _WORKER_LOCK:
-                _stop_worker_locked()
+                _stop_all_locked()
 
     with contextlib.suppress(Exception):
         atexit.register(_shutdown)
@@ -319,7 +332,7 @@ def _install_shutdown_hooks() -> None:
     def _on_sigterm(signum: Any, frame: Any) -> None:
         with contextlib.suppress(Exception):
             with _WORKER_LOCK:
-                _stop_worker_locked()
+                _stop_all_locked()
         # Re-raise the default behaviour: terminate with SIGTERM.
         with contextlib.suppress(Exception):
             _signal.signal(_signal.SIGTERM, _signal.SIG_DFL)
@@ -331,24 +344,10 @@ def _install_shutdown_hooks() -> None:
         _signal.signal(_signal.SIGTERM, _on_sigterm)
 
 
-def _ensure_worker_locked() -> Any:
-    """The live worker connection, starting one lazily (lock held)."""
+def _spawn_worker_locked() -> tuple[Any, Any]:
+    """Start one worker and count it (lock held)."""
+    global _POOL_TOTAL
     _install_shutdown_hooks()
-    global _WORKER_PROC, _WORKER_CONN
-    if _WORKER_PROC is not None and _WORKER_PROC.is_alive() and _WORKER_CONN is not None:
-        return _WORKER_CONN
-    # Drop any dead worker without blocking.
-    if _WORKER_PROC is not None:
-        try:
-            _WORKER_PROC.terminate()
-        except Exception:
-            pass
-        try:
-            _WORKER_PROC.join(timeout=1)
-        except Exception:
-            pass
-        _WORKER_PROC = None
-        _WORKER_CONN = None
     parent, child = _CTX.Pipe(duplex=True)
     proc = _CTX.Process(target=_engine_worker_main, args=(child,), daemon=True)
     proc.start()
@@ -357,107 +356,194 @@ def _ensure_worker_locked() -> Any:
         child.close()
     except Exception:
         pass
-    _WORKER_PROC = proc
-    _WORKER_CONN = parent
-    return parent
+    _POOL_TOTAL += 1
+    _POOL_ALL.add(proc)
+    return proc, parent
+
+
+def _drop_worker_locked(proc: Any, conn: Any) -> None:
+    """Kill one worker and stop counting it; only its own call pays (lock held)."""
+    global _POOL_TOTAL
+    if conn is not None:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    if proc is not None:
+        try:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=1)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=1)
+        except Exception:
+            pass
+        _POOL_ALL.discard(proc)
+        _POOL_TOTAL = max(0, _POOL_TOTAL - 1)
+    _POOL_COND.notify_all()
+
+
+def _release_worker_locked(proc: Any, conn: Any) -> None:
+    """Return a healthy worker to the idle pool (lock held)."""
+    try:
+        alive = proc.is_alive() if proc is not None else False
+    except Exception:
+        alive = False
+    if alive and conn is not None:
+        _POOL_IDLE.append((proc, conn))
+        _POOL_COND.notify_all()
+    else:
+        _drop_worker_locked(proc, conn)
+
+
+def _stop_all_locked() -> None:
+    """Kill every idle worker; checked-out ones die with their call (lock held)."""
+    while _POOL_IDLE:
+        proc, conn = _POOL_IDLE.pop()
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+        if proc is not None:
+            try:
+                if proc.is_alive():
+                    proc.terminate()
+            except Exception:
+                pass
+            try:
+                proc.join(timeout=1)
+                if proc.is_alive():
+                    proc.kill()
+                    proc.join(timeout=1)
+            except Exception:
+                pass
+            _POOL_ALL.discard(proc)
+    global _POOL_TOTAL
+    _POOL_TOTAL = len(_POOL_ALL)
 
 
 def _stop_worker_locked() -> None:
-    """Kill the worker; the next call starts a fresh one (lock held)."""
-    global _WORKER_PROC, _WORKER_CONN
-    if _WORKER_CONN is not None:
-        try:
-            _WORKER_CONN.close()
-        except Exception:
-            pass
-        _WORKER_CONN = None
-    if _WORKER_PROC is not None:
-        try:
-            if _WORKER_PROC.is_alive():
-                _WORKER_PROC.terminate()
-                _WORKER_PROC.join(timeout=1)
-                if _WORKER_PROC.is_alive():
-                    _WORKER_PROC.kill()
-                    _WORKER_PROC.join(timeout=1)
-        except Exception:
-            pass
-        _WORKER_PROC = None
+    """Kill the idle workers; the next call starts a fresh one (lock held)."""
+    _stop_all_locked()
 
 
 def _worker_pids() -> list[int]:
-    """Live worker pids (lock held or not; best effort)."""
+    """Live worker pids (best effort)."""
     with _WORKER_LOCK:
-        proc = _WORKER_PROC
-        if proc is None:
-            return []
-        try:
-            if proc.is_alive() and proc.pid:
-                return [int(proc.pid)]
-        except Exception:
-            pass
-        return []
+        pids: list[int] = []
+        for proc in list(_POOL_ALL):
+            try:
+                if proc.is_alive() and proc.pid:
+                    pids.append(int(proc.pid))
+            except Exception:
+                continue
+        return sorted(pids)
 
 
 def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
-    """Run one engine op in the worker, bounded by the deadline.
+    """Run one engine op in a pool worker, bounded by the deadline.
 
     Results cross the process boundary as plain data (bytes, str, dicts,
-    lists). A worker crash or timeout is a ToolError, never a hang.
+    lists). A worker crash or timeout is a ToolError, never a hang. A
+    deadline kill drops only the worker it killed; other calls keep
+    their workers.
     """
     deadline = _deadline_s()
+    end = time.monotonic() + deadline
+    desired = _pool_size()
+    # Take an idle worker, start one if the pool has room, or wait for one.
     with _WORKER_LOCK:
-        conn = _ensure_worker_locked()
-        global _WORKER_SEQ
-        _WORKER_SEQ += 1
-        seq = _WORKER_SEQ
-        try:
-            conn.send((seq, op, args, {}))
-        except Exception as exc:
-            _stop_worker_locked()
-            raise ToolError(f"{name} engine worker failed: {exc}") from exc
-        # Wait for the matching reply without hanging on a busy worker:
-        # poll in small slices so expiry kills the worker promptly.
-        end = time.monotonic() + deadline
+        proc: Any = None
+        conn: Any = None
         while True:
+            while _POOL_IDLE:
+                candidate_proc, candidate_conn = _POOL_IDLE.pop()
+                try:
+                    if candidate_proc.is_alive():
+                        proc, conn = candidate_proc, candidate_conn
+                        break
+                    candidate_conn.close()
+                except Exception:
+                    with contextlib.suppress(Exception):
+                        candidate_conn.close()
+                    continue
+                _POOL_ALL.discard(candidate_proc)
+                global _POOL_TOTAL
+                _POOL_TOTAL = max(0, _POOL_TOTAL - 1)
+            if proc is not None:
+                break
+            if _POOL_TOTAL < desired:
+                proc, conn = _spawn_worker_locked()
+                break
             remaining = end - time.monotonic()
             if remaining <= 0:
-                _stop_worker_locked()
                 raise ToolError(_deadline_message(name, deadline))
+            _POOL_COND.wait(timeout=min(remaining, 0.05))
+    global _WORKER_SEQ
+    _WORKER_SEQ += 1
+    seq = _WORKER_SEQ
+    try:
+        conn.send((seq, op, args, {}))
+    except Exception as exc:
+        with _WORKER_LOCK:
+            _drop_worker_locked(proc, conn)
+        raise ToolError(f"{name} engine worker failed: {exc}") from exc
+    # Wait for the matching reply without hanging on a busy worker:
+    # poll in small slices so expiry kills the worker promptly.
+    while True:
+        remaining = end - time.monotonic()
+        if remaining <= 0:
+            with _WORKER_LOCK:
+                _drop_worker_locked(proc, conn)
+            raise ToolError(_deadline_message(name, deadline))
+        try:
+            if conn.poll(min(remaining, 0.05)):
+                break
+        except Exception:
+            with _WORKER_LOCK:
+                _drop_worker_locked(proc, conn)
+            raise ToolError(_deadline_message(name, deadline))
+        # Nudge a dead worker so a crash surfaces as an error, not a hang.
+        try:
+            alive = proc.is_alive() if proc is not None else False
+        except Exception:
+            alive = False
+        try:
+            readable = conn.poll(0)
+        except Exception:
+            readable = False
+        if not alive and not readable:
+            # Give a crashing worker a moment to deliver its error.
+            time.sleep(0.05)
             try:
-                if conn.poll(min(remaining, 0.05)):
+                if conn.poll(0):
                     break
             except Exception:
-                _stop_worker_locked()
-                raise ToolError(_deadline_message(name, deadline))
-            # Nudge a dead worker so a crash surfaces as an error, not a hang.
-            proc = _WORKER_PROC
-            try:
-                alive = proc.is_alive() if proc is not None else False
-            except Exception:
-                alive = False
-            if not alive and not conn.poll(0):
-                # Give a crashing worker a moment to deliver its error.
-                time.sleep(0.05)
-                try:
-                    if conn.poll(0):
-                        break
-                except Exception:
-                    pass
-                _stop_worker_locked()
-                raise ToolError(f"{name} engine worker crashed")
-        try:
-            got_seq, ok, payload = conn.recv()
-        except Exception as exc:
-            _stop_worker_locked()
-            raise ToolError(f"{name} engine worker failed: {exc}") from exc
-        if got_seq != seq:
-            _stop_worker_locked()
-            raise ToolError(f"{name} engine worker failed: out-of-order reply")
-        if not ok:
-            # An engine refusal (e.g. invalid package) surfaces as a ToolError.
-            # Distinguish crashes from refusals only by message; both are errors.
-            raise ToolError(str(payload))
-        return payload
+                pass
+            with _WORKER_LOCK:
+                _drop_worker_locked(proc, conn)
+            raise ToolError(f"{name} engine worker crashed")
+    try:
+        got_seq, ok, payload = conn.recv()
+    except Exception as exc:
+        with _WORKER_LOCK:
+            _drop_worker_locked(proc, conn)
+        raise ToolError(f"{name} engine worker failed: {exc}") from exc
+    if got_seq != seq:
+        with _WORKER_LOCK:
+            _drop_worker_locked(proc, conn)
+        raise ToolError(f"{name} engine worker failed: out-of-order reply")
+    if not ok:
+        # An engine refusal (e.g. invalid package) surfaces as a ToolError;
+        # the worker is healthy and returns to the pool.
+        with _WORKER_LOCK:
+            _release_worker_locked(proc, conn)
+        raise ToolError(str(payload))
+    with _WORKER_LOCK:
+        _release_worker_locked(proc, conn)
+    return payload
 
 
 def _declared_is_xml(content_type: str) -> bool:
