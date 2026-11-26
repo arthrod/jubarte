@@ -1126,6 +1126,9 @@ describe("paragraphs take Word's line heights and spacing, not the 29px grid (#1
     );
     const flowed = at(composed, "FLOWED");
     expect(flowed.page).toBeGreaterThan(0);
+    const breaker = at(composed, "BREAKER");
+    expect(breaker.page).toBeGreaterThan(0);
+    expect(breaker.y).toBe(0);
     const sectioned = at(composed, "SECTIONED");
     expect(sectioned.y).toBeCloseTo(36 * PX, 2);
     done();
