@@ -14,6 +14,7 @@ Install with ``pip install 'jubarte-docx[mcp]'`` or run with
 from __future__ import annotations
 
 import argparse
+import collections
 import contextlib
 import hashlib
 import json
@@ -350,6 +351,10 @@ _WORKER_SEQ = 0
 # has not finished. Release and drop clear the owner first.
 _CALL_SEQ = 0
 _WORKER_OWNER: dict[Any, int] = {}
+# FIFO waiter tickets: later calls cannot overtake a queued one. Each
+# waiter appends a unique ticket; only the head ticket may take an idle
+# worker or a free spawn slot.
+_POOL_WAITERS: collections.deque[Any] = collections.deque()
 _SHUTDOWN_INSTALLED = False
 
 
@@ -606,38 +611,79 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
         _CALL_SEQ += 1
         call_id = _CALL_SEQ
     reader_done = threading.Event()
+    ticket: Any = object()
+    in_queue = False
     # Take an idle worker, start one if the pool has room, or wait for one.
+    # The deadline is checked at the top of the loop, before taking an idle
+    # worker: a waiter at or past its deadline never takes, uses or kills
+    # a worker — it answers the busy-pool error and leaves the worker alone.
+    # FIFO waiter tickets keep later calls from overtaking a queued one.
     with _WORKER_LOCK:
         proc: Any = None
         conn: Any = None
         while True:
-            while _POOL_IDLE:
-                candidate_proc, candidate_conn = _POOL_IDLE.pop()
-                try:
-                    if candidate_proc.is_alive():
-                        proc, conn = candidate_proc, candidate_conn
-                        _WORKER_OWNER[proc] = call_id
-                        break
-                    candidate_conn.close()
-                except Exception:
-                    with contextlib.suppress(Exception):
-                        candidate_conn.close()
-                    continue
-                _POOL_ALL.discard(candidate_proc)
-                _POOL_TOTAL = max(0, _POOL_TOTAL - 1)
-                lifeline = _POOL_LIFELINES.pop(candidate_proc, None)
-                if lifeline is not None:
-                    with contextlib.suppress(Exception):
-                        lifeline.close()
-            if proc is not None:
-                break
-            if _POOL_TOTAL < desired:
-                proc, conn = _spawn_worker_locked()
-                _WORKER_OWNER[proc] = call_id
-                break
             remaining = end - time.monotonic()
             if remaining <= 0:
+                if in_queue:
+                    try:
+                        _POOL_WAITERS.remove(ticket)
+                    except ValueError:
+                        pass
                 raise ToolError(_pool_busy_message(name, deadline))
+            if in_queue and _POOL_WAITERS and _POOL_WAITERS[0] is not ticket:
+                _POOL_COND.wait(timeout=min(remaining, 0.05))
+                continue
+            if _POOL_IDLE and (
+                (in_queue and _POOL_WAITERS and _POOL_WAITERS[0] is ticket) or (not in_queue and not _POOL_WAITERS)
+            ):
+                candidate_proc, candidate_conn = _POOL_IDLE.pop()
+                try:
+                    alive = candidate_proc.is_alive()
+                except Exception:
+                    alive = False
+                if not alive:
+                    try:
+                        candidate_conn.close()
+                    except Exception:
+                        pass
+                    _WORKER_OWNER.pop(candidate_proc, None)
+                    _POOL_ALL.discard(candidate_proc)
+                    _POOL_TOTAL = max(0, _POOL_TOTAL - 1)
+                    _POOL_LIFELINES.pop(candidate_proc, None)
+                    continue
+                proc, conn = candidate_proc, candidate_conn
+                _WORKER_OWNER[proc] = call_id
+                if in_queue:
+                    try:
+                        _POOL_WAITERS.remove(ticket)
+                    except ValueError:
+                        pass
+                    in_queue = False
+                if end - time.monotonic() <= 0:
+                    # No time left: hand the worker back, do not run or kill.
+                    _release_worker_locked(proc, conn)
+                    raise ToolError(_pool_busy_message(name, deadline))
+                break
+            if proc is not None:
+                break
+            if _POOL_TOTAL < desired and (
+                (in_queue and _POOL_WAITERS and _POOL_WAITERS[0] is ticket) or (not in_queue and not _POOL_WAITERS)
+            ):
+                proc, conn = _spawn_worker_locked()
+                _WORKER_OWNER[proc] = call_id
+                if in_queue:
+                    try:
+                        _POOL_WAITERS.remove(ticket)
+                    except ValueError:
+                        pass
+                    in_queue = False
+                if end - time.monotonic() <= 0:
+                    _release_worker_locked(proc, conn)
+                    raise ToolError(_pool_busy_message(name, deadline))
+                break
+            if not in_queue:
+                _POOL_WAITERS.append(ticket)
+                in_queue = True
             _POOL_COND.wait(timeout=min(remaining, 0.05))
     global _WORKER_SEQ
     _WORKER_SEQ += 1
