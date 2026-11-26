@@ -164,7 +164,8 @@ pub fn reading(docx: &[u8]) -> Vec<Block> {
             out.push(Block::Table(table_rows(&dom, block)));
         }
     }
-    let ends_on_table = matches!(out.last(), Some(Block::Paragraph(text)) if text.is_empty())
+    let ends_on_table = out.len() >= 2
+        && matches!(out.last(), Some(Block::Paragraph(text)) if text.is_empty())
         && matches!(out.get(out.len() - 2), Some(Block::Table(_)));
     if ends_on_table {
         out.pop();
@@ -199,7 +200,9 @@ pub fn views(docx: &[u8]) -> (Vec<Block>, Vec<Block>) {
 
 /// Fail unless Accept All reads the redline `docx` as the `revised` document
 /// and Reject All as the `original`, paragraph for paragraph and table for
-/// table ([`reading`]).
+/// table ([`reading`]) of the **body only** (word/document.xml). Headers,
+/// footers, footnotes, endnotes, comments and other stories are not
+/// compared.
 #[track_caller]
 pub fn assert_resolves(docx: &[u8], original: &[u8], revised: &[u8], label: &str) {
     let (accepted, rejected) = views(docx);

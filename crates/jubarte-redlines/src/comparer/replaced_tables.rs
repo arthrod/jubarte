@@ -60,14 +60,14 @@ fn is_block(u: &ComparisonUnit) -> bool {
 /// insertions as everywhere else in its redline. The passes after this one
 /// fold and join what stands next to what as Mac Word's order has it, so
 /// that order is written only in a gap where `windows_safe` holds for every
-/// one of the original's units and for the revision's first: whole blocks
-/// that stand in the story by themselves and read text of their own. Around
-/// an empty paragraph, a loose word or a content control those passes fold
-/// the revision's paragraph into the original's, or write the control
-/// around the other side's content, and Accept All no longer reads as the
-/// revision. Such a gap keeps the revision first, as Mac Word writes it:
-/// the original's loose words, for one, stay next to the paragraph mark
-/// they pair with beyond the region.
+/// one of the original's units and for every one of the revision's units:
+/// whole blocks that stand in the story by themselves and read text of
+/// their own. Around an empty paragraph, a loose word or a content control
+/// those passes fold the revision's paragraph into the original's, or
+/// write the control around the other side's content, and Accept All no
+/// longer reads as the revision. Such a gap keeps the revision first, as
+/// Mac Word writes it: the original's loose words, for one, stay next to
+/// the paragraph mark they pair with beyond the region.
 ///
 /// `None` leaves the region as it is: no table on one side, or a unit the
 /// reordering could misplace. Only whole paragraphs and tables may precede
@@ -111,7 +111,7 @@ fn plan(
             && !d.is_empty()
             && !i.is_empty()
             && d.iter().all(|&u| windows_safe(u))
-            && windows_safe(i[0])
+            && i.iter().all(|&u| windows_safe(u))
     };
     let mut steps = Vec::new();
     let (mut d, mut i) = (0, 0);
@@ -465,15 +465,15 @@ mod plan_tests {
             windows_plan_of("TP", "TST"),
             Some(vec![Paired, Inserted(2), Deleted(1)])
         );
-        // Before a pair, a plain gap takes the Windows order; only the
-        // revision's first block of the gap has to stand to it.
+        // Before a pair, a plain gap takes the Windows order only when every
+        // block on both sides is safe (F2).
         assert_eq!(
             windows_plan_of("PT", "PT"),
             Some(vec![Deleted(1), Inserted(1), Paired])
         );
         assert_eq!(
             windows_plan_of("PT", "PET"),
-            Some(vec![Deleted(1), Inserted(2), Paired])
+            Some(vec![Inserted(2), Deleted(1), Paired])
         );
         assert_eq!(
             windows_plan_of("ET", "PT"),
