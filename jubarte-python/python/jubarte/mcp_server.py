@@ -14,7 +14,6 @@ Install with ``pip install 'jubarte-docx[mcp]'`` or run with
 from __future__ import annotations
 
 import argparse
-import collections
 import contextlib
 import hashlib
 import json
@@ -351,10 +350,10 @@ _WORKER_SEQ = 0
 # has not finished. Release and drop clear the owner first.
 _CALL_SEQ = 0
 _WORKER_OWNER: dict[Any, int] = {}
-# FIFO waiter tickets: later calls cannot overtake a queued one. Each
-# waiter appends a unique ticket; only the head ticket may take an idle
-# worker or a free spawn slot.
-_POOL_WAITERS: collections.deque[Any] = collections.deque()
+# No queue, no tickets: any waiter may take any free worker. A waiter that
+# reaches its deadline without one answers the busy-pool error (round 10:
+# fairness is traded for simplicity; the busy message, not ordering,
+# answers round-8 nit 9).
 _SHUTDOWN_INSTALLED = False
 
 
@@ -421,7 +420,11 @@ def _install_sigterm_handler() -> None:
 
 
 def _spawn_worker_locked() -> tuple[Any, Any]:
-    """Start one worker and count it (lock held)."""
+    """Start one worker and count it (lock held).
+
+    A failed start closes every pipe it opened and counts nothing, so no
+    state outlives the exception.
+    """
     global _POOL_TOTAL
     _install_shutdown_hooks()
     parent, child = _CTX.Pipe(duplex=True)
@@ -430,14 +433,26 @@ def _spawn_worker_locked() -> tuple[Any, Any]:
     # EOF even if the parent pid is recycled before the getppid poll
     # notices. A multiprocessing pipe (not os.pipe) carries the read end
     # to the spawn child reliably; the child never inherits the write end.
-    lifeline_r, lifeline_w = _CTX.Pipe(duplex=False)
+    try:
+        lifeline_r, lifeline_w = _CTX.Pipe(duplex=False)
+    except Exception:
+        for end in (parent, child):
+            with contextlib.suppress(Exception):
+                end.close()
+        raise
     # The child must not inherit the write end (or its own copy would keep
     # the read end open after the parent dies); it receives only the read
     # end through its arguments.
     with contextlib.suppress(Exception):
         os.set_inheritable(lifeline_w.fileno(), False)
     proc = _CTX.Process(target=_engine_worker_main, args=(child, lifeline_r), daemon=True)
-    proc.start()
+    try:
+        proc.start()
+    except Exception:
+        for end in (parent, child, lifeline_r, lifeline_w):
+            with contextlib.suppress(Exception):
+                end.close()
+        raise
     # The child side stays in the worker; close it here.
     try:
         child.close()
@@ -609,8 +624,16 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
 
     A call owns its worker from checkout to release (an owner token under
     _WORKER_LOCK). The reply-read timer kills only when the owner is still
-    the call that armed it and the reader has not finished. FIFO waiter
-    tickets keep later calls from overtaking a queued one.
+    the call that armed it and the reader has not finished. There is no
+    queue: any waiter may take any free worker, and a waiter that reaches
+    its deadline without one answers the busy-pool error.
+
+    The busy-pool error is only for a call that never sent its document to
+    a worker; once sent, an expiry is always the document's deadline error.
+    Every path that holds a worker releases or drops it while holding the
+    lock, so an exception from spawn, wait(), send, read or decode leaves
+    the pool consistent: no ownership held, the worker returned or dropped,
+    _POOL_TOTAL correct.
     """
     global _POOL_TOTAL, _CALL_SEQ
     deadline = _deadline_s()
@@ -620,33 +643,22 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
         _CALL_SEQ += 1
         call_id = _CALL_SEQ
     reader_done = threading.Event()
-    waited = False
-    ticket: Any = object()
-    in_queue = False
+    sent = False
     # Take an idle worker, start one if the pool has room, or wait for one.
     # The deadline is checked at the top of the loop, before taking an idle
     # worker: a waiter at or past its deadline never takes, uses or kills
     # a worker — it answers the busy-pool error and leaves the worker alone.
+    # The wait holds no state, so an exception from wait() leaves nothing
+    # behind: the lock is released by the context manager and no ticket,
+    # ownership or count outlives it.
     with _WORKER_LOCK:
         proc: Any = None
         conn: Any = None
-        acquire_remaining = deadline
         while True:
             remaining = end - time.monotonic()
             if remaining <= 0:
-                if in_queue:
-                    try:
-                        _POOL_WAITERS.remove(ticket)
-                    except ValueError:
-                        pass
                 raise ToolError(_pool_busy_message(name, deadline))
-            if in_queue and _POOL_WAITERS and _POOL_WAITERS[0] is not ticket:
-                waited = True
-                _POOL_COND.wait(timeout=min(remaining, 0.05))
-                continue
-            if _POOL_IDLE and (
-                (in_queue and _POOL_WAITERS and _POOL_WAITERS[0] is ticket) or (not in_queue and not _POOL_WAITERS)
-            ):
+            if _POOL_IDLE:
                 candidate_proc, candidate_conn = _POOL_IDLE.pop()
                 try:
                     alive = candidate_proc.is_alive()
@@ -664,54 +676,24 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
                     continue
                 proc, conn = candidate_proc, candidate_conn
                 _WORKER_OWNER[proc] = call_id
-                acquire_remaining = end - time.monotonic()
-                if in_queue:
-                    try:
-                        _POOL_WAITERS.remove(ticket)
-                    except ValueError:
-                        pass
-                    in_queue = False
-                if acquire_remaining <= 0:
+                if end - time.monotonic() <= 0:
                     # No time left: hand the worker back, do not run or kill.
                     _release_worker_locked(proc, conn)
                     raise ToolError(_pool_busy_message(name, deadline))
                 break
-            if proc is not None:
-                break
-            if _POOL_TOTAL < desired and (
-                (in_queue and _POOL_WAITERS and _POOL_WAITERS[0] is ticket) or (not in_queue and not _POOL_WAITERS)
-            ):
-                proc, conn = _spawn_worker_locked()
+            if _POOL_TOTAL < desired:
+                try:
+                    proc, conn = _spawn_worker_locked()
+                except Exception as exc:
+                    # The spawn counts nothing on failure, so the pool is
+                    # already consistent; report it as a pool error.
+                    raise ToolError(f"{name} engine worker failed: {exc}") from exc
                 _WORKER_OWNER[proc] = call_id
-                acquire_remaining = end - time.monotonic()
-                if in_queue:
-                    try:
-                        _POOL_WAITERS.remove(ticket)
-                    except ValueError:
-                        pass
-                    in_queue = False
-                if acquire_remaining <= 0:
+                if end - time.monotonic() <= 0:
                     _release_worker_locked(proc, conn)
                     raise ToolError(_pool_busy_message(name, deadline))
                 break
-            if not in_queue:
-                _POOL_WAITERS.append(ticket)
-                in_queue = True
-            waited = True
             _POOL_COND.wait(timeout=min(remaining, 0.05))
-    ran_document = not waited
-    if waited and acquire_remaining < 0.25:
-        # The worker freed up (or was spawned) with no time left: the
-        # document never really ran, so this is a busy-pool error. The
-        # worker is healthy — hand it back instead of killing it.
-        with _WORKER_LOCK:
-            _release_worker_locked(proc, conn)
-        raise ToolError(_pool_busy_message(name, deadline))
-
-    def _busy_after_wait() -> bool:
-        # A call that spent its budget queueing and then expired while its
-        # op ran never got a fair run: report the pool, not the document.
-        return waited and acquire_remaining < max(0.5, deadline * 0.2)
 
     global _WORKER_SEQ
     _WORKER_SEQ += 1
@@ -723,7 +705,7 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
             reader_done.set()
             _drop_worker_locked(proc, conn)
         raise ToolError(f"{name} engine worker failed: {exc}") from exc
-    ran_document = True
+    sent = True
     # Wait for the matching reply without hanging on a busy worker:
     # poll in small slices so expiry kills the worker promptly.
     while True:
@@ -732,8 +714,6 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
             with _WORKER_LOCK:
                 reader_done.set()
                 _drop_worker_locked(proc, conn)
-            if _busy_after_wait():
-                raise ToolError(_pool_busy_message(name, deadline))
             raise ToolError(_deadline_message(name, deadline))
         try:
             if conn.poll(min(remaining, 0.05)):
@@ -742,8 +722,6 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
             with _WORKER_LOCK:
                 reader_done.set()
                 _drop_worker_locked(proc, conn)
-            if _busy_after_wait():
-                raise ToolError(_pool_busy_message(name, deadline))
             raise ToolError(_deadline_message(name, deadline))
         # Nudge a dead worker so a crash surfaces as an error, not a hang.
         try:
@@ -777,8 +755,6 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
         with _WORKER_LOCK:
             reader_done.set()
             _drop_worker_locked(proc, conn)
-        if _busy_after_wait():
-            raise ToolError(_pool_busy_message(name, deadline))
         raise ToolError(_deadline_message(name, deadline))
     timed_out = threading.Event()
 
@@ -807,13 +783,9 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
     except Exception as exc:
         with _WORKER_LOCK:
             reader_done.set()
-            if _WORKER_OWNER.get(proc) == call_id and proc in _POOL_ALL:
-                _drop_worker_locked(proc, conn)
-            elif _WORKER_OWNER.get(proc) == call_id:
+            if _WORKER_OWNER.get(proc) == call_id:
                 _drop_worker_locked(proc, conn)
         if timed_out.is_set():
-            if _busy_after_wait():
-                raise ToolError(_pool_busy_message(name, deadline)) from exc
             raise ToolError(_deadline_message(name, deadline)) from exc
         if isinstance(exc, _mp.BufferTooShort):
             raise ToolError(_reply_too_large_message(cap)) from exc
@@ -827,8 +799,6 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
         with _WORKER_LOCK:
             if _WORKER_OWNER.get(proc) == call_id:
                 _drop_worker_locked(proc, conn)
-        if _busy_after_wait():
-            raise ToolError(_pool_busy_message(name, deadline))
         raise ToolError(_deadline_message(name, deadline))
     try:
         got_seq, ok, payload = pickle.loads(raw)
@@ -837,12 +807,12 @@ def _run_engine_op(op: str, args: tuple[Any, ...], name: str) -> Any:
             _drop_worker_locked(proc, conn)
         raise ToolError(_crash_message(name, proc)) from exc
     if time.monotonic() > end:
-        # The deadline covers the whole call: poll, read, and decode.
+        # The deadline covers the whole call: poll, read, and decode. The
+        # error class is decided by the flag set at send time: a call that
+        # never sent its document reports the pool, a sent one the deadline.
         with _WORKER_LOCK:
             _drop_worker_locked(proc, conn)
-        if _busy_after_wait() and not ran_document:
-            raise ToolError(_pool_busy_message(name, deadline))
-        if _busy_after_wait():
+        if not sent:
             raise ToolError(_pool_busy_message(name, deadline))
         raise ToolError(_deadline_message(name, deadline))
     if got_seq != seq:
