@@ -1650,9 +1650,22 @@ fn short_title_splice_crosses_only_tables_whose_every_row_is_structurally_insert
 /// stay in its block. The table covers the review's probe shapes: an
 /// inserted wrapped row still crosses (s02/s03), a `w:customXml` live row
 /// (s06), a wrapped `w:del` row (s04), nested `sdt`/`customXml` (s11), and
-/// the table ahead of the anchor (s14).
+/// the table ahead of the anchor (s14). Three more pin what the fix rests
+/// on: an inserted wrapped row holding a nested table still crosses, since
+/// the nested table's rows are not the outer table's (s05); a
+/// `w14:conflictIns` row survives Reject All and keeps the table (s09); and
+/// the TIP anchor, which moves the whole deleted run, stops behind the same
+/// table guard (s13). A crossing case also pins where the title lands:
+/// right after the anchor.
 #[test]
 fn short_title_splice_does_not_cross_table_with_wrapped_live_row() {
+    const HEADING: &str = "1. First section";
+    const TIP: &str = "TIP: comparison body";
+    // Blocks ahead of the deleted run, and where the anchor paragraph
+    // stands among them.
+    const PREFIX: usize = 40;
+    const INSERT_AFTER: usize = 4;
+
     fn projected(dom: &mut Dom, root: NodeId, accepting: bool) -> String {
         let copy = dom.clone_subtree(root);
         let copy = if accepting {
@@ -1688,6 +1701,13 @@ fn short_title_splice_does_not_cross_table_with_wrapped_live_row() {
             })
             .collect()
     }
+    fn text_of(dom: &Dom, node: NodeId) -> String {
+        dom.descendants(node, None)
+            .into_iter()
+            .filter(|&d| dom.name_is(d, &W::t()) || dom.name_is(d, &W::del_text()))
+            .map(|d| dom.value(d))
+            .collect()
+    }
     fn tr(mark: &str, cell: &str) -> String {
         if mark.is_empty() {
             format!("<w:tr><w:tc>{cell}</w:tc></w:tr>")
@@ -1709,93 +1729,170 @@ fn short_title_splice_does_not_cross_table_with_wrapped_live_row() {
     }
     let ins_cell = || para("ins", "New cell", "");
     let live_cell = || live("Live cell");
-    // Each case: (label, table xml, table position, whether the pass moves
-    // the title, snippet the rejected table must keep).
-    let cases: Vec<(&str, String, usize, bool, Option<&str>)> = vec![
-        (
-            "s01 direct ins row + sdt(live row)",
-            table(&format!(
+    let conflict_ins = format!(
+        "<w14:conflictIns xmlns:w14=\"{}\" w:id=\"9\" w:author=\"Editor\" w:date=\"{DATE}\"/>",
+        W14::URI
+    );
+    /// One table shape the pass is fed.
+    struct Case {
+        label: &'static str,
+        table: String,
+        table_at: usize,
+        /// The anchor paragraph's text.
+        anchor: &'static str,
+        /// Whether the pass moves the title.
+        moved: bool,
+        /// The text Reject All keeps in the table when the title stays
+        /// behind it.
+        kept: Option<&'static str>,
+    }
+    let cases = vec![
+        Case {
+            label: "s01 direct ins row + sdt(live row)",
+            table: table(&format!(
                 "{}{}",
                 tr("<w:ins/>", &ins_cell()),
                 sdt(&tr("", &live_cell()))
             )),
-            10,
-            false,
-            Some("Live cell"),
-        ),
-        (
-            "s02 direct ins row + sdt(ins row)",
-            table(&format!(
+            table_at: 10,
+            anchor: HEADING,
+            moved: false,
+            kept: Some("Live cell"),
+        },
+        Case {
+            label: "s02 direct ins row + sdt(ins row)",
+            table: table(&format!(
                 "{}{}",
                 tr("<w:ins/>", &ins_cell()),
                 sdt(&tr("<w:ins/>", &ins_cell()))
             )),
-            10,
-            true,
-            None,
-        ),
-        (
-            "s03 only nested wrapped ins rows",
-            table(&sdt(&sdt(&tr("<w:ins/>", &ins_cell())))),
-            10,
-            true,
-            None,
-        ),
-        (
-            "s04 direct ins row + sdt(del row)",
-            table(&format!(
+            table_at: 10,
+            anchor: HEADING,
+            moved: true,
+            kept: None,
+        },
+        Case {
+            label: "s03 only nested wrapped ins rows",
+            table: table(&sdt(&sdt(&tr("<w:ins/>", &ins_cell())))),
+            table_at: 10,
+            anchor: HEADING,
+            moved: true,
+            kept: None,
+        },
+        Case {
+            label: "s04 direct ins row + sdt(del row)",
+            table: table(&format!(
                 "{}{}",
                 tr("<w:ins/>", &ins_cell()),
                 sdt(&tr("<w:del/>", &para("del", "Old wrapped", "")))
             )),
-            10,
-            false,
-            Some("Old wrapped"),
-        ),
-        (
-            "s06 direct ins row + customXml(live row)",
-            table(&format!(
+            table_at: 10,
+            anchor: HEADING,
+            moved: false,
+            kept: Some("Old wrapped"),
+        },
+        // The nested table's row carries no mark. It is the outer table's
+        // row only if the row enumeration descends into nested tables.
+        Case {
+            label: "s05 sdt(ins row holding a nested table)",
+            table: table(&format!(
+                "{}{}",
+                tr("<w:ins/>", &ins_cell()),
+                sdt(&tr(
+                    "<w:ins/>",
+                    &format!(
+                        "{}<w:tbl><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>",
+                        live("in an inserted row"),
+                        live("nested live-looking payload")
+                    )
+                ))
+            )),
+            table_at: 10,
+            anchor: HEADING,
+            moved: true,
+            kept: None,
+        },
+        Case {
+            label: "s06 direct ins row + customXml(live row)",
+            table: table(&format!(
                 "{}{}",
                 tr("<w:ins/>", &ins_cell()),
                 custom_xml(&tr("", &live_cell()))
             )),
-            10,
-            false,
-            Some("Live cell"),
-        ),
-        (
-            "s11 direct ins row + sdt(customXml(live row))",
-            table(&format!(
+            table_at: 10,
+            anchor: HEADING,
+            moved: false,
+            kept: Some("Live cell"),
+        },
+        // Reject All drops the `w:ins` row and keeps the `w14:conflictIns`
+        // row, its inserted text gone: the table stays, emptied.
+        Case {
+            label: "s09 direct ins row + sdt(w14:conflictIns row)",
+            table: table(&format!(
+                "{}{}",
+                tr("<w:ins/>", &ins_cell()),
+                sdt(&tr(&conflict_ins, &ins_cell()))
+            )),
+            table_at: 10,
+            anchor: HEADING,
+            moved: false,
+            kept: Some(""),
+        },
+        Case {
+            label: "s11 direct ins row + sdt(customXml(live row))",
+            table: table(&format!(
                 "{}{}",
                 tr("<w:ins/>", &ins_cell()),
                 sdt(&custom_xml(&tr("", &live_cell())))
             )),
-            10,
-            false,
-            Some("Live cell"),
-        ),
-        (
-            "s14 table at 3, direct ins + sdt(live row)",
-            table(&format!(
+            table_at: 10,
+            anchor: HEADING,
+            moved: false,
+            kept: Some("Live cell"),
+        },
+        Case {
+            label: "s14 table at 3, direct ins + sdt(live row)",
+            table: table(&format!(
                 "{}{}",
                 tr("<w:ins/>", &ins_cell()),
                 sdt(&tr("", &live_cell()))
             )),
-            3,
-            false,
-            Some("Live cell"),
-        ),
+            table_at: 3,
+            anchor: HEADING,
+            moved: false,
+            kept: Some("Live cell"),
+        },
+        Case {
+            label: "s13 TIP anchor, direct ins + sdt(live row)",
+            table: table(&format!(
+                "{}{}",
+                tr("<w:ins/>", &ins_cell()),
+                sdt(&tr("", &live_cell()))
+            )),
+            table_at: 10,
+            anchor: TIP,
+            moved: false,
+            kept: Some("Live cell"),
+        },
     ];
-    for (label, table_xml, table_at, expected_moved, expected_snippet) in cases {
+    for case in cases {
+        let Case {
+            label,
+            table: table_xml,
+            table_at,
+            anchor,
+            moved: expected_moved,
+            kept: expected_kept,
+        } = case;
         let mut fragment = String::new();
-        for index in 0..40 {
+        for index in 0..PREFIX {
             if index == table_at {
                 fragment.push_str(&table_xml);
             } else {
                 fragment.push_str(&para(
                     "ins",
-                    if index == 4 {
-                        "1. First section"
+                    if index == INSERT_AFTER {
+                        anchor
                     } else {
                         "New body"
                     },
@@ -1815,8 +1912,9 @@ fn short_title_splice_does_not_cross_table_with_wrapped_live_row() {
             "",
         ));
         fragment.push_str("<w:sectPr/>");
-        let (mut dom, root, _) = document(&fragment);
+        let (mut dom, root, body) = document(&fragment);
         let before = dom.serialize_element(root);
+        let old = blocks(&dom, body);
         let accepted = projected(&mut dom, root, true);
         let rejected = projected(&mut dom, root, false);
         let rejected_blocks = rejected_order(&mut dom, root);
@@ -1849,6 +1947,19 @@ fn short_title_splice_does_not_cross_table_with_wrapped_live_row() {
             "{label}: Reject All's block order changes across the pass"
         );
         if expected_moved {
+            // Where the title lands, not only that something moved: right
+            // after the anchor, ahead of the paragraph that followed it.
+            let after = blocks(&dom, body);
+            assert_eq!(
+                after[INSERT_AFTER..INSERT_AFTER + 3],
+                [old[INSERT_AFTER], old[PREFIX], old[INSERT_AFTER + 1]],
+                "{label}: the short title must sit right after the anchor; blocks {}..{} read {:?}",
+                INSERT_AFTER,
+                INSERT_AFTER + 3,
+                (INSERT_AFTER..INSERT_AFTER + 3)
+                    .map(|i| text_of(&dom, after[i]))
+                    .collect::<Vec<_>>()
+            );
             assert!(
                 !after_blocks.iter().any(|b| b.starts_with("tbl:")),
                 "{label}: Reject All must drop the all-inserted table, got {after_blocks:?}"
@@ -1858,14 +1969,13 @@ fn short_title_splice_does_not_cross_table_with_wrapped_live_row() {
                 "{label}: Reject All starts with the deleted title, got {after_blocks:?}"
             );
         } else {
-            assert!(
-                after_blocks.first().is_some_and(|b| b.starts_with("tbl:")),
-                "{label}: Reject All keeps the table first, got {after_blocks:?}"
-            );
-            let snippet = expected_snippet.expect("kept tables name their premise");
-            assert!(
-                after_blocks.iter().any(|b| b.contains(snippet)),
-                "{label}: Reject All keeps the table with {snippet:?}, got {after_blocks:?}"
+            let kept =
+                expected_kept.expect("a table the title stays behind names what Reject All keeps");
+            let kept_table = format!("tbl:{kept}");
+            assert_eq!(
+                after_blocks.first(),
+                Some(&kept_table),
+                "{label}: Reject All must keep the table first, and its text must be {kept:?}; got {after_blocks:?}"
             );
             assert!(
                 after_blocks.iter().any(|b| b.contains("Old Demo")),
