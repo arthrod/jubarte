@@ -79,8 +79,9 @@ Mistakes that cost a rerun: [gotchas](references/gotchas.md).
 
 A chain passes files by path, not through stdout. Legacy `edit FILE` and
 `add FILE` default to `FILE_modified.docx` (typed actions — `edit
-replace|rewrite|insert|delete`, `edit template`, `edit apply` — never do:
-they require explicit `-o`/`--out-dir`, `--save-plan`, or `--dry-run`);
+replace|rewrite|insert|delete`, `edit apply` — never do: they require
+explicit `-o`/`--out-dir`, `--save-plan`, or `--dry-run`; `edit template`
+writes a plan, so it takes `-o PLAN.json` or `--dry-run` only);
 anything else names its output with `-o PATH` or `--out-dir DIR`. An
 existing output is refused (`OUTPUT_EXISTS`) unless you pass `--force`.
 
@@ -160,9 +161,9 @@ This writes `review/clean.docx`, `review/redline.docx`,
 `clean.pdf` with `--pdf`, `redline-page-NN.png` and `clean-page-NN.png`
 with `--png`; PNGs keep the document's page numbers). Without
 `--skip-failed`, exit 0 means every operation matched exactly once; with
-`--skip-failed`, exit 0 means at least one operation landed and the run
-reports `status: partial`, with the failures left to fix in
-`PLAN.failed.json`. Each
+`--skip-failed`, exit 0 means at least one operation landed: the run
+reports `status: partial` when operations were skipped (the failures are
+left to fix in `PLAN.failed.json`) and `status: ok` when none were. Each
 operation supplies the fields required by its kind: paragraph selectors
 and text anchors, when required, must resolve uniquely unless the
 operation explicitly supports another matching policy. The available

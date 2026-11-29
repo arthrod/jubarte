@@ -165,7 +165,7 @@ changes first with `resolve_revisions` or `edit -p r12 --accept`.
   Each `fill_control` takes exactly one value field. Concrete operations
   (each passes `--dry-run` with exit 0 and status `ok` on 0.20.0):
   `{"kind": "fill_control", "control": "cc3", "choice": "One"}` (a list
-  item's value; the display text `"Chile"` matches too),
+  item's value),
   `{"kind": "fill_control", "control": "cc2", "checked": true}`,
   `{"kind": "fill_control", "control": "p0.cc0", "date": "2026-10-02"}`.
   The control keeps its tag, alias, and lock; the placeholder flag goes, as
