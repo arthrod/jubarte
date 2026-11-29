@@ -71,3 +71,392 @@ fn mcp_ui_resource_pin_both_protocols() {
         server.eof();
     }
 }
+
+fn call(server: &mut Server, legacy: bool, name: &str, args: Value) -> Value {
+    let mut params = json!({"name":name});
+    params["arguments"] = args;
+    let response = request(server, legacy, "tools/call", params);
+    assert!(response.get("error").is_none(), "{response}");
+    response["result"].clone()
+}
+fn letter(server: &Server) {
+    std::fs::copy(
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/examples/adoption/08-accept-reject/original.docx"
+        ),
+        server._root.path().join("letter.docx"),
+    )
+    .unwrap();
+}
+#[test]
+fn mcp_ui_tool_metadata_both_protocols() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        let list = request(&mut server, legacy, "tools/list", json!({}));
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let find = |name| {
+            tools
+                .iter()
+                .find(|t| t["name"] == name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        for name in ["docx_view", "docx_read", "docx_edit_plan", "docx_compare"] {
+            assert_eq!(find(name)["_meta"]["ui"]["resourceUri"], URI, "{name}");
+        }
+        assert_eq!(
+            find("docx_view")["_meta"]["com.google.antigravity/ui"],
+            json!({"entrypoints":["aux_pane","global"],"title":"Jubarte"})
+        );
+        for name in [
+            "docx_edit_plan",
+            "docx_compare",
+            "docx_accept",
+            "docx_reject",
+            "docx_comments",
+            "docx_convert",
+            "docx_scrub",
+        ] {
+            assert_eq!(find(name)["_meta"]["ui"]["visibility"], json!(["model"]));
+        }
+        for name in ["docx_preview", "docx_image"] {
+            assert_eq!(find(name)["_meta"]["ui"]["visibility"], json!(["app"]));
+        }
+        server.eof();
+    }
+}
+#[test]
+fn mcp_ui_preview_cli_views_both_protocols() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        letter(&server);
+        let shown = call(
+            &mut server,
+            legacy,
+            "docx_view",
+            json!({"path":"letter.docx"}),
+        );
+        assert_eq!(shown["structuredContent"]["path"], "letter.docx");
+        assert!(
+            shown["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("tracked changes")
+        );
+        for (view, track) in [
+            ("tracked", "all"),
+            ("accepted", "accept"),
+            ("original", "reject"),
+        ] {
+            let result = call(
+                &mut server,
+                legacy,
+                "docx_preview",
+                json!({"path":"letter.docx","view":view}),
+            );
+            assert_eq!(result["isError"], false, "{result}");
+            let data = &result["structuredContent"];
+            assert_eq!(data["path"], "letter.docx");
+            assert_eq!(data["name"], "letter.docx");
+            assert_eq!(data["view"], view);
+            assert_eq!(
+                data["sha256"],
+                jubarte::inspect::source_sha256(
+                    &std::fs::read(server._root.path().join("letter.docx")).unwrap()
+                )
+            );
+            assert_eq!(
+                data["counts"],
+                json!({"inserted":0,"deleted":0,"moved":0,"formatted":0})
+            );
+            assert_eq!(data["revision_kinds"], json!({}));
+            assert_eq!(data["warnings"], json!([]));
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_jubarte"))
+                .current_dir(server._root.path())
+                .args([
+                    "read",
+                    "letter.docx",
+                    "--no-page-markers",
+                    "--track-changes",
+                    track,
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(data["markdown"], String::from_utf8(output.stdout).unwrap());
+        }
+        server.eof();
+    }
+}
+#[test]
+fn mcp_ui_listing_budgets_and_confinement_both_protocols() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        let empty = call(&mut server, legacy, "docx_view", json!({}));
+        assert_eq!(empty["structuredContent"]["files"], json!([]));
+        assert_eq!(empty["structuredContent"]["truncated"], false);
+        letter(&server);
+        std::fs::create_dir(server._root.path().join("nested")).unwrap();
+        std::fs::write(server._root.path().join("nested/UPPER.DOCX"), b"doc").unwrap();
+        std::fs::write(server._root.path().join("~$lock.docx"), b"doc").unwrap();
+        std::fs::create_dir(server._root.path().join(".hidden")).unwrap();
+        std::fs::write(server._root.path().join(".hidden/secret.docx"), b"doc").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("letter.docx", server._root.path().join("alias.docx"))
+                .unwrap();
+            std::os::unix::fs::symlink(server._root.path(), server._root.path().join("loop"))
+                .unwrap();
+        }
+        let result = call(&mut server, legacy, "docx_view", json!({"path":""}));
+        let data = &result["structuredContent"];
+        let files = data["files"].as_array().unwrap();
+        assert_eq!(
+            files
+                .iter()
+                .map(|f| f["path"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["letter.docx", "nested/UPPER.DOCX"]
+        );
+        assert!(files[0]["size"].as_u64().unwrap() > 0);
+        assert!(files[0]["modified"].as_str().unwrap().ends_with('Z'));
+        assert_eq!(data["truncated"], false);
+        for n in 0..205 {
+            std::fs::write(server._root.path().join(format!("file{n}.docx")), b"doc").unwrap();
+        }
+        let result = call(&mut server, legacy, "docx_view", json!({}));
+        assert_eq!(
+            result["structuredContent"]["files"]
+                .as_array()
+                .unwrap()
+                .len(),
+            200
+        );
+        assert_eq!(result["structuredContent"]["truncated"], true);
+        let result = call(
+            &mut server,
+            legacy,
+            "docx_preview",
+            json!({"path":"../escape.docx"}),
+        );
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["structuredContent"]["code"], "PATH_REFUSED");
+        server.eof();
+    }
+}
+#[test]
+fn mcp_ui_image_round_trip_and_stale_both_protocols() {
+    use base64::Engine;
+    let png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6xkAAAAASUVORK5CYII=").unwrap();
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        let loader = |_: &str| Some(png.clone());
+        let bytes = jubarte::markdown::markdown_to_docx(
+            "![dot](dot.png)",
+            &jubarte::markdown::DocxOptions {
+                images: Some(&loader),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .docx;
+        std::fs::write(server._root.path().join("image.docx"), &bytes).unwrap();
+        let preview = call(
+            &mut server,
+            legacy,
+            "docx_preview",
+            json!({"path":"image.docx"}),
+        );
+        let data = &preview["structuredContent"];
+        let markdown = data["markdown"].as_str().unwrap();
+        assert!(markdown.contains("<image/png, 0 KB, 1x1 px>"), "{markdown}");
+        assert!(!markdown.contains("base64,"));
+        let definition = markdown
+            .lines()
+            .find(|l| l.contains("]: <image/png,"))
+            .unwrap();
+        let id = definition
+            .split("]: ")
+            .next()
+            .unwrap()
+            .trim_start_matches('[');
+        let result = call(
+            &mut server,
+            legacy,
+            "docx_image",
+            json!({"path":"image.docx","id":id,"sha256":data["sha256"]}),
+        );
+        let image = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "image")
+            .unwrap();
+        assert_eq!(image["mimeType"], "image/png");
+        assert_eq!(
+            base64::engine::general_purpose::STANDARD
+                .decode(image["data"].as_str().unwrap())
+                .unwrap(),
+            png
+        );
+        for (args, code) in [
+            (
+                json!({"path":"image.docx","id":id,"sha256":"stale"}),
+                "STALE_SOURCE",
+            ),
+            (json!({"path":"image.docx","id":"missing"}), "NOT_FOUND"),
+        ] {
+            let error = call(&mut server, legacy, "docx_image", args);
+            assert_eq!(error["isError"], true, "{error}");
+            assert_eq!(error["structuredContent"]["code"], code);
+        }
+        server.eof();
+    }
+}
+
+#[test]
+fn mcp_ui_discovery_declares_apps() {
+    let mut server = start(false);
+    let discovery = request(&mut server, false, "server/discover", json!({}));
+    assert_eq!(
+        discovery["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/ui"]["mimeTypes"],
+        json!(["text/html;profile=mcp-app"])
+    );
+    server.eof();
+}
+
+#[test]
+fn mcp_ui_preview_and_image_limits() {
+    use base64::Engine;
+    let mut server = start(false);
+    server.response_timeout = std::time::Duration::from_secs(60);
+    let large =
+        jubarte::markdown::markdown_to_docx(&"x".repeat(2 * 1024 * 1024), &Default::default())
+            .unwrap()
+            .docx;
+    std::fs::write(server._root.path().join("large.docx"), large).unwrap();
+    let result = call(
+        &mut server,
+        false,
+        "docx_preview",
+        json!({"path":"large.docx"}),
+    );
+    assert_eq!(result["structuredContent"]["code"], "TOO_LARGE", "{result}");
+    assert_eq!(result["isError"], true);
+    let mut png = base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6xkAAAAASUVORK5CYII=").unwrap();
+    png.resize(8 * 1024 * 1024 + 1, 0);
+    let loader = |_: &str| Some(png.clone());
+    let doc = jubarte::markdown::markdown_to_docx(
+        "![large](large.png)",
+        &jubarte::markdown::DocxOptions {
+            images: Some(&loader),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .docx;
+    std::fs::write(server._root.path().join("image.docx"), doc).unwrap();
+    let preview = call(
+        &mut server,
+        false,
+        "docx_preview",
+        json!({"path":"image.docx"}),
+    );
+    assert_eq!(preview["isError"], false, "{preview}");
+    let markdown = preview["structuredContent"]["markdown"].as_str().unwrap();
+    let definition = markdown
+        .lines()
+        .find(|l| l.contains("]: <image/png,"))
+        .unwrap();
+    let id = definition
+        .split("]: ")
+        .next()
+        .unwrap()
+        .trim_start_matches('[');
+    let result = call(
+        &mut server,
+        false,
+        "docx_image",
+        json!({"path":"image.docx","id":id}),
+    );
+    assert_eq!(result["structuredContent"]["code"], "TOO_LARGE");
+    assert_eq!(result["isError"], true);
+    server.eof();
+}
+#[test]
+fn mcp_ui_listing_depth_visit_limits_and_escape() {
+    let mut server = start(false);
+    let mut path = server._root.path().to_path_buf();
+    for _ in 0..7 {
+        path.push("d");
+        std::fs::create_dir(&path).unwrap();
+    }
+    std::fs::write(path.join("deep.docx"), b"doc").unwrap();
+    let result = call(&mut server, false, "docx_view", json!({}));
+    assert_eq!(result["structuredContent"]["files"], json!([]));
+    assert_eq!(result["structuredContent"]["truncated"], true);
+    for n in 0..5_001 {
+        std::fs::write(server._root.path().join(format!(".hidden{n}")), b"").unwrap();
+    }
+    let result = call(&mut server, false, "docx_view", json!({}));
+    assert_eq!(result["structuredContent"]["files"], json!([]));
+    assert_eq!(result["structuredContent"]["truncated"], true);
+    server.eof();
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.docx"), b"doc").unwrap();
+        let mut server = start(false);
+        std::os::unix::fs::symlink(outside.path(), server._root.path().join("escape")).unwrap();
+        let result = call(&mut server, false, "docx_view", json!({}));
+        assert_eq!(result["structuredContent"]["files"], json!([]));
+        assert_eq!(result["structuredContent"]["truncated"], false);
+        server.eof();
+    }
+}
+#[test]
+fn mcp_ui_revision_counts_and_projections() {
+    let mut server = start(false);
+    let doc = jubarte::markdown::markdown_to_docx(
+        "Due in {~~30~>45~~} days.\n\n{++Added++}\n\n{--Gone--}",
+        &Default::default(),
+    )
+    .unwrap()
+    .docx;
+    std::fs::write(server._root.path().join("changes.docx"), doc).unwrap();
+    for (view, track) in [
+        ("tracked", "all"),
+        ("accepted", "accept"),
+        ("original", "reject"),
+    ] {
+        let result = call(
+            &mut server,
+            false,
+            "docx_preview",
+            json!({"path":"changes.docx","view":view}),
+        );
+        let data = &result["structuredContent"];
+        assert_eq!(
+            data["counts"],
+            json!({"inserted":2,"deleted":2,"moved":0,"formatted":0})
+        );
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_jubarte"))
+            .current_dir(server._root.path())
+            .args([
+                "read",
+                "changes.docx",
+                "--no-page-markers",
+                "--track-changes",
+                track,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(data["markdown"], String::from_utf8(output.stdout).unwrap());
+    }
+    server.eof();
+}

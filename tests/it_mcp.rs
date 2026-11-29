@@ -16,6 +16,7 @@ struct Server {
     lines: Receiver<Result<Value, String>>,
     _root: tempfile::TempDir,
     next_id: u64,
+    response_timeout: Duration,
 }
 
 impl Server {
@@ -57,6 +58,7 @@ impl Server {
             lines,
             _root: root,
             next_id: 0,
+            response_timeout: Duration::from_secs(10),
         }
     }
 
@@ -71,8 +73,8 @@ impl Server {
         self.send(&request);
         let response = self
             .lines
-            .recv_timeout(Duration::from_secs(10))
-            .expect("server must answer within 10 s")
+            .recv_timeout(self.response_timeout)
+            .expect("server must answer within the request deadline")
             .unwrap();
         assert_eq!(response["jsonrpc"], "2.0");
         assert_eq!(response["id"], request["id"]);
@@ -150,7 +152,7 @@ fn mcp_protocol_discover_and_direct_requests() {
     for (method, key) in [("tools/list", "tools"), ("resources/list", "resources")] {
         let response = server.request(&modern(method, "2026-07-28"));
         if key == "tools" {
-            assert_eq!(response["result"][key].as_array().unwrap().len(), 13);
+            assert_eq!(response["result"][key].as_array().unwrap().len(), 16);
         } else {
             assert_eq!(response["result"][key].as_array().unwrap().len(), 1);
         }
@@ -171,7 +173,7 @@ fn mcp_protocol_legacy_initialize() {
     assert_eq!(response["result"]["protocolVersion"], "2025-11-25");
     server.send(&json!({"jsonrpc":"2.0", "method":"notifications/initialized"}));
     let response = server.request(&json!({"jsonrpc":"2.0", "id":3, "method":"tools/list"}));
-    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 16);
     server.eof();
 }
 
@@ -292,7 +294,7 @@ fn mcp_protocol_direct_first_without_client_info() {
         .unwrap()
         .remove("io.modelcontextprotocol/clientInfo");
     let response = server.request(&request);
-    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 13);
+    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 16);
     assert_eq!(response["result"]["resultType"], "complete");
     assert_eq!(response["result"]["ttlMs"], 0);
     assert_eq!(response["result"]["cacheScope"], "private");

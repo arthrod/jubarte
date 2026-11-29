@@ -6,6 +6,9 @@
 use super::*;
 const DATE: &str = "2026-01-01T00:00:00Z";
 const NAMES: &[&str] = &[
+    "docx_view",
+    "docx_preview",
+    "docx_image",
     "docx_read",
     "docx_edit_plan",
     "docx_compare",
@@ -142,6 +145,9 @@ fn mcp_tools_list_has_schemas_and_annotations() {
         let read_only = matches!(
             *name,
             "docx_read"
+                | "docx_view"
+                | "docx_preview"
+                | "docx_image"
                 | "docx_changes"
                 | "docx_validate"
                 | "docx_diff"

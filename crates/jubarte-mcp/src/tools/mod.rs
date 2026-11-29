@@ -4,6 +4,7 @@
 
 //! Byte-oriented tool adapter. Filesystem authority stays in Root and JobPermit.
 mod params;
+mod ui;
 
 use crate::confinement::{self, CancellationToken, JobPermit, Root};
 use jubarte_edit::{
@@ -23,6 +24,9 @@ use std::{path::Path, sync::Arc};
 
 pub(crate) fn catalog() -> Vec<Tool> {
     vec![
+        tool::<UiOpen>("docx_view", "Show a document card, or list up to 200 DOCX files under the root.", true),
+        tool::<UiPreview>("docx_preview", "The card's Markdown preview with image stand-ins and source hash.", true),
+        tool::<UiImage>("docx_image", "Fetch a card image by id, optionally guarded by the preview source hash.", true),
         tool::<Read>(
             "docx_read",
             "Read Markdown with paragraph, revision and comment ids; select a view and paragraph range.",
@@ -88,7 +92,7 @@ pub(crate) fn catalog() -> Vec<Tool> {
             "Report embedded and host fonts and missing families and styles.",
             true,
         ),
-    ]
+    ].into_iter().map(ui::metadata).collect()
 }
 
 fn tool<T: schemars::JsonSchema>(
@@ -134,6 +138,13 @@ fn success_schema(name: &str) -> Value {
     let records =
         |required: &[&str]| json!({"type":"array","items":{"type":"object","required":required}});
     match name {
+        "docx_view" => {
+            json!({"anyOf":[{"type":"object","required":["files","truncated"]},{"type":"object","required":["path","counts"]}]})
+        }
+        "docx_preview" => {
+            json!({"type":"object","required":["path","name","sha256","view","markdown","warnings","revision_kinds","counts"]})
+        }
+        "docx_image" => json!({"type":"object","required":["path","id"]}),
         "docx_read" => {
             json!({"type":"object","required":["markdown","source_sha256"],"properties":{"markdown":{"type":"string"},"source_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}})
         }
@@ -281,7 +292,14 @@ fn execute(
     if cancel.is_cancelled() {
         return Err(confinement::Error::Cancelled.into());
     }
-    let work = compute(root, permit, name, args)?;
+    if matches!(name, "docx_view" | "docx_preview" | "docx_image") {
+        let result = ui::compute(root, permit, name, args)?;
+        if cancel.is_cancelled() {
+            return Err(confinement::Error::Cancelled.into());
+        }
+        return Ok(result);
+    }
+    let work = compute(root, permit, name, args.clone())?;
     if cancel.is_cancelled() {
         return Err(confinement::Error::Cancelled.into());
     }
@@ -333,10 +351,19 @@ fn execute(
             }
         }
     }
-    Ok(CallToolResult::structured(
-        json!({"ok":true,"code":"OK","message":"Completed",
-        "data":work.data,"outputs":outputs,"warnings":warnings,"durability_uncertain":false}),
-    ))
+    let mut result = json!({"ok":true,"code":"OK","message":"Completed",
+        "data":work.data,"outputs":outputs,"warnings":warnings,"durability_uncertain":false});
+    // The unchanged card picks a root-level path/out, not Layer 4's data field.
+    match name {
+        "docx_read" => result["path"] = args["file"].clone(),
+        "docx_compare" | "docx_edit_plan" => {
+            if let Some(out) = outputs.first() {
+                result["out"] = json!(out);
+            }
+        }
+        _ => {}
+    }
+    Ok(CallToolResult::structured(result))
 }
 fn basename(file: &str) -> Option<String> {
     Path::new(file)

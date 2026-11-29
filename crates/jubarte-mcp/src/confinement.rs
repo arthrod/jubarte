@@ -83,6 +83,81 @@ impl Root {
         read_bounded(file, MAX_INPUT_BYTES)
     }
 
+    /// Bounded, iterative, no-follow document discovery under the held root.
+    pub(crate) fn list_documents(
+        &self,
+        permit: &JobPermit,
+    ) -> Result<(Vec<serde_json::Value>, bool), Error> {
+        self.check_permit(permit)?;
+        let mut pending = vec![(String::new(), 0)];
+        let mut files = Vec::new();
+        let mut remaining = 5_000;
+        let mut truncated = false;
+        while let Some((relative, depth)) = pending.pop() {
+            let Ok((mut entries, visits, spent)) =
+                self.output.list_directory(Path::new(&relative), remaining)
+            else {
+                continue;
+            };
+            remaining -= visits;
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            let mut children = Vec::new();
+            for entry in entries {
+                if entry.name.starts_with('.')
+                    || entry.name.starts_with("~$")
+                    || matches!(
+                        entry.name.as_str(),
+                        "node_modules" | "target" | "__pycache__"
+                    )
+                {
+                    continue;
+                }
+                let path = if relative.is_empty() {
+                    entry.name.clone()
+                } else {
+                    format!("{relative}/{}", entry.name)
+                };
+                if OutputRoot::validate_read_path(Path::new(&path)).is_err() {
+                    continue;
+                }
+                if entry.directory {
+                    if depth < 6 {
+                        children.push((path, depth + 1));
+                    } else {
+                        truncated = true;
+                    }
+                } else if entry.name.to_lowercase().ends_with(".docx") {
+                    if files.len() == 200 {
+                        truncated = true;
+                        break;
+                    }
+                    let modified = entry
+                        .modified
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .and_then(|d| i64::try_from(d.as_secs()).ok())
+                        .map(|s| {
+                            jubarte_edit::util::datetime::iso8601(
+                                jubarte_edit::util::datetime::civil_from_unix_secs(s),
+                            )
+                        });
+                    files.push(
+                        serde_json::json!({"path":path,"size":entry.size,"modified":modified}),
+                    );
+                }
+            }
+            if files.len() == 200 && truncated {
+                break;
+            }
+            if spent {
+                truncated = true;
+                break;
+            }
+            pending.extend(children.into_iter().rev());
+        }
+        files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+        Ok((files, truncated))
+    }
+
     /// Shared admission gate. Hold its permit through the engine call and commit.
     pub fn jobs(&self) -> &JobGate {
         &self.jobs

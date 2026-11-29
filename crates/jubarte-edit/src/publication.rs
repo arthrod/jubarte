@@ -171,6 +171,19 @@ fn transaction<B: Backend>(
     finish(result, warnings)
 }
 
+/// One non-symlink directory entry, inspected through an open capability.
+#[derive(Debug)]
+pub struct DirectoryEntry {
+    /// UTF-8 basename (unrepresentable names are skipped).
+    pub name: String,
+    /// Whether this is a directory; otherwise it is a regular file.
+    pub directory: bool,
+    /// File size in bytes.
+    pub size: u64,
+    /// Modification instant, when available.
+    pub modified: Option<std::time::SystemTime>,
+}
+
 /// A caller-granted directory held open across all operations. Relative path
 /// resolution cannot follow a symlink outside this capability, even if a
 /// pathname checked earlier is concurrently replaced.
@@ -191,6 +204,48 @@ impl OutputRoot {
     /// Unknown contents and non-staging directories are never removed.
     pub fn sweep_stale_staging(&self, before: std::time::SystemTime) -> io::Result<()> {
         sweep_staging(&self.dir, before)
+    }
+
+    /// Inspect at most `limit` entries, counting skipped names and errors too.
+    /// Returns entries, visits consumed, and whether the budget stopped the scan.
+    /// Each path component is opened without following symlinks, from this root.
+    pub fn list_directory(
+        &self,
+        relative: &Path,
+        limit: usize,
+    ) -> io::Result<(Vec<DirectoryEntry>, usize, bool)> {
+        let mut dir = self.dir.try_clone()?;
+        if !relative.as_os_str().is_empty() {
+            Self::validate_read_path(relative)?;
+            for component in relative.components() {
+                dir = open_dir_nofollow(&dir, Path::new(component.as_os_str()))?;
+            }
+        }
+        let mut entries = Vec::new();
+        let mut visits = 0;
+        for item in dir.entries()? {
+            if visits == limit {
+                return Ok((entries, visits, true));
+            }
+            visits += 1;
+            let Ok(entry) = item else { continue };
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if metadata.is_symlink() || !(metadata.is_dir() || metadata.is_file()) {
+                continue;
+            }
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            entries.push(DirectoryEntry {
+                name,
+                directory: metadata.is_dir(),
+                size: metadata.len(),
+                modified: metadata.modified().ok().map(|time| time.into_std()),
+            });
+        }
+        Ok((entries, visits, false))
     }
 
     /// Read a confined file without reopening the root by pathname.

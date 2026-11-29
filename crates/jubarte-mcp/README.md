@@ -213,3 +213,46 @@ NEXTEST_TEST_THREADS=4 cargo nextest run --offline --features mcp --test it_mcp 
 - Repository: [github.com/jandira-tech/jubarte](https://github.com/jandira-tech/jubarte) ([this crate](https://github.com/jandira-tech/jubarte/tree/v0.20.0/crates/jubarte-mcp))
 - Command line: the [CLI reference](https://github.com/jandira-tech/jubarte/blob/v0.20.0/README.md#cli-reference) of the root README
 - Changes: [CHANGELOG.md](https://github.com/jandira-tech/jubarte/blob/v0.20.0/CHANGELOG.md)
+
+## MCP Apps document card (Layer 6)
+
+`resources/list` includes `ui://jubarte/document.html`, served with
+`text/html;profile=mcp-app`. Discovery advertises `io.modelcontextprotocol/ui`.
+The embedded card is the unchanged Python package's built HTML, pinned to
+SHA-256 `1962218428215a16eaf1ca874c1d930a2e53f47a2cd3884d6aa17dfcd879b8b0`.
+`scripts/sync_ui_card.py` produces gzip level 9 with no filename or timestamp;
+`--check` verifies it and refuses any source with a different digest. Cargo
+packages the gzip asset. Resource reads decode at request time, cap expansion,
+and check the digest before serving text; corruption returns internal error.
+The card is excluded from the Skills manifest.
+
+| Tool | Arguments | Result |
+|---|---|---|
+| `docx_view` | optional `path` | A document's change counts, or a sorted DOCX listing with `files` and `truncated` |
+| `docx_preview` | `path`, `view` (`tracked`, `accepted`, `original`) | `path`, `name`, engine source `sha256`, `view`, `markdown`, `warnings`, `revision_kinds`, `counts` |
+| `docx_image` | `path`, `id`, optional `view` and `sha256` | MCP image content; stale hashes return `STALE_SOURCE`, unknown ids `NOT_FOUND` |
+
+App success responses expose the Python-compatible payload directly at the
+root of `structuredContent`; errors retain the Layer 4 error envelope. Preview
+limits apply to the serialized UTF-8 payload: at most 2 MiB. Images are limited to 8 MiB decoded; refusals use `TOO_LARGE`.
+Previews disable engine page markers and replace image reference definitions
+outside fenced code with MIME, byte-size and available raster-dimension stand-ins.
+The card composes pages locally and fetches image bytes separately. Accepted and
+original previews use the engine's accept/reject projections; all views retain
+source change counts, and only tracked previews include move-kind metadata.
+
+`docx_view`, `docx_read`, `docx_compare`, and `docx_edit_plan` link the card.
+Read results expose `path`; successful compare/edit publications expose `out`
+so the card can open them without translating their Layer 4 input names.
+Write tools are model-only; preview/image are app-only. `docx_view` also declares
+Antigravity `aux_pane` and `global` entrypoints. All UI tools use the shared job
+gate, cancellation checkpoints and root capability; no tool launches a process
+or reaches the network.
+
+Document discovery uses an iterative walk through no-follow directory handles.
+It returns at most 200 files, visits at most 5,000 entries plus one exhaustion
+probe, and descends at most six levels. Hidden names, Word lock files,
+`node_modules`, `target`, `__pycache__`, symlinks and nonregular files are skipped.
+An exhausted file/entry/depth budget sets `truncated`, including an empty result.
+Unreadable entries/folders are skipped. Names are root-relative; file entries
+include byte size and modification time when available.

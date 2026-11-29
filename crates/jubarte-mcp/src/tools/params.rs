@@ -126,3 +126,21 @@ input!(Scrub {
     #[serde(default)] pub docprops: bool,
     #[serde(default)] pub comments: bool,
 });
+
+choices!(UiView {
+    #[default]
+    Tracked,
+    Accepted,
+    Original
+});
+input!(UiOpen { pub path: Option<String> });
+input!(UiPreview {
+    pub path: String,
+    #[serde(default)] pub view: UiView,
+});
+input!(UiImage {
+    pub path: String,
+    pub id: String,
+    #[serde(default)] pub view: UiView,
+    pub sha256: Option<String>,
+});
