@@ -108,6 +108,7 @@ other frontmatter fields come from the packaged `SKILL.md`.
 The complete manifest contains `SKILL.md` and every Markdown reference, with
 SHA-256 digests (`sha256:` plus lowercase hex) and byte sizes. `resources/read`
 returns their original UTF-8 text with MIME type `text/markdown`.
+`resources/list` lists the skill manifest with its frontmatter name and description.
 `resources/directory/read` lists direct children of `skill://jubarte` and
 `skill://jubarte/references` (without trailing slashes). Directory entries
 use `inode/directory`; file entries include sizes. Unknown skills, resource

@@ -100,6 +100,15 @@ fn manifests(legacy: bool) {
     assert_eq!(skill["uri"], SKILL);
     assert_eq!(skill["frontmatter"]["metadata"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(skill["frontmatter"]["name"], "jubarte");
+    let resources = call(&mut server, legacy, "resources/list", json!({}));
+    let entries = resources["result"]["resources"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["uri"], SKILL);
+    assert_eq!(entries[0]["name"], skill["frontmatter"]["name"]);
+    assert_eq!(entries[0]["description"], skill["frontmatter"]["description"]);
+    assert_eq!(entries[0]["mimeType"], "text/markdown");
+    assert_eq!(entries[0]["size"], source_files()["SKILL.md"].len());
+    cache(&resources["result"], legacy);
     let disk = source_files();
     let description = std::str::from_utf8(&disk["SKILL.md"])
         .unwrap()

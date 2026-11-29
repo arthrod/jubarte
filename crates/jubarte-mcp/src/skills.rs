@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use rmcp::{
     ErrorData,
     model::{
-        CacheScope, GetSkillResult, ListSkillsResult, ReadResourceDirectoryResult,
+        CacheScope, GetSkillResult, ListResourcesResult, ListSkillsResult, ReadResourceDirectoryResult,
         ReadResourceResult, Resource, ResourceContents, Skill, SkillFrontmatter, SkillResource, SkillResources,
     },
 };
@@ -83,6 +83,16 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 
 pub(crate) fn list() -> ListSkillsResult {
     ListSkillsResult::with_all_items(vec![CATALOG.skill.clone()])
+        .with_ttl_ms(TTL_MS)
+        .with_cache_scope(CacheScope::Public)
+}
+
+pub(crate) fn resources() -> ListResourcesResult {
+    let manifests = CATALOG.directories[ROOT].iter()
+        .filter(|resource| resource.uri == CATALOG.skill.uri)
+        .cloned()
+        .collect();
+    ListResourcesResult::with_all_items(manifests)
         .with_ttl_ms(TTL_MS)
         .with_cache_scope(CacheScope::Public)
 }

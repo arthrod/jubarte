@@ -42,6 +42,14 @@ impl ServerHandler for Server {
         Ok(skills::list())
     }
 
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        Ok(skills::resources())
+    }
+
     async fn get_skill(
         &self,
         request: rmcp::model::GetSkillRequestParams,
