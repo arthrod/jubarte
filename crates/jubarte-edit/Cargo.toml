@@ -67,6 +67,7 @@ jubarte-render = { workspace = true, optional = true }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cap-std = { workspace = true }
 cap-primitives = { workspace = true }
+same-file = { workspace = true }
 
 # A replaced output keeps the destination's extended attributes. Mode bits
 # are copied separately; this crate moves the attributes onto the staged inode.

@@ -26,6 +26,26 @@ fn permit(root: &Root) -> JobPermit {
     }
 }
 
+fn staging_path(root: &Path) -> PathBuf {
+    let mut dirs = vec![root.join(".jubarte-staging")];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(dir).unwrap().map(Result::unwrap) {
+            if entry.file_type().unwrap().is_dir() {
+                if entry.file_name().to_string_lossy().ends_with(".partial") {
+                    return entry.path();
+                }
+                dirs.push(entry.path());
+            }
+        }
+    }
+    panic!("no staged output");
+}
+
+fn user_entry_count(root: &Path) -> usize {
+    fs::read_dir(root).unwrap().map(Result::unwrap)
+        .filter(|e| e.file_name() != ".jubarte-staging").count()
+}
+
 struct Sandbox {
     _temp: tempfile::TempDir,
     root: PathBuf,
@@ -245,7 +265,7 @@ fn mcp_confinement_cancelled_edit_publishes_nothing() {
     assert_eq!(sandbox.digest(), before);
     assert!(matches!(result, Err(Error::Cancelled)));
     assert_eq!(
-        fs::read_dir(&sandbox.root).unwrap().count(),
+        user_entry_count(&sandbox.root),
         0,
         "no output or staging remains"
     );
@@ -268,7 +288,7 @@ fn mcp_confinement_cancelled_nested_output_removes_only_created_parents() {
         .prepare_new(&permit, "cancelled/a/b/out.docx", b"bytes")
         .unwrap();
     assert!(pending.commit(&token).is_err());
-    assert_eq!(fs::read_dir(&sandbox.root).unwrap().count(), 0);
+    assert_eq!(user_entry_count(&sandbox.root), 0);
     fs::create_dir(sandbox.root.join("existing")).unwrap();
     drop(
         root.prepare_new(&permit, "existing/a/b/out.docx", b"bytes")
@@ -361,7 +381,7 @@ fn mcp_confinement_cancelled_before_staging_creates_nothing() {
     let result = root.publish_new(&permit, "new_dir/cancelled.docx", b"edited bytes", &token);
     assert_eq!(sandbox.digest(), before);
     assert!(matches!(result, Err(Error::Cancelled)));
-    assert_eq!(fs::read_dir(&sandbox.root).unwrap().count(), 0);
+    assert_eq!(user_entry_count(&sandbox.root), 0);
 }
 
 #[cfg(unix)]
@@ -372,12 +392,7 @@ fn mcp_confinement_cleanup_never_deletes_a_substituted_directory() {
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
     let pending = root.prepare_new(&permit, "new", b"bytes").unwrap();
-    let scratch = fs::read_dir(&sandbox.root)
-        .unwrap()
-        .map(Result::unwrap)
-        .find(|e| e.file_name().to_string_lossy().starts_with(".jubarte-"))
-        .unwrap()
-        .path();
+    let scratch = staging_path(&sandbox.root);
     fs::rename(&scratch, sandbox.root.join("original-staging")).unwrap();
     fs::create_dir(&scratch).unwrap();
     fs::write(scratch.join("victim"), b"keep this file").unwrap();
@@ -394,12 +409,7 @@ fn mcp_confinement_cleanup_preserves_foreign_empty_directory() {
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
     let pending = root.prepare_new(&permit, "new", b"bytes").unwrap();
-    let scratch = fs::read_dir(&sandbox.root)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let scratch = staging_path(&sandbox.root);
     fs::rename(&scratch, sandbox.root.join("owned-staging")).unwrap();
     fs::create_dir(&scratch).unwrap();
     drop(pending);
@@ -508,7 +518,7 @@ fn mcp_confinement_startup_sweeps_only_stale_private_staging() {
     fs::create_dir(&foreign).unwrap();
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
-    assert!(!stale.exists(), "stale unpublished bytes survive startup");
+    assert_eq!(fs::read(stale.join("bytes")).unwrap(), b"unpublished", "legacy staging without owner locks must be preserved");
     assert_eq!(fs::read(future.join("bytes")).unwrap(), b"active");
     assert!(foreign.is_dir());
     assert!(
@@ -552,12 +562,7 @@ fn mcp_confinement_staging_is_private_and_sweep_never_follows_links() {
             .is_symlink()
     );
     let pending = root.prepare_new(&permit, "new/out", b"private").unwrap();
-    let scratch = fs::read_dir(sandbox.root.join("new"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let scratch = staging_path(&sandbox.root);
     assert_eq!(
         fs::metadata(&scratch).unwrap().permissions().mode() & 0o777,
         0o700
@@ -670,12 +675,7 @@ fn mcp_confinement_cleanup_preserves_unowned_names_directory() {
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
     let pending = root.prepare_new(&permit, "out", b"bytes").unwrap();
-    let scratch = fs::read_dir(&sandbox.root)
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let scratch = staging_path(&sandbox.root);
     fs::create_dir(scratch.join("names")).unwrap();
     drop(pending);
     assert!(
