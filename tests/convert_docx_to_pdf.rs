@@ -49280,17 +49280,33 @@ fn convert_with_font_index(dir: &std::path::Path, index: Option<&std::ffi::OsStr
     pdf
 }
 
+/// The generation-4 font index header line (#274): generation, rules
+/// revision, embedding mode, the source build id, then the version.
+fn assert_font_index_header(text: &str) {
+    let header = text.lines().next().unwrap_or_default();
+    let mode = if cfg!(feature = "embedded-fonts") {
+        "true"
+    } else {
+        "false"
+    };
+    let prefix = format!("jubarte-font-index\t4\trules=1\tembedded={mode}\tbuild=");
+    assert!(
+        header.starts_with(&prefix),
+        "header {header:?} lacks {prefix:?}"
+    );
+    assert!(
+        header.ends_with(concat!("\t", env!("CARGO_PKG_VERSION"))),
+        "header {header:?} lacks the version"
+    );
+}
+
 #[test]
 fn font_index_default_location_persists_missing_family_across_processes() {
     let dir = tempfile::tempdir().unwrap();
     convert_with_font_index(dir.path(), None);
     let path = dir.path().join("font-index.tsv");
     let first = std::fs::read_to_string(&path).unwrap();
-    assert!(first.starts_with(concat!(
-        "jubarte-font-index\t3\t",
-        env!("CARGO_PKG_VERSION"),
-        "\n"
-    )));
+    assert_font_index_header(&first);
     assert!(
         first.lines().any(|line| line.contains("PR214MissingFont")),
         "missing families must also be cached"
@@ -49308,8 +49324,10 @@ fn font_index_custom_location_recovers_from_stale_or_torn_cache() {
         // pass, generation 2 cached an unreadable-folder miss (#2051).
         concat!("jubarte-font-index\t1\t", env!("CARGO_PKG_VERSION"), "\n"),
         concat!("jubarte-font-index\t2\t", env!("CARGO_PKG_VERSION"), "\n"),
+        // Generation 3 predates the mode and rules partition (#274).
+        concat!("jubarte-font-index\t3\t", env!("CARGO_PKG_VERSION"), "\n"),
         concat!(
-            "jubarte-font-index\t3\t",
+            "jubarte-font-index\t4\trules=1\tembedded=true\tbuild=0\t",
             env!("CARGO_PKG_VERSION"),
             "\ntruncated-row\n"
         ),
@@ -49319,11 +49337,7 @@ fn font_index_custom_location_recovers_from_stale_or_torn_cache() {
         std::fs::write(&path, contents).unwrap();
         convert_with_font_index(dir.path(), Some(path.as_os_str()));
         let recovered = std::fs::read_to_string(&path).unwrap();
-        assert!(recovered.starts_with(concat!(
-            "jubarte-font-index\t3\t",
-            env!("CARGO_PKG_VERSION"),
-            "\n"
-        )));
+        assert_font_index_header(&recovered);
         assert!(recovered.contains("PR214MissingFont"));
         assert!(!recovered.contains("truncated-row"));
         assert!(!dir.path().join("font-index.tsv").exists());
