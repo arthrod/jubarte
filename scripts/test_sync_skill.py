@@ -62,11 +62,11 @@ def test_sync_replaces_a_directory_with_a_file_and_back(swap):
         (old / 'references/guide.md/intro.md').write_text('intro')
         (new / 'references/guide.md').write_text('guide')
         if swap == 'file to directory':
-            source, destination = destination, source
-            shutil.rmtree(destination)
-            shutil.copytree(new, destination)
-            shutil.rmtree(source)
-            shutil.copytree(old, source)
+            assert (source / 'references/guide.md').is_dir()
+            assert (destination / 'references/guide.md').is_file()
+        else:
+            assert (source / 'references/guide.md').is_file()
+            assert (destination / 'references/guide.md').is_dir()
         result = subprocess.run([sys.executable, str(root / 'scripts/sync_skill.py')], capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         assert snapshot(root / 'crates/jubarte-mcp/skill/jubarte') == snapshot(root / 'skills/jubarte')

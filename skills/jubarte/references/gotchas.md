@@ -107,8 +107,9 @@ SPDX-License-Identifier: Apache-2.0
   fallback between them): macOS `~/Library/Application Support/jubarte/fonts`,
   Windows `%APPDATA%\jubarte\fonts`, Linux `$XDG_DATA_HOME/jubarte/fonts`
   or its fallback (`~/.local/share/jubarte/fonts`). A read never fails
-  for want of a font, but its page markers can then be estimates; `read
-  --no-page-markers`, `--json` and `--for-edit` skip the layout.
+  for want of a font, but its page markers can then be estimates. `read
+  --no-page-markers` leaves the markers out, yet still lays the document
+  out to count its pages when the file caches no page breaks.
 - `jubarte doctor` (`--json`; over MCP, `docx_doctor`) says what this
   build can draw with: whether the fonts are compiled in (`embedded`), the
   folders searched, and the open substitute families and styles found or
