@@ -4,6 +4,8 @@
 
 import json
 
+import stat
+
 import pytest
 from check_skill_package import Entry, check_entries
 
@@ -473,6 +475,30 @@ def test_root_record_with_link_mode_is_refused():
             archive_entries(archive, "slim")
 
 
+@pytest.mark.parametrize(
+    ("name", "mode"),
+    [
+        # A directory's name with a regular file's mode: is_dir() reads only
+        # the trailing slash, so the mode must agree with it.
+        ("jubarte/", stat.S_IFREG | 0o644),
+        ("jubarte/references/", stat.S_IFREG | 0o644),
+        # And a file's name with a directory's mode.
+        ("jubarte/SKILL.txt", stat.S_IFDIR | 0o755),
+    ],
+)
+def test_record_whose_mode_contradicts_its_name_is_refused(name, mode):
+    import io
+    import zipfile
+
+    from check_skill_package import archive_entries
+
+    record = zipfile.ZipInfo(name)
+    record.external_attr = mode << 16
+    with zipfile.ZipFile(io.BytesIO(_zip([(record, b""), ("jubarte/SKILL.md", b"---\n")]))) as archive:
+        with pytest.raises(ValueError, match="mode contradicts its name"):
+            archive_entries(archive, "slim")
+
+
 def test_integration_oversized_text_is_refused_before_it_is_read(tmp_path, monkeypatch):
     from pathlib import Path
 
@@ -559,7 +585,9 @@ def test_tree_refuses_many_small_text_files_past_the_total_text_budget(tmp_path,
         (tmp_path / "references" / f"r{n}.md").write_bytes(b"x" * 4)
     reads = []
     real_open = check_skill_package.Path.open
-    monkeypatch.setattr(check_skill_package.Path, "open", lambda self, *a, **k: reads.append(self) or real_open(self, *a, **k))
+    monkeypatch.setattr(
+        check_skill_package.Path, "open", lambda self, *a, **k: reads.append(self) or real_open(self, *a, **k)
+    )
     with pytest.raises(ValueError, match="text budget"):
         check_skill_package.tree_entries(tmp_path)
     assert reads == []
@@ -573,7 +601,9 @@ def test_tree_refuses_more_than_512_files_before_reading_any(tmp_path, monkeypat
         (tmp_path / "references" / f"r{n:03}.md").write_bytes(b"x")
     reads = []
     real_open = check_skill_package.Path.open
-    monkeypatch.setattr(check_skill_package.Path, "open", lambda self, *a, **k: reads.append(self) or real_open(self, *a, **k))
+    monkeypatch.setattr(
+        check_skill_package.Path, "open", lambda self, *a, **k: reads.append(self) or real_open(self, *a, **k)
+    )
     with pytest.raises(ValueError, match="513 > 512"):
         check_skill_package.tree_entries(tmp_path)
     assert reads == []

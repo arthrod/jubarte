@@ -268,6 +268,10 @@ def archive_entries(archive: zipfile.ZipFile, variant: str = "protocol") -> list
             kind = "symlink"
         elif stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR}:
             kind = "special"
+        elif stat.S_IFMT(mode) == (stat.S_IFREG if info.is_dir() else stat.S_IFDIR):
+            # is_dir() reads only the trailing slash: a record whose mode
+            # says the other type is refused, never trusted by its name.
+            raise ValueError(f"record mode contradicts its name: {info.filename}")
         if info.is_dir():
             name = name[:-1]
             # The root record is skipped only once its type is a directory.
