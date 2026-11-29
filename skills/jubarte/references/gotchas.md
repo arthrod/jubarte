@@ -1,0 +1,78 @@
+# Gotchas
+
+## Read exactness
+
+- Copy anchors from `read` output; do not retype. Smart quotes, non-breaking
+  spaces, tabs (`\t`), and Symbol bullets (U+FFFC) are literal.
+- A bare number (`12`) is refused; use the settled spelling (`p12`, `r12`,
+  `c12`). Ids need no quotes in bash, zsh, or csh.
+- `read --json` and `read --for-edit` keep validity counts even under `-q`.
+
+## Plans that get refused
+
+- `find` must occur exactly once per paragraph without `occurrence`.
+- Run text is plain: no tabs or newlines inside `text`/`replacement`.
+- A range crossing a tab, break, field, hyperlink, or content control is
+  refused; edit the words on either side. A changed word inside a link or
+  field refuses a `rewrite` too.
+- Two inserts at the same position keep plan order; a replace plus an
+  insert inside its range is `OVERLAPPING_EDITS`.
+- `delete_paragraph` refuses section-break paragraphs and single-paragraph
+  table cells. `merge_paragraphs` refuses section breaks and non-plain
+  followers; do not touch the merged paragraph otherwise in the same plan.
+- `insert_table` anchors on a body paragraph outside any table; ragged
+  rows or a `widths_dxa` count mismatch is `INVALID_EDIT`.
+- `redact` fails closed: `REDACTION_LEAK` names the parts (never the
+  text) when the text survives anywhere in either output. Redact every
+  copy in the same plan; a short `find` can match an attribute value.
+- `settings` writes `word/settings.xml` in both outputs alike (not a
+  revision); two `settings` in one plan is `OVERLAPPING_EDITS`. It takes
+  no password.
+- Under `"existing_revisions": "keep"` you cannot edit inside another
+  author's insertions or deletions, nor fill a control until the tracked
+  emitter handles fills; resolve or accept/reject those first. Also pair
+  `insert_toc` with top-level `"update_fields": true` only on a clean
+  file; under `keep`, `update_fields` is refused and `insert_toc` alone
+  is tracked as an insertion.
+- A `delete_paragraph` comment lives on the deleted text in the redline
+  only. Comments on inserted runs are in the file; the current renderer
+  paints balloons for comments on inserted paragraphs but not yet for
+  comments inside inserted runs.
+- Comments on another author's text are allowed and noted; accepting or
+  rejecting their changes, or deleting, rewording, resolving, or
+  reopening their comments, needs a reply instead when `"others": "keep"`.
+- `accept`/`reject` keep both sides of a move together; a change whose
+  `inside` holder is resolved away goes with it. Accepting a deleted
+  paragraph mark joins it to the next paragraph, as Word does.
+- `convert --track-changes accept|reject` and `accept`/`reject` offer
+  `--keep-nested-comment` (default off): keeps a wholly removed anchor's
+  thread on an empty untracked anchor instead of dropping it.
+
+## Verification
+
+- Page count is the renderer's layout, not Word's; treat a one-page
+  difference as possible on dense documents. Compare against Word with
+  `--revisions word` (Word's own markup); the default `conventional`
+  style (red strike, blue underline, green moves) is easier to read.
+- `--report` lists every font and whether it was substituted;
+  `--fail-on-substitution` turns that into exit 4 for CI.
+- A `validate` audit finding's `location` is the paragraph id to edit.
+  `validate --rules a11y,style,structure --strict` fails on warnings too.
+- Parse/schema refusals may leave stdout empty; read stderr for the
+  reason. Execution refusals report on stdout; plan-level refusals may
+  have no operation.
+- Keep the original the user gave you (`cp contract.docx
+  contract.orig.docx`) and validate against it.
+- `check` in this build only runs `--expect` contracts whose
+  `source.sha256` names the file's own bytes.
+
+## Slim builds and fonts
+
+- Reading, editing, comparing, and validating need no fonts.
+- PDF and PNG layout substitutes missing fonts and warns. On builds that
+  ship it, `jubarte doctor` shows the embedding mode, the missing
+  families and styles, and the search directories; on this checkout the
+  0.20.0 binary predates it, so use `convert --report` /
+  `--font-report` and `--fail-on-substitution` to audit substitution.
+- A host-supplied font directory is `$JUBARTE_FONT_DIR`, then
+  `~/.local/share/jubarte/fonts`.
