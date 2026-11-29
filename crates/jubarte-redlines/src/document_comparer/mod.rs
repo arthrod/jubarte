@@ -1750,7 +1750,8 @@ fn compare_documents_impl(
     if settings.word_platform == WordPlatform::Windows {
         adopt_revised_package_defaults(&mut out, &pkg2, &main1, &revised_style_numbering, settings);
         // #173: where the revised `w:docDefaults` carry no `w:pPrDefault`,
-        // the redline's get Word's built-in paragraph defaults.
+        // the redline's get Word's built-in paragraph defaults; #307: where
+        // they carry no `w:rPrDefault`, Word's factory run defaults.
         materialize_output_paragraph_defaults(&mut out);
     }
 

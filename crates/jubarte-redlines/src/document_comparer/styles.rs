@@ -4130,9 +4130,36 @@ pub(super) fn materialize_output_paragraph_defaults(out: &mut PartFs) {
     let Some(root) = dom.root(document) else {
         return;
     };
-    if materialize_builtin_paragraph_defaults(&mut dom, root) {
+    let paragraph = materialize_builtin_paragraph_defaults(&mut dom, root);
+    let run = materialize_factory_run_defaults(&mut dom, root);
+    if paragraph || run {
         out.set_part("word/styles.xml", dom.serialize_element(root).into_bytes());
     }
+}
+
+/// #307: the run half of [`materialize_output_paragraph_defaults`]. Where the
+/// adopted `w:docDefaults` have no `w:rPrDefault`, Windows Word 2024's
+/// redline writes Word's factory run defaults there ([`FACTORY_DD_RPR`]:
+/// theme fonts, kern 2, size 24, en-US, standard contextual ligatures), the
+/// values the revision read with. A `w:rPrDefault` that is present, empty or
+/// not, is the revision's own and stays as it is; a stylesheet with no
+/// `w:docDefaults` is left alone, as above.
+fn materialize_factory_run_defaults(dom: &mut Dom, root: NodeId) -> bool {
+    let Some(defaults) = dom.element(root, &W::name("docDefaults")) else {
+        return false;
+    };
+    if dom.element(defaults, &W::name("rPrDefault")).is_some() {
+        return false;
+    }
+    let factory = dom.parse_xdocument(FACTORY_DD_RPR);
+    let Some(rpr) = dom.root(factory) else {
+        return false;
+    };
+    let run_defaults = dom.new_element(W::name("rPrDefault"));
+    dom.add(run_defaults, rpr);
+    // CT_DocDefaults: rPrDefault comes before pPrDefault.
+    dom.add_first(defaults, run_defaults);
+    true
 }
 
 /// When the A-based styles part lacks `docDefaults` or `latentStyles`, copy
