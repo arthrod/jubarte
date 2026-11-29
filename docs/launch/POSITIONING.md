@@ -49,7 +49,7 @@ The MCP server exposes that engine as tools. The Agent Skill tells the host when
 | Redline mean 74.109 against Docxodus 71.673 on the 543 of those pairs it completed; 3 scored-zero redlines | jubarte 0.20.0 engine, Word PDF references | [S7] [S6] |
 | PDF mean 78.0156 against LibreOffice 58.0667 on 860 documents; 0 scored-zero conversions | jubarte 0.20.0 engine, Word PDF references | [S8] [S6] |
 | Existing install added 36 MB to a fresh container, with a 14 MB download | jubarte 0.11.2, measured on 2026-10-04; not the new skill package | [S10] |
-| Slim total budget under 16,777,216 bytes | Plan limit for the new package, not a measured artifact | [S5] |
+| Slim total budget of at most 16,146,432 bytes (the protocol ceiling is 16,777,216) | Plan limit for the new package, not a measured artifact | [S5] |
 | The example redline has 9 revisions and reject restores the original text | One checked example, not a benchmark | [S13] |
 
 ## Message hierarchy

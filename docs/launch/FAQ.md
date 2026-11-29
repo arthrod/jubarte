@@ -117,6 +117,10 @@ No. This file is part of a draft-only kit. No community post, listing, manifest,
 
 Layer 7 measured macOS arm64 slim at **14,360,646 extracted bytes**, **14,264,672 executable bytes**, with **1,785,786 bytes of total headroom**. These local observations do not establish sizes for other targets or a future tag. Full measured 22,873,718 extracted bytes and is exempt from the byte ceiling; the 512-file limit still applies. [S16]
 
-MCP Registry installation is pending until the owner configures
-`MCP_REGISTRY_NAMESPACE` and OIDC publishing. Without that setup, the release
-skips Registry publication with a warning; direct release downloads work.
+MCP Registry installation is pending until the owner configures three
+repository variables and OIDC publishing: `MCP_REGISTRY_NAMESPACE`,
+`MCP_PUBLISHER_VERSION` (the pinned `mcp-publisher` release, as `vX.Y.Z`) and
+`MCP_PUBLISHER_SHA256` (that archive's 64-character lowercase SHA-256). With
+the namespace unset, the release skips Registry publication with a warning;
+with the namespace set and either pin missing or malformed, the Registry job
+fails. Direct release downloads work either way.

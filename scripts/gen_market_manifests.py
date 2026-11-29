@@ -12,18 +12,20 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
-# Sole target/variant authority for packaging and future release jobs.
+# Sole target/variant authority for packaging and the release jobs,
+# including the GitHub runner each target builds on.
 TARGETS = {
-    "macos-aarch64": {"rust": "aarch64-apple-darwin", "platform": "darwin", "arch": "arm64", "exe": "jubarte"},
-    "macos-x86_64": {"rust": "x86_64-apple-darwin", "platform": "darwin", "arch": "x64", "exe": "jubarte"},
-    "linux-musl-x86_64": {"rust": "x86_64-unknown-linux-musl", "platform": "linux", "arch": "x64", "exe": "jubarte"},
+    "macos-aarch64": {"rust": "aarch64-apple-darwin", "platform": "darwin", "arch": "arm64", "exe": "jubarte", "runner": "macos-latest"},
+    "macos-x86_64": {"rust": "x86_64-apple-darwin", "platform": "darwin", "arch": "x64", "exe": "jubarte", "runner": "macos-15-intel"},
+    "linux-musl-x86_64": {"rust": "x86_64-unknown-linux-musl", "platform": "linux", "arch": "x64", "exe": "jubarte", "runner": "ubuntu-latest"},
     "linux-musl-aarch64": {
         "rust": "aarch64-unknown-linux-musl",
         "platform": "linux",
         "arch": "arm64",
         "exe": "jubarte",
+        "runner": "ubuntu-24.04-arm",
     },
-    "windows-x86_64": {"rust": "x86_64-pc-windows-msvc", "platform": "win32", "arch": "x64", "exe": "jubarte.exe"},
+    "windows-x86_64": {"rust": "x86_64-pc-windows-msvc", "platform": "win32", "arch": "x64", "exe": "jubarte.exe", "runner": "windows-latest"},
 }
 VARIANTS = {
     "full": {"suffix": "", "features": "cli,mcp,fast-alloc,embedded-fonts,self-update"},

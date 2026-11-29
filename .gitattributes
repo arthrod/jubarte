@@ -22,3 +22,5 @@ skills/** text eol=lf
 crates/jubarte-mcp/skill/** text eol=lf
 # Wrappers are compared byte-for-byte by the Linux release gate.
 GEMINI.md text eol=lf
+# Packed into every plugin zip, whose digests the release gate checks.
+.claude-plugin/icon.svg text eol=lf

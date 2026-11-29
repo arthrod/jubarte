@@ -61,10 +61,7 @@ jobs:
           import json, sys
           sys.path.insert(0, 'scripts')
           from gen_market_manifests import TARGETS
-          runners = {('darwin', 'arm64'): 'macos-latest', ('darwin', 'x64'): 'macos-15-intel',
-                     ('linux', 'arm64'): 'ubuntu-24.04-arm', ('linux', 'x64'): 'ubuntu-latest',
-                     ('win32', 'x64'): 'windows-latest'}
-          rows = [dict(artifact=name, target=r['rust'], exe=r['exe'], os=runners[r['platform'], r['arch']])
+          rows = [dict(artifact=name, target=r['rust'], exe=r['exe'], os=r['runner'])
                   for name, r in TARGETS.items()]
           print('matrix=' + json.dumps({'include': rows}))
           PYCODE
@@ -681,7 +678,8 @@ jobs:
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
             --dir .scratch/registry/dist --pattern 'jubarte-skill*.zip' \
             --pattern 'jubarte-plugin-*.zip' --pattern '*.mcpb' --pattern 'server*.json' \
-            --pattern 'marketplace.json' --pattern 'sizes.json'
+            --pattern 'marketplace.json' --pattern 'sizes.json' \
+            --pattern 'skill-artifact-digests.json'
           python3 scripts/check_skill_release.py .scratch/registry/dist --version "$VER"
           python3 - <<'PY'
           import json, os

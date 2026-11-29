@@ -45,7 +45,7 @@ gh release download "v$VERSION" --repo "$REPO" \
   --pattern "jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb" \
   --pattern marketplace.json --pattern SHA256SUMS.txt
 for file in *.zip *.mcpb; do
-  gh attestation verify "$file" --repo "$REPO"
+  gh attestation verify "$file" --repo "$REPO" || exit 1
 done
 unzip "jubarte-skill$SUFFIX-$VERSION-$PLATFORM.zip" -d skill
 unzip "jubarte-plugin-$VARIANT-$VERSION-$PLATFORM.zip" -d plugin
@@ -146,8 +146,10 @@ refer to the exact uploaded bundle. A Registry-aware client can discover the
 appropriate `io.github.jandira-tech/jubarte-VARIANT-TARGET` record once it is
 published (target underscores become hyphens). Registry acceptance is a
 release-time check. Registry installation is pending until the owner configures
-`MCP_REGISTRY_NAMESPACE` and OIDC publishing. Without that configuration the
-release skips Registry publication with a warning; direct downloads still work.
+`MCP_REGISTRY_NAMESPACE`, `MCP_PUBLISHER_VERSION` (`vX.Y.Z`),
+`MCP_PUBLISHER_SHA256` (64 lowercase hex) and OIDC publishing. With the
+namespace unset the release skips Registry publication with a warning; with it
+set and a pin missing, the Registry job fails. Direct downloads still work.
 To obtain the record directly:
 
 ```sh

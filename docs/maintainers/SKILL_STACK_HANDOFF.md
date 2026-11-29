@@ -51,7 +51,8 @@ stack top-first, never cherry-pick a lower layer alone.
   bundles, MCP Registry records, `.claude-plugin/marketplace.json`, Gemini
   extension. `scripts/package_skill.py`, `scripts/check_skill_package.py`,
   `scripts/gen_market_manifests.py`, `scripts/check_skill_release.py`.
-- Slim budget: 16,146,432 bytes total, 512 files. macOS arm64 slim has
+- Slim budget: 16,146,432 bytes total, 128 files (every variant keeps the
+  protocol's 512-file limit). macOS arm64 slim has
   1,730,573 bytes of headroom with the current card. Full has no byte
   ceiling (#270) but keeps the file limit and a 64 MiB decompression bound.
 - Release: skill build and attestation jobs in `.github/workflows/release.yml`,

@@ -281,3 +281,27 @@ def test_integration_gate_verifies_reordered_download(dist, tmp_path):
     for path in sorted(dist.iterdir(), reverse=True):
         shutil.copyfile(path, downloaded / path.name)
     assert check_release(downloaded, VERSION) == check_release(dist, VERSION)
+
+
+def test_integration_a_failed_copy_leaves_no_partial_stage(dist, tmp_path, monkeypatch):
+    # Review of #294: a copy that fails halfway must not leave some assets
+    # staged and others missing.
+    import shutil
+    import check_skill_release
+
+    prepare(dist, VERSION)
+    calls = []
+    real = shutil.copyfile
+
+    def failing(source, destination, *args, **kwargs):
+        calls.append(destination)
+        if len(calls) == 3:
+            raise OSError("disk full")
+        return real(source, destination, *args, **kwargs)
+
+    monkeypatch.setattr(check_skill_release.shutil, "copyfile", failing)
+    stage = tmp_path / "stage"
+    with pytest.raises(OSError, match="disk full"):
+        check_release(dist, VERSION, stage)
+    assert not stage.exists() or not any(stage.iterdir()), sorted(p.name for p in stage.iterdir())
+    assert not [p for p in tmp_path.iterdir() if p.name.startswith(".stage-")], "temporary copy removed"

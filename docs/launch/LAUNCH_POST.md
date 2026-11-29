@@ -30,9 +30,9 @@ Use this when you have `original.docx` and `revised.docx` in one folder.
 1. Download the full or slim skill package for your platform and unzip it. `[DECIDE: public download location]`
 2. Point your agent at the folder that contains the unzipped skill and the two documents.
 3. Ask: “Use the jubarte skill. Compare `original.docx` with `revised.docx`, list the tracked changes, then accept only the fee changes and write `reviewed.docx`.”
-4. Ask: “Validate `reviewed.docx` and show the text diff against the accepted version.”
+4. Ask: “Validate `reviewed.docx` and show the text diff between `revised.docx` and `reviewed.docx`.” The diff lists the non-fee changes that `reviewed.docx` does not take.
 
-The result is a DOCX with tracked changes and a clean copy under the names you gave. The example workflow in the repository uses a short consulting letter: the compare records 9 revisions, accept leaves no changes, and reject restores the original text. [S13]
+The result is a DOCX with tracked changes and a clean copy under the names you gave. The example workflow in the repository uses a short consulting letter: the compare records 9 revisions, accepting all of them leaves no tracked changes, and rejecting all of them restores the original text. [S13]
 
 You do not need Python, Node, LibreOffice, pandoc, or a Word process running behind the server. The engine is a single binary. [S1] [S2] [S5]
 
@@ -84,9 +84,13 @@ This post is a draft. No publish date, link, contact, or community post has been
 
 Layer 7 measured macOS arm64 slim at **14,360,646 extracted bytes**, **14,264,672 executable bytes**, with **1,785,786 bytes of total headroom**. These local observations do not establish sizes for other targets or a future tag. Full measured 22,873,718 extracted bytes and is exempt from the byte ceiling; the 512-file limit still applies. [S16]
 
-MCP Registry installation is pending until the owner configures
-`MCP_REGISTRY_NAMESPACE` and OIDC publishing. Without that setup, the release
-skips Registry publication with a warning; direct release downloads work.
+MCP Registry installation is pending until the owner configures three
+repository variables and OIDC publishing: `MCP_REGISTRY_NAMESPACE`,
+`MCP_PUBLISHER_VERSION` (the pinned `mcp-publisher` release, as `vX.Y.Z`) and
+`MCP_PUBLISHER_SHA256` (that archive's 64-character lowercase SHA-256). With
+the namespace unset, the release skips Registry publication with a warning;
+with the namespace set and either pin missing or malformed, the Registry job
+fails. Direct release downloads work either way.
 
 Set `JUBARTE_BINARY` to the bundled executable and `DOCUMENT_ROOT` to an
 existing absolute document directory before running the command.

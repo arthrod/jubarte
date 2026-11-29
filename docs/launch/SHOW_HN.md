@@ -23,7 +23,7 @@ Hi HN,
 
 I work on jubarte, an in-process DOCX engine. We are packaging it as one self-contained executable that runs as a stdio MCP server and as an Agent Skill folder.
 
-The server command is `jubarte mcp --root DIR`. The root must be an absolute path. Files are resolved under that root, outputs need new paths, the server opens no network port, and it starts no child processes. The tools cover read, inspect, compare, edit as tracked changes, changes, accept, reject, validate, comments, audit, render, and a document view. [S4] [S5]
+The server command is `jubarte mcp --root DIR`. The root must be an absolute path. Files are resolved under that root, outputs need new paths, the server opens no network port, and it starts no child processes. The tools cover read, inspect, compare, edit as tracked changes, changes, accept, reject, validate, comments, scrub, diff, render, and a document view. [S4] [S5]
 
 The skill is a folder named `jubarte/` with `SKILL.md` and references. The same text is embedded in the MCP server, so the folder and server describe the same workflow. There are full and slim packages. Full packages embed fonts. Slim packages leave PDF and PNG rendering to host fonts, but read, edit, compare, and validate work without them. [S5] [S14]
 

@@ -85,6 +85,10 @@ curl -s https://pypi.org/pypi/jubarte-docx/json \
 uv run --no-project --with jubarte-docx python -m jubarte --help
 ```
 
-MCP Registry installation is pending until the owner configures
-`MCP_REGISTRY_NAMESPACE` and OIDC publishing. Without that setup, the release
-skips Registry publication with a warning; direct release downloads work.
+MCP Registry installation is pending until the owner configures three
+repository variables and OIDC publishing: `MCP_REGISTRY_NAMESPACE`,
+`MCP_PUBLISHER_VERSION` (the pinned `mcp-publisher` release, as `vX.Y.Z`) and
+`MCP_PUBLISHER_SHA256` (that archive's 64-character lowercase SHA-256). With
+the namespace unset, the release skips Registry publication with a warning;
+with the namespace set and either pin missing or malformed, the Registry job
+fails. Direct release downloads work either way.

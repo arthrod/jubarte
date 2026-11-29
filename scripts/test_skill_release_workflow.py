@@ -107,3 +107,29 @@ def test_mcpb_execution_has_no_attestation_authority_and_uses_integrity_lock():
     assert '--prepare' not in runs(attest)  # verify the gate's recorded digests, never regenerate
     assert any(s.get('with', {}).get('name') == 'skill-checked' for s in steps)
     assert 'skill-attest' in jobs['release']['needs']
+
+
+def test_registry_download_fetches_every_file_the_release_check_requires():
+    # The registry job re-runs check_skill_release.py on what it downloads,
+    # and that check refuses a missing metadata file (#287-#294 review).
+    import fnmatch
+    import shlex
+    from gen_market_manifests import VARIANTS, record_name
+    text = runs(workflow()['publish-mcp-registry'])
+    download = text[text.index('gh release download'):text.index('python3 scripts/check_skill_release.py')]
+    words = shlex.split(download.replace('\\\n', ' '))
+    patterns = [words[i + 1] for i, w in enumerate(words) if w == '--pattern']
+    required = {'server.json', 'marketplace.json', 'sizes.json', 'skill-artifact-digests.json'}
+    required |= {record_name(v, t) for v in VARIANTS for t in TARGETS}
+    for name in sorted(required):
+        assert any(fnmatch.fnmatch(name, p) for p in patterns), f'{name} not downloaded by {patterns}'
+
+
+def test_skill_runners_come_from_the_target_table_and_match_the_binary_builds():
+    text = runs(workflow()['version'])
+    assert "os=r['runner']" in text and 'runners = {' not in text
+    builds = {row['target']: row['os'] for row in workflow()['binaries']['strategy']['matrix']['include']}
+    for name, row in TARGETS.items():
+        assert row['runner'], name
+        if row['rust'] in builds:
+            assert builds[row['rust']] == row['runner'], (name, builds[row['rust']])

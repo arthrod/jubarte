@@ -63,11 +63,13 @@ Word-faithful remains an engineering target, not byte-for-byte identity. Known d
 
 ## Bluesky
 
-jubarte now ships its DOCX engine as a self-contained MCP server and Agent Skill.
+A three-post thread; each post stays under Bluesky's 300-character limit without its `[S#]` keys and with the link added to the last.
 
-One binary, an absolute file root, native tracked changes, validation, and a document card on MCP Apps hosts. No Python, Node, LibreOffice, pandoc, or Word process behind the server. [S1] [S4] [S5]
+1/3 jubarte now ships its DOCX engine as a self-contained MCP server and Agent Skill.
 
-0.20.0 engine evidence: 600 redline pairs, mean 74.109 vs Docxodus 71.673 (Docxodus scored 543 of the 600 pairs); 860 conversions, mean 78.0156 vs LibreOffice 58.0667. Word PDFs were references. Not MCP-server numbers. [S7] [S8] [S6]
+2/3 One binary, an absolute file root, native tracked changes, validation, and a document card on MCP Apps hosts. No Python, Node, LibreOffice, pandoc, or Word process behind the server. [S1] [S4] [S5]
+
+3/3 0.20.0 engine evidence: 600 redline pairs, mean 74.109 vs Docxodus 71.673 (Docxodus scored 543 of the 600 pairs); 860 conversions, mean 78.0156 vs LibreOffice 58.0667. Word PDFs were references. Not MCP-server numbers. [S7] [S8] [S6]
 
 `[DECIDE: link]`
 

@@ -174,8 +174,16 @@ def check_release(folder: Path, version: str, stage: Path | None = None) -> dict
         for name in sources:
             if (stage / name).exists() or (stage / name).is_symlink():
                 raise ValueError(f"refusing to overwrite staged asset: {name}")
-        for name, source in sources.items():
-            shutil.copyfile(source, stage / name)
+        # Copy into a sibling first, so a failed copy stages nothing; the
+        # renames into place stay on one file system.
+        temporary = Path(tempfile.mkdtemp(prefix=".stage-", dir=stage.parent))
+        try:
+            for name, source in sources.items():
+                shutil.copyfile(source, temporary / name)
+            for name in sources:
+                (temporary / name).replace(stage / name)
+        finally:
+            shutil.rmtree(temporary, ignore_errors=True)
     return sizes
 
 
