@@ -554,3 +554,53 @@ fn system_fonts_are_off_only_when_the_variable_says_so() {
     assert!(font::scope_from(&|_| None).has_system());
     assert!(font::scope_from(&env("off")).has_user());
 }
+
+// The scan boundary is injected: these discovery-policy tests read no disk.
+#[test]
+fn a_family_without_a_latin_key_is_searched_in_its_whole_family_folder() {
+    let cloud = std::path::PathBuf::from("CloudFonts/STFangsong");
+    let user = std::path::Path::new("fonts");
+    let called = std::cell::Cell::new(false);
+    font::with_scope(font::FontScope::USER_ONLY, || {
+        let (_, listed) = font::scan_family_faces_in(
+            "华文仿宋",
+            vec![(cloud.clone(), true)],
+            Some(user),
+            |family, dirs, own| {
+                called.set(true);
+                assert_eq!(family, "华文仿宋");
+                assert_eq!(dirs, [(cloud.clone(), true)]);
+                assert_eq!(own, Some(user));
+                Vec::new()
+            },
+        );
+        assert_eq!(listed, [cloud, user.to_path_buf()]);
+    });
+    assert!(
+        called.get(),
+        "localized names must reach the whole-family scanner"
+    );
+}
+
+#[test]
+fn jubartes_own_folder_is_searched_alone_when_the_system_folders_are_off() {
+    let user = std::path::Path::new("fonts");
+    let called = std::cell::Cell::new(false);
+    font::with_scope(font::FontScope::USER_ONLY, || {
+        let (_, listed) =
+            font::scan_family_faces_in("Carlito", Vec::new(), Some(user), |family, dirs, own| {
+                called.set(true);
+                assert_eq!(family, "Carlito");
+                assert!(dirs.is_empty());
+                assert_eq!(own, Some(user));
+                Vec::new()
+            });
+        assert_eq!(listed, [user.to_path_buf()]);
+        let (faces, listed) =
+            font::scan_family_faces_in("Carlito", Vec::new(), None, |_, _, _| Vec::new());
+        assert!(faces.is_empty());
+        assert!(listed.is_empty());
+    });
+    assert!(called.get(), "the user folder alone is a search source");
+}
+

@@ -2714,6 +2714,24 @@ pub(crate) fn search_directories() -> Vec<PathBuf> {
 }
 
 fn scan_family_faces(family: &str, user: Option<&Path>) -> (SourcedFaces, Vec<PathBuf>) {
+    // Word's cloud-font folders are the machine's.
+    let cloud = if font_scope().has_system() {
+        cloud_font_dirs(family)
+    } else {
+        Vec::new()
+    };
+    scan_family_faces_in(family, cloud, user, faces_with_user_fonts)
+}
+
+/// [`scan_family_faces`] with Word's cloud-font folders given by the
+/// caller: `cloud` holds each whole-family folder that may answer
+/// `family`. A test lists folders of its own.
+pub(crate) fn scan_family_faces_in(
+    family: &str,
+    cloud: Vec<(PathBuf, bool)>,
+    user: Option<&Path>,
+    scan: impl FnOnce(&str, &[(PathBuf, bool)], Option<&Path>) -> SourcedFaces,
+) -> (SourcedFaces, Vec<PathBuf>) {
     let scope = font_scope();
     let norm = |s: &str| -> String {
         s.chars()
@@ -2735,18 +2753,17 @@ fn scan_family_faces(family: &str, user: Option<&Path>) -> (SourcedFaces, Vec<Pa
     } else {
         Vec::new()
     };
-    if scope.has_system() {
-        dirs.extend(cloud_font_dirs(family));
-    }
+    dirs.extend(cloud);
     let user = user.filter(|_| scope.has_user());
     let mut listed: Vec<PathBuf> = dirs.iter().map(|(d, _)| d.clone()).collect();
     listed.extend(user.map(Path::to_path_buf));
-    // A name with no Latin key matches no file name: only a whole-family
-    // folder (above) can answer it, not jubarte's own.
-    if !latin {
+    // With no folder to list there is nothing to search; `faces_with_user_fonts`
+    // itself knows that a name without a Latin key matches no file name
+    // and only a whole-family folder (above) or a stand-in can answer it.
+    if dirs.is_empty() && user.is_none() {
         return (Vec::new(), listed);
     }
-    (faces_with_user_fonts(family, &dirs, user), listed)
+    (scan(family, &dirs, user), listed)
 }
 
 /// Word's cloud-font folders that may hold `family`, each a whole-family
@@ -3608,7 +3625,7 @@ fn cached_faces(key: &str, load: impl FnOnce() -> Vec<((bool, bool), Vec<u8>)>) 
 /// Where an installed face came from: its file and, inside a collection,
 /// its index.
 #[derive(Clone, Debug, PartialEq)]
-struct FaceSource {
+pub(crate) struct FaceSource {
     path: PathBuf,
     index: Option<u32>,
 }
