@@ -116,6 +116,13 @@ face the programs stood for from the machine instead, and refuses a family
 neither installed nor covered by its open substitute with
 `FONT_UNAVAILABLE` (`ConvertError::FontUnavailable`) before writing a
 page. `convert::font_doctor` reports what such a build finds on a machine.
+The `FONT_UNAVAILABLE` guarantee covers missing catalogue faces, not missing
+script glyphs. CJK/Thai/Devanagari/Thaana without a covering document or
+installed fallback face paint `.notdef` blanks, even if a Latin substitute
+is available. `doctor` lists the installed styles of the known script
+fallback candidates in `script_families`; an empty `host` means missing.
+Neither this list nor the substitute list proves coverage of every glyph.
+
 The fonts keep
 their own licence: both families are under the SIL Open Font License 1.1,
 with their copyright notices in

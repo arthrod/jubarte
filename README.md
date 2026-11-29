@@ -978,6 +978,13 @@ jubarte doctor --json
 open substitutes; it is not a document-specific availability check. An
 installed family outside that list can still render a document.
 
+The `FONT_UNAVAILABLE` guarantee covers missing catalogue faces, not missing
+script glyphs. CJK/Thai/Devanagari/Thaana without a covering document or
+installed fallback face paint `.notdef` blanks, even if a Latin substitute
+is available. `doctor` lists the installed styles of the known script
+fallback candidates in `script_families`; an empty `host` means missing.
+Neither this list nor the substitute list proves coverage of every glyph.
+
 Default per-user font directories are documented in the installation section
 of this repository.
 

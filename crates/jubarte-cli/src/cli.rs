@@ -1591,6 +1591,7 @@ pub enum Command {
     },
     /// Report what this build can draw with: the fonts compiled in, the
     /// folders searched, and the four open substitute families found on this machine.
+    /// Also lists installed script fallback candidates.
     /// This is not a document-specific availability check.
     Doctor {
         /// The report as JSON instead of text.

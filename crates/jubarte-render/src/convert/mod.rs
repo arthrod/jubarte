@@ -108,7 +108,9 @@ use wrap::*;
 
 pub use diff_render::{DiffOptions, PageDiff, RenderDiff, diff_render};
 pub use font::{EMBEDDED_FONTS, FontReportEntry, FontStep, font_report_json};
-pub use font_doctor::{FontDoctor, FontStyle, SubstituteFamily, font_doctor, font_doctor_text};
+pub use font_doctor::{
+    FontDoctor, FontStyle, ScriptFamily, SubstituteFamily, font_doctor, font_doctor_text,
+};
 
 /// The catalogue faces alone (the machine's own, else the metric twins of
 /// Word's: Carlito for Calibri, Liberation for Arial and Times). Chrome

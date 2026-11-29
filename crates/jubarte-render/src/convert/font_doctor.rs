@@ -8,7 +8,8 @@
 //! takes its faces from the machine, and refuses a document whose family
 //! is neither installed nor covered by an open substitute
 //! (`FONT_UNAVAILABLE`). The report says which it is, where a render
-//! looks, and which of the four open substitute families it found.
+//! looks, and which of the four open substitute families it found. Missing
+//! script fallback glyphs instead paint .notdef blanks; see the script list.
 
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -74,6 +75,15 @@ pub struct SubstituteFamily {
     pub missing: Vec<FontStyle>,
 }
 
+/// An installed script-fallback candidate (never one of the bundled programs).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ScriptFamily {
+    /// Candidate family name.
+    pub family: String,
+    /// Installed styles in regular, bold, italic, bold-italic order.
+    pub host: Vec<FontStyle>,
+}
+
 /// `jubarte doctor`'s report: what a render on this machine can draw with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FontDoctor {
@@ -85,6 +95,8 @@ pub struct FontDoctor {
     pub search_directories: Vec<PathBuf>,
     /// The four open substitute families.
     pub families: Vec<SubstituteFamily>,
+    /// Known CJK, Thaana, Thai and Devanagari fallback candidates.
+    pub script_families: Vec<ScriptFamily>,
     /// The substitute families with a style no source provides.
     pub missing: Vec<String>,
 }
@@ -105,6 +117,24 @@ const SUBSTITUTES: [&str; 4] = [
     "Liberation Sans",
     "Liberation Serif",
     "Liberation Mono",
+];
+
+/// Candidates used by add_cjk_fallbacks, add_thaana_fallback and the
+/// Thai/Devanagari add_script_fallback calls. Order is part of the report.
+const SCRIPT_FAMILIES: [&str; 13] = [
+    "Microsoft YaHei",
+    "Yu Gothic",
+    "Malgun Gothic",
+    "Batang",
+    "MS Gothic",
+    "MS Mincho",
+    "MV Boli",
+    "Noto Sans Thaana",
+    "Leelawadee UI",
+    "Thonburi",
+    "Mangal",
+    "Kohinoor Devanagari",
+    "Devanagari MT",
 ];
 
 /// [`font_doctor`] over given sources.
@@ -156,7 +186,21 @@ fn font_doctor_with(
         .filter(|family| !family.missing.is_empty())
         .map(|family| family.family.clone())
         .collect();
+    let script_families = SCRIPT_FAMILIES
+        .iter()
+        .map(|name| {
+            let installed = host_faces(name);
+            ScriptFamily {
+                family: (*name).to_string(),
+                host: FontStyle::ALL
+                    .into_iter()
+                    .filter(|style| installed.iter().any(|(flags, _)| *flags == style.flags()))
+                    .collect(),
+            }
+        })
+        .collect();
     FontDoctor {
+        script_families,
         schema_version: 1,
         embedded,
         search_directories,
@@ -177,7 +221,9 @@ pub fn font_doctor_text(report: &FontDoctor) -> String {
     } else {
         out.push_str("embedded fonts: no (this build draws with the faces of this machine)\n");
     }
-    out.push_str("Scope: four open substitute families; not a document-specific availability check.\n");
+    out.push_str(
+        "Scope: four open substitute families; not a document-specific availability check.\n",
+    );
     if !report.search_directories.is_empty() {
         out.push_str("search folders:\n");
         for dir in &report.search_directories {
@@ -210,6 +256,15 @@ pub fn font_doctor_text(report: &FontDoctor) -> String {
             family.stands_for.join(", ")
         );
     }
+    out.push_str("Script fallback faces (host):\n");
+    for family in &report.script_families {
+        if family.host.is_empty() {
+            let _ = writeln!(out, "  {}: missing", family.family);
+        } else {
+            let _ = writeln!(out, "  {}: host {}", family.family, styles(&family.host));
+        }
+    }
+    out.push_str("CJK/Thai/Devanagari/Thaana without a covering face paint .notdef blanks; script fallback absence does not trigger FONT_UNAVAILABLE.\n");
     if report.missing.is_empty() {
         out.push_str("missing: none\n");
     } else {
@@ -384,6 +439,52 @@ mod tests {
         let dirs = vec![PathBuf::from("/a"), PathBuf::from("/b")];
         let report = font_doctor_with(true, dirs.clone(), &host(&[]));
         assert_eq!(report.search_directories, dirs);
+    }
+
+    #[test]
+    fn doctor_lists_script_faces_and_explains_missing_glyph_blanks() {
+        let report = font_doctor_with(
+            false,
+            Vec::new(),
+            &host(&[
+                ("Mangal", &[(true, false), (false, false)]),
+                ("MV Boli", &[(false, false)]),
+            ]),
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        let scripts = json["script_families"]
+            .as_array()
+            .expect("script families reported");
+        let names: Vec<_> = scripts
+            .iter()
+            .map(|f| f["family"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Microsoft YaHei",
+                "Yu Gothic",
+                "Malgun Gothic",
+                "Batang",
+                "MS Gothic",
+                "MS Mincho",
+                "MV Boli",
+                "Noto Sans Thaana",
+                "Leelawadee UI",
+                "Thonburi",
+                "Mangal",
+                "Kohinoor Devanagari",
+                "Devanagari MT"
+            ]
+        );
+        assert_eq!(scripts[10]["host"], serde_json::json!(["regular", "bold"]));
+        assert_eq!(scripts[0]["host"], serde_json::json!([]));
+        let text = font_doctor_text(&report);
+        assert!(text.contains("Mangal: host regular, bold"));
+        assert!(text.contains("Microsoft YaHei: missing"));
+        assert!(text.contains("CJK/Thai/Devanagari/Thaana"));
+        assert!(text.contains(".notdef blanks"));
+        assert!(text.contains("does not trigger FONT_UNAVAILABLE"));
     }
 
     #[test]
