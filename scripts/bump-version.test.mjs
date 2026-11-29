@@ -59,6 +59,10 @@ function stageCodemod(t) {
   fs.writeFileSync(path.join(root, "Cargo.toml"), '[package]\nname = "jubarte-redlines"\nversion = "0.12.0"\n');
   fs.writeFileSync(path.join(root, "README.md"), 'jubarte = "0.12.0"\njubarte@0.12.0\n');
   fs.writeFileSync(path.join(root, "gemini-extension.json"), '{"version":"0.12.0"}\n');
+  for (const dir of ['skills/jubarte', 'crates/jubarte-mcp/skill/jubarte']) {
+    fs.mkdirSync(path.join(root, dir), { recursive: true });
+    fs.writeFileSync(path.join(root, dir, 'SKILL.md'), '---\nname: jubarte\nmetadata:\n  version: "0.12.0"\n---\n');
+  }
   return { scratch, root };
 }
 
@@ -103,6 +107,9 @@ for (const flags of [[], ["--preserve-symlinks-main"]]) {
     assert.match(fs.readFileSync(path.join(root, "Cargo.toml"), "utf8"), /^version = "9\.9\.9"$/m);
     assert.equal(fs.readFileSync(path.join(root, "README.md"), "utf8"), 'jubarte = "9.9.9"\njubarte@9.9.9\n');
     assert.equal(JSON.parse(fs.readFileSync(path.join(root, "gemini-extension.json"), "utf8")).version, "9.9.9");
+    for (const dir of ['skills/jubarte', 'crates/jubarte-mcp/skill/jubarte']) {
+      assert.match(fs.readFileSync(path.join(root, dir, 'SKILL.md'), 'utf8'), /  version: "9\.9\.9"/);
+    }
   });
 }
 

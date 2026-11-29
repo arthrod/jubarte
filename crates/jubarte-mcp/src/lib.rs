@@ -34,14 +34,28 @@ struct Server {
 }
 
 impl ServerHandler for Server {
-    async fn list_resources(
+    // rmcp retains recognized methods with malformed params as CustomRequest.
+    async fn on_custom_request(
         &self,
-        _: Option<rmcp::model::PaginatedRequestParams>,
+        request: rmcp::model::CustomRequest,
         _: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
-        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
-            ui::resource(),
-        ]))
+    ) -> Result<rmcp::model::CustomResult, rmcp::ErrorData> {
+        match request.method.as_str() {
+            "skills/get" | "resources/read" | "resources/directory/read" => {
+                Err(rmcp::ErrorData::invalid_params(
+                    format!(
+                        "invalid parameters for {}: expected a string uri",
+                        request.method
+                    ),
+                    None,
+                ))
+            }
+            _ => Err(rmcp::ErrorData::new(
+                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+                request.method,
+                None,
+            )),
+        }
     }
 
     async fn list_skills(
@@ -50,6 +64,16 @@ impl ServerHandler for Server {
         _: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ListSkillsResult, rmcp::ErrorData> {
         Ok(skills::list())
+    }
+
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        let mut resources = skills::resources();
+        resources.resources.push(ui::resource());
+        Ok(resources)
     }
 
     async fn get_skill(
@@ -198,3 +222,7 @@ mod tools;
 mod skills;
 
 mod ui;
+
+#[cfg(test)]
+#[path = "../build_support.rs"]
+mod build_support;

@@ -58,10 +58,8 @@ impl Root {
                 "MCP root must be absolute",
             ));
         }
-        let started = std::time::SystemTime::now();
         let canonical = path.canonicalize()?;
-        let output = OutputRoot::open(&canonical)?;
-        output.sweep_stale_staging(started)?;
+        let output = OutputRoot::open_confined(&canonical)?;
         Ok(Self {
             output,
             jobs: JobGate::default(),
@@ -203,8 +201,10 @@ pub use tokio_util::sync::CancellationToken;
 /// Typed admission and publication failures for the tool adapter.
 #[derive(Debug)]
 pub enum Error {
-    /// Queue full, or a cancelled synchronous worker has not exited yet.
+    /// Queue full.
     Busy,
+    /// A cancelled synchronous worker still owns the execution permit.
+    Stalled,
     /// Input exceeds the maximum document size, possibly after growing mid-read.
     InputTooLarge,
     /// Cancellation was observed before publication.
@@ -219,7 +219,10 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InputTooLarge => f.write_str("INPUT_TOO_LARGE: input exceeds 512 MiB"),
-            Self::Busy => f.write_str("BUSY: queue full or cancelled worker still running"),
+            Self::Busy => f.write_str("BUSY: queue full"),
+            Self::Stalled => f.write_str(
+                "STALLED: cancelled worker still running; wait for exit or restart server",
+            ),
             Self::Cancelled => f.write_str("CANCELLED: output was not published"),
             Self::Io(error) => error.fmt(f),
             Self::Publication(error) => error.fmt(f),
@@ -277,6 +280,14 @@ impl JobGate {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
+        if self
+            .active
+            .borrow()
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(Error::Stalled);
+        }
         let admitted = self
             .admitted
             .clone()
@@ -289,7 +300,7 @@ impl JobGate {
             let running = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Error::Cancelled),
-                () = running_cancel.cancelled() => return Err(Error::Busy),
+                () = running_cancel.cancelled() => return Err(Error::Stalled),
                 changed = active.changed() => {
                     changed.expect("gate retains the status sender");
                     continue;
@@ -297,11 +308,17 @@ impl JobGate {
                 permit = &mut acquisition => permit.expect("private semaphore is never closed"),
             };
             self.active.send_replace(Some(cancel.clone()));
-            return Ok(JobPermit {
+            let permit = JobPermit {
                 _admitted: admitted,
                 _running: running,
                 active: self.active.clone(),
-            });
+            };
+            // A synchronous status wake can cancel during this same poll.
+            // Drop the fully constructed guard so status and both slots reset.
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            return Ok(permit);
         }
     }
 }
@@ -526,7 +543,7 @@ mod job_tests {
     }
 
     #[test]
-    fn mcp_confinement_cancelled_running_worker_reports_busy_until_exit() {
+    fn mcp_confinement_cancelled_running_worker_reports_stalled_until_exit() {
         let gate = JobGate::default();
         let running_token = CancellationToken::new();
         let active = ready(poll(Box::pin(gate.acquire(&running_token)).as_mut()));
@@ -538,13 +555,13 @@ mod job_tests {
         running_token.cancel();
         for future in &mut waiting {
             assert!(
-                matches!(poll(future.as_mut()), Poll::Ready(Err(Error::Busy))),
+                matches!(poll(future.as_mut()), Poll::Ready(Err(ref error)) if error.to_string().starts_with("STALLED:")),
                 "waiter wedged behind cancelled synchronous work"
             );
         }
         assert!(matches!(
             poll(Box::pin(gate.acquire(&token)).as_mut()),
-            Poll::Ready(Err(Error::Busy))
+            Poll::Ready(Err(ref error)) if error.to_string().starts_with("STALLED:")
         ));
         drop(active);
         drop(ready(poll(Box::pin(gate.acquire(&token)).as_mut())));
@@ -597,6 +614,41 @@ mod wake_tests {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    #[test]
+    fn mcp_confinement_cancel_during_admission_never_returns_a_permit() {
+        struct CancelOnWake(CancellationToken);
+        impl Wake for CancelOnWake {
+            fn wake(self: Arc<Self>) {
+                self.0.cancel();
+            }
+        }
+        let gate = JobGate::default();
+        let token = CancellationToken::new();
+        let waker = Waker::from(Arc::new(CancelOnWake(token.clone())));
+        let mut status = gate.active.subscribe();
+        let mut changed = Box::pin(status.changed());
+        assert!(
+            changed
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        let result = Box::pin(gate.acquire(&token))
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(
+            token.is_cancelled(),
+            "status wake must cancel during this poll"
+        );
+        assert!(matches!(result, Poll::Ready(Err(Error::Cancelled))));
+        assert!(matches!(
+            Box::pin(gate.acquire(&CancellationToken::new()))
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(_))
+        ));
     }
 
     #[test]

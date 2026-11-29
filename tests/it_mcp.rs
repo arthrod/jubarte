@@ -152,9 +152,12 @@ fn mcp_protocol_discover_and_direct_requests() {
     for (method, key) in [("tools/list", "tools"), ("resources/list", "resources")] {
         let response = server.request(&modern(method, "2026-07-28"));
         if key == "tools" {
-            assert_eq!(response["result"][key].as_array().unwrap().len(), 16);
+            assert_eq!(response["result"][key].as_array().unwrap().len(), 17);
         } else {
-            assert_eq!(response["result"][key].as_array().unwrap().len(), 1);
+            assert_eq!(
+                response["result"][key][0]["uri"],
+                "skill://jubarte/SKILL.md"
+            );
         }
     }
     server.eof();
@@ -173,7 +176,7 @@ fn mcp_protocol_legacy_initialize() {
     assert_eq!(response["result"]["protocolVersion"], "2025-11-25");
     server.send(&json!({"jsonrpc":"2.0", "method":"notifications/initialized"}));
     let response = server.request(&json!({"jsonrpc":"2.0", "id":3, "method":"tools/list"}));
-    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 17);
     server.eof();
 }
 
@@ -294,7 +297,7 @@ fn mcp_protocol_direct_first_without_client_info() {
         .unwrap()
         .remove("io.modelcontextprotocol/clientInfo");
     let response = server.request(&request);
-    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 16);
+    assert_eq!(response["result"]["tools"].as_array().unwrap().len(), 17);
     assert_eq!(response["result"]["resultType"], "complete");
     assert_eq!(response["result"]["ttlMs"], 0);
     assert_eq!(response["result"]["cacheScope"], "private");

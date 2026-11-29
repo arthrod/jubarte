@@ -16,6 +16,30 @@ counts in their output, with or without `-q`. Output-writing commands
 expose their own `-o/--output` and `--force` options; consult the
 command-specific sections below. `capabilities` takes neither.
 
+## MCP tool catalog
+
+The server registers these 14 document tools. Paths are relative to its
+configured root; outputs must be new paths. Tool results carry `ok`, `code`,
+`message`, `data`, `outputs`, `warnings`, and `durability_uncertain`.
+Use the live `tools/list` schemas for the full parameter definitions.
+
+| Tool | Inputs and behavior |
+|---|---|
+| `docx_read` | `file`; optional `view` (`tracked`, `clean`, `original`) and `range`; returns Markdown and source hash |
+| `docx_edit_plan` | `file`, inline `plan`; `out` required unless `dry_run: true`; validates the source hash and publishes the redline |
+| `docx_compare` | `original`, `revised`, new `out`; optional `author`, `datetime`, `mode` (`word`, `word-windows`) |
+| `docx_accept` | `file`, new `out`; select change `ids` or `all: true` (omitting both also selects all) |
+| `docx_reject` | `file`, new `out`; select change `ids` or `all: true` (omitting both also selects all) |
+| `docx_changes` | `file`; optional `author` array; lists tracked changes |
+| `docx_comments_list` | `file`; optional `author` string and `latest`; lists comment records |
+| `docx_comments` | `file`, `action`, new `out`, `author`; add, reply, or resolve as described below |
+| `docx_validate` | `file`; returns Ring-1 validity findings |
+| `docx_convert` | `file`, new `out`, `to` (`pdf`, `png`, `md`, `docx`); PNG uses `out` as a page-name stem |
+| `docx_diff` | `old`, `new`; optional `author`, `datetime`, `columns`; returns a paragraph patch |
+| `docx_scrub` | `file`, new `out`; optional `author_alias`, `rsids`, `docprops`, `comments`; no selectors scrubs all metadata |
+| `docx_capabilities` | No arguments; returns the engine capability manifest |
+| `docx_doctor` | No arguments; reports embedded and host fonts and missing families/styles |
+
 ## Outputs, exit codes, receipts
 
 A chain passes files by path, not through stdout. Each command writes what
@@ -189,6 +213,23 @@ with its surroundings (`anchor_text`, `before`, `after`, `paragraph`).
 `changes` narrows by repeatable `--author`; `comments` by a single
 `--author` and `--latest`. Neither takes `-p` (`changes -p` and
 `comments -p` exit 2); to narrow by paragraph, use `read --json -p`.
+
+### MCP changes and comments
+
+Use `docx_changes` with `file` and an optional `author` array of exact names,
+matching repeatable CLI `--author`. Omitted or empty selects all authors.
+Use `docx_comments_list` with `file`, optional `author` (one exact name), and
+`latest: true` for the last matching comment per thread. It is read-only and
+idempotent; it returns the CLI JSON records in an array, including numeric
+`id` and required `ref` (`cN`).
+
+`docx_comments` only mutates: choose `action: "add"`, `"reply"`, or `"resolve"`,
+provide `file`, a new `out`, and `author`. Add uses `paragraph`, optional `find`,
+and `text`; reply uses `comment_id` and `text`; resolve uses `comment_id` and
+optional `done` (default true). `comment_id` accepts the listing's `ref`
+(`"c0"`), numeric `id` (`0`), or its string (`"0"`); all normalize to `cN`.
+Use an explicit `datetime` for reproducible attribution. Listing and its
+`latest` filter belong to `docx_comments_list`, not this mutation tool.
 
 ## validate `<FILE>`
 

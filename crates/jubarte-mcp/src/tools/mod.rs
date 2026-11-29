@@ -52,14 +52,19 @@ pub(crate) fn catalog() -> Vec<Tool> {
             "Reject selected change ids or all changes into a new DOCX.",
             false,
         ),
-        tool::<File>(
+        tool::<Changes>(
             "docx_changes",
-            "List logical tracked changes as structured records.",
+            "List logical tracked changes; optional author is an array of exact names, like repeatable CLI --author. Empty selects all.",
+            true,
+        ),
+        tool::<CommentsList>(
+            "docx_comments_list",
+            "List comments with ref (cN), numeric id and thread data. Optional author and latest select the last matching comment per thread, like CLI --author and --latest.",
             true,
         ),
         tool::<Comments>(
             "docx_comments",
-            "List comments (read-only), or add, reply and resolve into an explicit new output. Mutations require author.",
+            "Add, reply or resolve comments into an explicit new output. Requires author; comment_id accepts the listing ref (cN), numeric id, or numeric string, normalized to cN.",
             false,
         ),
         tool::<File>(
@@ -152,7 +157,7 @@ fn success_schema(name: &str) -> Value {
             json!({"type":"object","required":["dry_run","report"],"properties":{"dry_run":{"type":"boolean"},"report":{"type":"object"}}})
         }
         "docx_changes" => records(&["id", "kind", "author"]),
-        "docx_comments" => json!({"anyOf":[path,records(&["id","text","author","done"])]}),
+        "docx_comments_list" => records(&["id", "ref", "text", "author", "done"]),
         "docx_validate" => records(&["code", "message", "severity", "part", "location"]),
         "docx_diff" => {
             json!({"type":"object","required":["diff"],"properties":{"diff":{"type":"string"}}})
@@ -208,6 +213,7 @@ impl From<confinement::Error> for Failure {
         };
         let code = match &error {
             confinement::Error::Busy => "BUSY",
+            confinement::Error::Stalled => "STALLED",
             confinement::Error::Cancelled => "CANCELLED",
             confinement::Error::InputTooLarge => "TOO_LARGE",
             confinement::Error::Io(e) => io_code(e),
@@ -508,10 +514,21 @@ fn compute(root: &Root, permit: &JobPermit, name: &str, args: Value) -> Result<W
             Ok(Work::file(p.out, result.document))
         }
         "docx_changes" => {
-            let p: File = decode(args)?;
-            Ok(Work::data(json!(
-                changes::list_logical_changes(&read(&p.file)?).map_err(engine)?
-            )))
+            let p: Changes = decode(args)?;
+            Ok(Work::data(json!(changes::by_authors(
+                changes::list_logical_changes(&read(&p.file)?).map_err(engine)?,
+                p.author.as_deref().unwrap_or(&[])
+            ))))
+        }
+        "docx_comments_list" => {
+            let p: CommentsList = decode(args)?;
+            let comments =
+                jubarte_edit::comments::list_comments(&read(&p.file)?).map_err(engine)?;
+            Ok(Work::data(json!(jubarte_edit::comments::select_comments(
+                comments,
+                p.author.as_deref(),
+                p.latest
+            ))))
         }
         "docx_comments" => comments(&read, &decode(args)?),
         "docx_validate" => {
@@ -587,37 +604,19 @@ fn compute(root: &Root, permit: &JobPermit, name: &str, args: Value) -> Result<W
 
 fn comments(read: &impl Fn(&str) -> Result<Vec<u8>>, p: &Comments) -> Result<Work> {
     let bytes = read(&p.file)?;
-    if matches!(p.action, Action::List) {
-        if p.out.is_some()
-            || p.text.is_some()
-            || p.paragraph.is_some()
-            || p.comment_id.is_some()
-            || p.find.is_some()
-            || p.done.is_some()
-            || p.datetime.is_some()
-        {
-            return Err(invalid("list accepts file and optional author only"));
-        }
-        let comments = jubarte_edit::comments::list_comments(&bytes).map_err(engine)?;
-        return Ok(Work::data(json!(jubarte_edit::comments::select_comments(
-            comments,
-            p.author.as_deref(),
-            false
-        ))));
-    }
     let out = required(p.out.as_deref(), "out")?;
     let author = required(p.author.as_deref(), "author")?;
+    let comment_id = p.comment_id.as_ref().map(CommentId::normalized);
     let operation = match p.action {
         Action::Add => {
             json!({"kind":"comment","paragraph":required(p.paragraph.as_deref(),"paragraph")?,"find":p.find,"text":required(p.text.as_deref(),"text")?})
         }
         Action::Reply => {
-            json!({"kind":"reply_comment","comment_id":required(p.comment_id.as_deref(),"comment_id")?,"text":required(p.text.as_deref(),"text")?})
+            json!({"kind":"reply_comment","comment_id":required(comment_id.as_deref(),"comment_id")?,"text":required(p.text.as_deref(),"text")?})
         }
         Action::Resolve => {
-            json!({"kind":"resolve_comment","comment_id":required(p.comment_id.as_deref(),"comment_id")?,"done":p.done.unwrap_or(true)})
+            json!({"kind":"resolve_comment","comment_id":required(comment_id.as_deref(),"comment_id")?,"done":p.done.unwrap_or(true)})
         }
-        Action::List => unreachable!("handled above"),
     };
     let plan = json!({"schema_version":1,"source_sha256":inspect::source_sha256(&bytes),"author":author,"date":p.datetime.clone().unwrap_or_else(utc_now_iso8601),"existing_revisions":"keep","operations":[operation]});
     let result = edit::apply_plan_json(&bytes, &plan.to_string())?;

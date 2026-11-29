@@ -16,3 +16,7 @@ tests/fixtures/**/*.yml text eol=lf
 tests/fixtures/**/*.docx binary
 # The schema the consistency tests parse (tests/schema_consistency.rs).
 tests/data/wml_main_schema.json text eol=lf
+
+# Embedded skill digests must be identical on every platform.
+skills/**/*.md text eol=lf
+crates/jubarte-mcp/skill/**/*.md text eol=lf

@@ -5,6 +5,7 @@
 """Sync the canonical skill into the published MCP crate; --check never writes."""
 
 import argparse
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -12,7 +13,7 @@ SOURCE = ROOT / "skills/jubarte"
 DESTINATION = ROOT / "crates/jubarte-mcp/skill/jubarte"
 
 
-def snapshot(directory: Path) -> dict[str, bytes]:
+def snapshot(directory: Path, *, require_manifest: bool = True) -> dict[str, bytes]:
     result = {}
     for path in sorted(directory.rglob("*")):
         if path.is_symlink():
@@ -20,11 +21,15 @@ def snapshot(directory: Path) -> dict[str, bytes]:
         if path.is_dir():
             continue
         name = path.relative_to(directory).as_posix()
+        if not re.fullmatch(r"[A-Za-z0-9/._-]+", name):
+            raise ValueError(f"skill URI needs escaping: {name}")
         if path.suffix != ".md" or not path.is_file():
             raise ValueError(f"skill must contain only Markdown files: {path}")
         content = path.read_bytes()
         content.decode("utf-8")
         result[name] = content
+    if require_manifest and "SKILL.md" not in result:
+        raise ValueError(f"skill is missing SKILL.md: {directory}")
     return result
 
 
@@ -35,7 +40,7 @@ def main() -> int:
     source = snapshot(SOURCE)
     if "SKILL.md" not in source:
         raise ValueError("canonical skill is missing SKILL.md")
-    copy = snapshot(DESTINATION)
+    copy = snapshot(DESTINATION, require_manifest=args.check)
     changed = [name for name in sorted(source.keys() | copy.keys())
                if source.get(name) != copy.get(name)]
     if args.check:

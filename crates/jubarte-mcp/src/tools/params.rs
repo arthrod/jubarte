@@ -47,7 +47,6 @@ choices!(Format {
 });
 choices!(Action {
     #[default]
-    List,
     Add,
     Reply,
     Resolve
@@ -60,6 +59,11 @@ choices!(Tracking {
 });
 input!(Empty {});
 input!(File { pub file: String });
+input!(Changes {
+    pub file: String,
+    /// Exact author names, matching repeatable CLI --author; empty means all.
+    #[serde(default)] pub author: Option<Vec<String>>,
+});
 input!(Read {
     pub file: String,
     #[serde(default)] pub view: View,
@@ -88,16 +92,39 @@ input!(Resolve {
     pub ids: Option<Vec<String>>,
     pub all: Option<bool>,
 });
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+#[schemars(crate = "rmcp::schemars")]
+pub(super) enum CommentId {
+    Ref(String),
+    Id(u32),
+}
+impl CommentId {
+    pub(super) fn normalized(&self) -> String {
+        match self {
+            Self::Id(id) => format!("c{id}"),
+            Self::Ref(value) => value
+                .parse::<u32>()
+                .map_or_else(|_| value.clone(), |id| format!("c{id}")),
+        }
+    }
+}
+input!(CommentsList {
+    pub file: String,
+    pub author: Option<String>,
+    #[serde(default)] pub latest: bool,
+});
 input!(Comments {
     pub file: String,
-    #[serde(default)] pub action: Action,
+    pub action: Action,
     pub out: Option<String>,
     pub author: Option<String>,
     pub datetime: Option<String>,
     pub paragraph: Option<String>,
     pub find: Option<String>,
     pub text: Option<String>,
-    pub comment_id: Option<String>,
+    /// Listing ref (cN), numeric id, or numeric id string; normalized to cN.
+    pub comment_id: Option<CommentId>,
     pub done: Option<bool>,
 });
 input!(Convert {
