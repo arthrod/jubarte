@@ -112,6 +112,8 @@ def test_integration_generator_refuses_unexpected_non_json_files(tmp_path, name)
     (tmp_path / "Cargo.toml").write_text('[workspace.package]\nversion="1.2.3"\n')
     args = ["--root", str(tmp_path)]
     assert main(args) == 0
+    shutil.copyfile(ROOT / ".claude-plugin/icon.svg", tmp_path / ".claude-plugin/icon.svg")
+    assert main([*args, "--check"]) == 0
     extra = tmp_path / "packaging/generated/slim/macos-aarch64" / name
     extra.parent.mkdir(parents=True, exist_ok=True)
     extra.write_bytes(b"unexpected")
