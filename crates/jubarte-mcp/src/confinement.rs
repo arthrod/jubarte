@@ -188,6 +188,7 @@ pub struct JobPermit {
     _admitted: OwnedSemaphorePermit,
     _running: OwnedSemaphorePermit,
     active: watch::Sender<Option<CancellationToken>>,
+    cancel: CancellationToken,
 }
 
 impl Drop for JobPermit {
@@ -225,7 +226,14 @@ impl JobGate {
             let running = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Error::Cancelled),
-                () = running_cancel.cancelled() => return Err(Error::Stalled),
+                () = running_cancel.cancelled() => {
+                    if active.borrow().as_ref() == Some(&running_cancel) {
+                        return Err(Error::Stalled);
+                    }
+                    // The worker exited while this waiter was suspended.
+                    // Its cancelled token no longer owns the running slot.
+                    continue;
+                }
                 changed = active.changed() => {
                     changed.expect("gate retains the status sender");
                     continue;
@@ -237,6 +245,7 @@ impl JobGate {
                 _admitted: admitted,
                 _running: running,
                 active: self.active.clone(),
+                cancel: cancel.clone(),
             };
             // A synchronous status wake can cancel during this same poll.
             // Drop the fully constructed guard so status and both slots reset.
@@ -261,14 +270,16 @@ impl JobGate {
 pub struct PendingOutput<'permit> {
     staged: StagedFile,
     path: String,
-    _permit: &'permit JobPermit,
+    permit: &'permit JobPermit,
 }
 
 impl PendingOutput<'_> {
-    /// Check cancellation immediately before the atomic no-clobber commit.
+    /// Check the admitted request and caller tokens immediately before the
+    /// atomic no-clobber commit. A fresh caller token cannot bypass cancellation
+    /// of the request that owns this output.
     /// Cancellation racing with the commit after this check cannot undo it.
     pub fn commit(self, cancel: &CancellationToken) -> Result<PublishReport, Error> {
-        if cancel.is_cancelled() {
+        if self.permit.cancel.is_cancelled() || cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         self.staged.commit().map_err(|mut error| {
@@ -285,6 +296,9 @@ impl Root {
                 io::ErrorKind::InvalidInput,
                 "permit belongs to another root",
             )));
+        }
+        if permit.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
         }
         Ok(())
     }
@@ -306,7 +320,7 @@ impl Root {
         Ok(PendingOutput {
             staged,
             path: path.to_owned(),
-            _permit: permit,
+            permit,
         })
     }
 }
@@ -490,6 +504,26 @@ mod job_tests {
         ));
         drop(active);
         drop(ready(poll(Box::pin(gate.acquire(&token)).as_mut())));
+    }
+
+    #[test]
+    fn mcp_confinement_waiter_admitted_after_cancelled_worker_exits() {
+        let gate = JobGate::default();
+        let running_token = CancellationToken::new();
+        let active = ready(poll(Box::pin(gate.acquire(&running_token)).as_mut()));
+        let token = CancellationToken::new();
+        let mut waiter = Box::pin(gate.acquire(&token));
+        assert!(poll(waiter.as_mut()).is_pending());
+
+        running_token.cancel();
+        drop(active);
+        // The waiter retained the old cancelled token across its pending poll.
+        // That token no longer describes a worker that owns the running slot.
+        match poll(waiter.as_mut()) {
+            Poll::Ready(Ok(permit)) => drop(permit),
+            Poll::Ready(Err(error)) => panic!("exited worker refused admission: {error}"),
+            Poll::Pending => panic!("exited worker still holds admission"),
+        }
     }
 
     #[test]
