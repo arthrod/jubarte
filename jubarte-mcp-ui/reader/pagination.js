@@ -14,6 +14,7 @@ import { EditorState } from "prosemirror-state";
 import { composeWithTables } from "./table-layout.js";
 import { faceFor } from "./faces.mjs";
 import { resolveSpacing } from "./spacing.mjs";
+import { lineBox } from "./line-box.mjs";
 const h = React.createElement;
 const hidden = (marks, mode) =>
   marks.some(
@@ -24,13 +25,27 @@ const hidden = (marks, mode) =>
 const nodeHidden = (node, mode) =>
   (node.attrs.data?.structuralChange || node.attrs.data?.referenceChange)?.kind ===
   (mode === "accepted" ? "deletion" : mode === "original" ? "insertion" : "");
-/** The card's type size for a paragraph Word sizes at `fontSizePt`: 12pt
- * reads as the card's 16px, and every size stays inside the 29px line grid. */
-export function typeSize(data, inTable) {
+/** The card's type size, in px, for a paragraph Word sizes at `fontSizePt`
+ * (#102): its own size, else its style's, else Normal's, else 11pt, at 96 dpi
+ * (12pt is 16px). Table cells stay inside the 29px row grid until rows take
+ * Word's heights. */
+export function typeSize(data, inTable, normalPt) {
   const pt = data.fontSizePt ?? data.paragraphProperties?.fontSizePt;
   const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
   if (inTable) return pt ? clamp((pt * 4) / 3, 9, 14) : 14;
-  return pt ? clamp((pt * 4) / 3, 11, 22) : 16;
+  return ((pt ?? data.documentStyle?.fontSizePt ?? normalPt ?? 11) * 4) / 3;
+}
+/** A block's line box in px (#102): Word's height for its face, size and line rule. */
+function blockLineBox(source, sizePx, spacing) {
+  const line = spacing?.line,
+    rule = line?.rule || "auto",
+    value = rule === "auto" ? (line?.multiple ?? 1) * 240 : (line?.points ?? 0) * 20,
+    box = lineBox(source, (sizePx * 3) / 4, { line: value, rule });
+  return {
+    advance: (box.height * 4) / 3,
+    ascent: (box.ascent * 4) / 3,
+    descent: (box.descent * 4) / 3,
+  };
 }
 /** Word's list label and depth for a list paragraph, as the engine writes them
  * (`num "b."`, `level 1`): the drafter's numbering and nesting, not the
@@ -167,13 +182,15 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
     if (node.isTextblock) {
       const level = /^h[1-6]$/.test(type) ? Number(type[1]) : 0;
       const fontSize =
-        level === 1
-          ? 26
-          : level
-            ? 20
-            : type === "code_block"
-              ? 13
-              : typeSize(data, !!context.table);
+        level && data.documentStyle?.fontSizePt
+          ? (data.documentStyle.fontSizePt * 4) / 3
+          : level === 1
+            ? 26
+            : level
+              ? 20
+              : type === "code_block"
+                ? 13
+                : typeSize(data, !!context.table, result.metadata?.styles?.Normal?.fontSizePt);
       const source = data.documentStyle?.fontFamily ?? result.metadata?.styles?.Normal?.fontFamily,
         face = faceFor(source);
       if (!face.exact && source)
@@ -184,6 +201,12 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
         type === "code_block" && !data.documentStyle?.fontFamily
           ? '"JetBrains Mono", monospace'
           : face.stack;
+      const spacing = resolveSpacing(
+        data.paragraphProperties?.spacing ?? data.cellSpacing,
+        data.documentStyle,
+        result.metadata?.styles?.Normal,
+          gridPitchFor(data),
+        );
       let line = 0;
       let current = [];
       let anchor = pos + 1;
@@ -202,12 +225,8 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
               ),
             keepWithNext: !!level || !!data.documentStyle?.keepNext,
             keepLines: !!data.documentStyle?.keepLines,
-            spacing: resolveSpacing(
-              data.paragraphProperties?.spacing ?? data.cellSpacing,
-              data.documentStyle,
-              result.metadata?.styles?.Normal,
-              gridPitchFor(data),
-            ),
+            spacing,
+            lineBox: blockLineBox(source, fontSize, spacing),
             paragraph: pos,
             sourceType: type,
             sourceData: data,
@@ -891,7 +910,7 @@ function PagedDocument({ result, composed, onSelect }) {
                 top: top + (fragment.lines[0]?.y || 0),
                 left: frame.bounds.x,
                 width: frame.bounds.width,
-                height: fragment.lines.length * 29,
+                height: fragment.lines.reduce((h, l) => h + (l.advance ?? 29), 0),
               },
             },
             ...(first && b?.attrs.first ? aliasEls(data.aliases, anchorIds) : []),
@@ -934,7 +953,13 @@ function PagedDocument({ result, composed, onSelect }) {
                 {
                   key: li,
                   className: "paged-line",
-                  style: { position: "absolute", left: 0, top: li * 29, width: "100%", height: 29 },
+                  style: {
+                    position: "absolute",
+                    left: 0,
+                    top: line.y - (fragment.lines[0]?.y || 0),
+                    width: "100%",
+                    height: line.advance ?? 29,
+                  },
                 },
                 ...line.runs.map((run) => renderRun(run, snapshot.runMap.get(run.runId), onSelect)),
               );

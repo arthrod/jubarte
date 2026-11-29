@@ -17,9 +17,9 @@ describe("buildSnapshot", () => {
   it("preserves an explicit code-block family and the default code faces (K87)", () => {
     const result = view("```\nsource code\n```\n\nAn `inline` expression.");
     const fonts = (snapshot) => snapshot.blocks.flatMap((b) => b.runs ?? []);
-    expect(
-      fonts(buildSnapshot(result)).find((r) => r.text === "source code").font,
-    ).toBe('normal 400 13px "JetBrains Mono", monospace');
+    expect(fonts(buildSnapshot(result)).find((r) => r.text === "source code").font).toBe(
+      'normal 400 13px "JetBrains Mono", monospace',
+    );
     const block = result.doc.firstChild;
     const styled = result.schema.nodes.code_block.create(
       {
@@ -31,10 +31,7 @@ describe("buildSnapshot", () => {
       },
       block.content,
     );
-    const doc = result.schema.nodes.doc.create(null, [
-      styled,
-      result.doc.child(1),
-    ]);
+    const doc = result.schema.nodes.doc.create(null, [styled, result.doc.child(1)]);
     const all = fonts(buildSnapshot({ ...result, doc }));
     expect(all.find((r) => r.text === "source code").font).toBe(
       'normal 400 13px "Courier New", "Jubarte Page Mono", monospace',
@@ -51,9 +48,7 @@ describe("buildSnapshot", () => {
     expect(snapshot.notices).toContain(
       "Georgia is not bundled; if it is unavailable locally, the card uses Jubarte Page Serif, whose letters are not the same width, so lines may break where Word's do not.",
     );
-    expect(snapshot.blocks[0].runs[0].font).toContain(
-      '"Georgia", "Jubarte Page Serif", serif',
-    );
+    expect(snapshot.blocks[0].runs[0].font).toContain('"Georgia", "Jubarte Page Serif", serif');
   });
 
   it("marks an image's alt text as an image, not body text (b100)", () => {
@@ -66,14 +61,16 @@ describe("buildSnapshot", () => {
     expect(all.find((r) => r.text.startsWith("Centered"))?.image).toBeFalsy();
   });
 
-  it("scales Word sizes into the card's line grid", () => {
-    expect(typeSize({}, false)).toBe(16);
-    expect(typeSize({ fontSizePt: 12 }, false)).toBe(16);
-    expect(typeSize({ fontSizePt: 30 }, false)).toBe(22);
-    expect(typeSize({ fontSizePt: 6 }, false)).toBe(11);
-    expect(typeSize({ paragraphProperties: { fontSizePt: 9 } }, false)).toBe(
-      12,
-    );
+  it("draws body text at Word's size: own, else its style's, else Normal's, else 11pt (#102)", () => {
+    expect(typeSize({}, false)).toBeCloseTo((11 * 4) / 3, 6);
+    expect(typeSize({}, false, 12)).toBe(16);
+    expect(typeSize({ documentStyle: { fontSizePt: 9 } }, false, 12)).toBe(12);
+    expect(typeSize({ fontSizePt: 30, documentStyle: { fontSizePt: 9 } }, false)).toBe(40);
+    expect(typeSize({ fontSizePt: 6 }, false)).toBe(8);
+    expect(typeSize({ paragraphProperties: { fontSizePt: 9 } }, false)).toBe(12);
+  });
+
+  it("keeps table cells inside the 29px row grid until rows take Word's heights", () => {
     expect(typeSize({}, true)).toBe(14);
     expect(typeSize({ fontSizePt: 10 }, true)).toBe(40 / 3);
     expect(typeSize({ fontSizePt: 6 }, true)).toBe(9);
