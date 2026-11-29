@@ -9,6 +9,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["src/**/*.test.js"],
+    css: { include: [/reader\/style\.css/] },
     coverage: {
       provider: "v8",
       include: ["src/**/*.js", "reader/*.{js,mjs}"],

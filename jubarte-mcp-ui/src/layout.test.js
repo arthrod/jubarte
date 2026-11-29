@@ -146,7 +146,68 @@ describe("sections keep their own pages (#47)", () => {
   });
 });
 
+describe("an empty paragraph whose mark alone is tracked (#133)", () => {
+  // b102: `<!-- p1 center, size 14pt -->\n¶{r3 @M}` is an empty paragraph with an inserted mark;
+  // Word, showing markup, draws its line, as for any empty paragraph.
+  const top = (composed, text) => {
+    for (const page of composed.layout.pages)
+      for (const f of page.frames[0].fragments)
+        for (const l of f.lines || []) if (l.runs?.some((r) => r.text === text)) return l.y;
+    return null;
+  };
+  const doc = (p1) => `${header()}<!-- p0 -->\nFIRST\n\n${p1}\n\n<!-- p2 -->\nSECOND\n`;
+  it("takes the room of an empty paragraph, not none", () => {
+    const tracked = compose(doc("<!-- p1 center, size 14pt -->\n¶{r3 @A}"));
+    const plain = compose(doc("<!-- p1 empty, center, size 14pt -->"));
+    const none = compose(doc("").replace("\n\n\n\n", "\n\n"));
+    const gap = (c) => top(c.composed, "SECOND") - top(c.composed, "FIRST");
+    expect(gap(plain)).toBeGreaterThan(gap(none) + 10);
+    expect(gap(tracked)).toBeCloseTo(gap(plain), 3);
+    for (const c of [tracked, plain, none]) c.done();
+  });
+});
+
 describe("an empty paragraph's page break (#48)", () => {
+  it("K156: a mark-only paragraph causes one page transition and keeps its empty line", () => {
+    const { composed, done } = compose(
+      `${header()}<!-- p0 -->\nBEFORE\n\n<!-- p1 page-break -->\n¶{r3 @A}\n\n<!-- p2 -->\nAFTER\n`,
+    );
+    try {
+      expect(composed.layout.pages.length).toBe(2);
+      const blocks = composed.snapshot.blocks.filter((b) => !b.attrs.spacer);
+      expect(blocks.map((b) => b.attrs.sourceData.agentId)).toEqual(["p0", "p1", "p2"]);
+      expect(blocks.filter((b) => b.attrs.manualPageBreakBefore)).toHaveLength(1);
+      const fragments = composed.layout.pages[1].frames.flatMap((f) => f.fragments);
+      const empty = fragments.find((f) => f.blockId === blocks[1].id);
+      const after = fragments.find((f) => f.blockId === blocks[2].id);
+      expect(empty.lines.length).toBeGreaterThan(0);
+      expect(after.lines[0].y).toBeGreaterThan(empty.lines[0].y);
+    } finally {
+      done();
+    }
+  });
+
+  it("K156: an empty id line causes one page transition and keeps its empty line", () => {
+    const { composed, done } = compose(
+      `${header()}<!-- p0 -->\nBEFORE\n\n<!-- p1 empty, page-break -->\n\n<!-- p2 -->\nAFTER\n`,
+    );
+    try {
+      expect(composed.layout.pages.length).toBe(2);
+      const blocks = composed.snapshot.blocks.filter((b) => !b.attrs.spacer);
+      expect(blocks.map((b) => b.attrs.sourceData.agentId)).toEqual(["p0", "p1", "p2"]);
+      expect(
+        blocks.filter((b) => b.attrs.manualPageBreakBefore).map((b) => b.attrs.sourceData.agentId),
+      ).toEqual(["p1"]);
+      const fragments = composed.layout.pages[1].frames.flatMap((f) => f.fragments);
+      const empty = fragments.find((f) => f.blockId === blocks[1].id);
+      const after = fragments.find((f) => f.blockId === blocks[2].id);
+      expect(empty.lines.length).toBeGreaterThan(0);
+      expect(after.lines[0].y).toBeGreaterThan(empty.lines[0].y);
+    } finally {
+      done();
+    }
+  });
+
   it("starts the next paragraph on a new page, as in b107", () => {
     const { composed, done } = compose(
       `${header()}<!-- p0 -->\nheader-no-rels\n\n<!-- p1 page-break -->\n\n<!-- p2 -->\nSecond page\n`,
@@ -1559,9 +1620,20 @@ describe("table rows and footnotes take Word's line heights (#102)", () => {
     const label = single.lines[0].y;
     expect(single.height - label).toBeCloseTo(NORMAL + 8 * PX, 2);
     one.done();
-    const two = compose(`${head()}<!-- p0 -->\nBODY[^1]\n\n<!-- footnotes.p0 -->\n[^1]: FIRST\n\n    SECOND\n`);
-    const lines = two.composed.footnoteFragments[0].lines.filter((l) => l.runs.some((r) => r.text?.trim()));
-    expect(lines.map((l) => l.runs.map((r) => r.text).join("").trim())).toEqual(["FIRST", "SECOND"]);
+    const two = compose(
+      `${head()}<!-- p0 -->\nBODY[^1]\n\n<!-- footnotes.p0 -->\n[^1]: FIRST\n\n    SECOND\n`,
+    );
+    const lines = two.composed.footnoteFragments[0].lines.filter((l) =>
+      l.runs.some((r) => r.text?.trim()),
+    );
+    expect(
+      lines.map((l) =>
+        l.runs
+          .map((r) => r.text)
+          .join("")
+          .trim(),
+      ),
+    ).toEqual(["FIRST", "SECOND"]);
     expect(lines[1].y - lines[0].y).toBeCloseTo(NORMAL + 8 * PX, 2);
     two.done();
   });
