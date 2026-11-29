@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+// @ts-check
 /**
  * Which document a tool call shows, from the call alone. The protocol does not
  * promise the tool's name (hostContext.toolInfo is optional), so the result's
@@ -42,6 +43,14 @@ export function baseName(path) {
       .filter(Boolean)
       .at(-1) ?? ""
   );
+}
+
+/** A listed file's size for its caption, or "" when the server did not say (#314). */
+export function fileSize(bytes) {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 /** A link inside the document: an in-page anchor scrolls, anything else goes to the host. */

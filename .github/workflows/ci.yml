@@ -657,7 +657,7 @@ jobs:
       - run: corepack enable
       - name: Test and build the view
         working-directory: jubarte-mcp-ui
-        run: pnpm install --frozen-lockfile && pnpm test && pnpm build
+        run: pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build
       - name: The committed bundle is reproducible
         run: git diff --exit-code -- jubarte-python/python/jubarte/ui/document.html
 

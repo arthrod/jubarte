@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+// @ts-check
 // The document card jubarte-mcp serves as ui://jubarte/document.html.
 // jubarte-app's reader (reader/, with a per-mount picture loader) composes the pages, and the
 // desk's stylesheet (desk/styles.css, unchanged) dresses the card. The
@@ -13,14 +14,17 @@ import { mountPagination, setPictureLoader } from "../reader/pagination.js";
 import { createPictureLoader } from "./pictures.js";
 import { discussions } from "../reader/comments.mjs";
 import { loadFonts } from "./fonts.js";
-import { baseName, errorText, linkAction, pickDocument, pickFiles, readerNotices } from "./pick.js";
+import { baseName, errorText, fileSize, linkAction, pickDocument, pickFiles, readerNotices } from "./pick.js";
 import "../reader/style.css";
 import "../reader/embed.css";
 import "./desk/styles.css";
 import "./view.css";
 
+/** @type {(id: string) => any} The card's own elements, each of a known kind. */
 const $ = (id) => document.getElementById(id);
 const VERSION = import.meta.env.JUBARTE_VERSION ?? "";
+// The pending frame that lines up the columns' pages (alignColumns).
+let aligning = 0;
 
 const fontsReady = loadFonts().catch(() => []);
 const app = new App({ name: "jubarte", version: VERSION || "0" }, {}, { autoResize: true });
@@ -29,9 +33,11 @@ const template = primary.cloneNode(true);
 
 // Each document owns its pending reads, projections, paginator and image cache.
 function createColumn(column, prefix = "") {
+  /** @type {(id: string) => any} */
   const $ = (id) => column.querySelector(`#${prefix}${id}`);
   let generation = 0;
   let view = null;
+  /** @type {any} the parsed document, with the card's own fields added */
   let result = null;
   let preview = null;
   let mode = "tracked";
@@ -131,6 +137,13 @@ function createColumn(column, prefix = "") {
       meta.textContent = f.path;
       label.append(name, meta);
       button.append(label);
+      const size = fileSize(f.size);
+      if (size) {
+        const sized = document.createElement("span");
+        sized.className = "filesize submeta";
+        sized.textContent = size;
+        button.append(sized);
+      }
       button.onclick = () => open(f.path, { fromList: true });
       li.append(button);
       grid.append(li);
@@ -154,7 +167,10 @@ function createColumn(column, prefix = "") {
     const scale = Math.min(1, available / width);
     $("pages-mount").style.transform = `scale(${scale})`;
     $("pages-mount").style.transformOrigin = "0 0";
+    // A page narrower than its column sits in the middle of it (#314).
+    $("pages-mount").style.left = `${Math.max(0, (available - width * scale) / 2)}px`;
     $("pages-fit").style.height = `${parseFloat(viewport.style.minHeight) * scale}px`;
+    alignColumns();
   }
 
   function showThreads(id) {
@@ -214,13 +230,19 @@ function createColumn(column, prefix = "") {
     fit();
     const composed = view.composed;
     const pages = composed.layout.pages.length;
-    $("outmeta").textContent = [
+    // Each part wraps whole: "sha256" never parts from its digest (#314).
+    const parts = [
       `${pages} ${pages === 1 ? "page" : "pages"}`,
       composed.geometry.label,
       preview.sha256 ? `sha256 ${preview.sha256.slice(0, 12)}` : "",
-    ]
-      .filter(Boolean)
-      .join(" · ");
+    ].filter(Boolean);
+    $("outmeta").replaceChildren(...parts.flatMap((text, i) => {
+      const part = document.createElement("span");
+      part.className = "meta-part";
+      part.textContent = text;
+      return i ? [" · ", part] : [part];
+    }));
+    alignColumns();
     const warnings = [
       drawMode === "tracked"
         ? ""
@@ -277,6 +299,7 @@ function createColumn(column, prefix = "") {
       );
       return;
     }
+    /** @type {any} */
     let res;
     try {
       res = await app.callServerTool({ name: "docx_preview", arguments: { path } });
@@ -312,6 +335,7 @@ function createColumn(column, prefix = "") {
     }
     const current = ++generation;
     $("pages-fit").setAttribute("aria-busy", "true");
+    /** @type {any} */
     let res = null;
     try {
       res = await app.callServerTool({ name: "docx_preview", arguments: { path: docPath, view } });
@@ -329,7 +353,7 @@ function createColumn(column, prefix = "") {
       preview = previews.get("tracked");
       // The note names parent revisions but not their kinds. Only the engine
       // can decide an accepted/original projection of that ancestry safely.
-      if (parseJubarte(preview.markdown).critic.changes.some((c) => c.parentRevisions?.length)) {
+      if (/** @type {any} */ (parseJubarte(preview.markdown)).critic.changes.some((c) => c.parentRevisions?.length)) {
         showEmpty(
           "This view is unavailable",
           "Nested revisions require the engine's preview. Return to Tracked to try again.",
@@ -397,10 +421,15 @@ function createColumn(column, prefix = "") {
 
   const observer = new ResizeObserver(fit);
   observer.observe($("pages-fit"));
+  // Anything in the column that changes size late (a font arriving, a chip
+  // row, a notice) can move its pages: the columns line up again (#314).
+  // alignColumns writes the same margins on a second pass, so this settles.
+  const heads = new ResizeObserver(() => alignColumns());
+  heads.observe(column);
   return {
     column, open, onInput, onResult, fit, closeThreads,
     fail,
-    destroy() { generation++; clearPages(); observer.disconnect(); },
+    destroy() { generation++; clearPages(); observer.disconnect(); heads.disconnect(); },
   };
 }
 
@@ -442,7 +471,10 @@ function updateLayout() {
   }
   $("view-swap").disabled = count === 1 || paths.length < 3;
   $("view-swap").setAttribute("aria-pressed", String(swapped));
+  // Layouts mean something only with two documents or more (#314).
+  /** @type {HTMLElement} */ (document.querySelector(".column-controls")).hidden = paths.length < 2;
   for (const pane of shown) pane.fit();
+  alignColumns();
 }
 
 function setLayout(n, swap = swapped) {
@@ -468,7 +500,7 @@ app.ontoolresult = (callResult) => {
     resetColumns();
     paths = [...candidates];
     for (let i = 0; i < paths.length - 1; i++) {
-      const column = template.cloneNode(true);
+      const column = /** @type {HTMLElement} */ (template.cloneNode(true));
       const prefix = `column-${i}-`;
       for (const element of column.querySelectorAll('[id]')) element.id = prefix + element.id;
       $("document-columns").append(column);
@@ -487,18 +519,43 @@ app.ontoolcancelled = () => {
   resetColumns();
   main.fail("The tool call was cancelled");
 };
-function fit() { for (const pane of columns) if (!pane.column.hidden) pane.fit(); }
+function fit() {
+  for (const pane of columns) if (!pane.column.hidden) pane.fit();
+  alignColumns();
+}
+
+// Columns side by side start their pages at one height, whatever each
+// head holds (a chip row, a wrapped title): the shorter heads take the
+// difference above their pages (#314). Stacked columns keep their own.
+function alignColumns() {
+  if (aligning) return;
+  aligning = (globalThis.requestAnimationFrame ?? setTimeout)(() => {
+    aligning = 0;
+    const shown = columns.filter((pane) => !pane.column.hidden);
+    const fits = shown.map((pane) => pane.column.querySelector('[id$="pages-fit"]'));
+    for (const el of fits) el.style.removeProperty("--align");
+    const rows = new Set(shown.map((pane) => Math.round(pane.column.getBoundingClientRect().top)));
+    if (shown.length < 2 || rows.size !== 1) return;
+    const tops = fits.map((el) => el.getBoundingClientRect().top);
+    const lowest = Math.max(...tops);
+    fits.forEach((el, i) => el.style.setProperty("--align", `${lowest - tops[i]}px`));
+  });
+}
 app.onhostcontextchanged = (ctx) => applyHostContext(ctx);
 function applyHostContext(ctx) {
   if (!ctx) return;
   if (ctx.theme === "dark" || ctx.theme === "light") document.documentElement.style.colorScheme = ctx.theme;
   if (ctx.containerDimensions) document.body.classList.toggle("fixed", typeof ctx.containerDimensions.height === "number");
+  // A host's notch, rounded corners or overlaid controls (#314).
+  const inset = ctx.safeAreaInsets;
+  if (inset) for (const side of ["top", "right", "bottom", "left"])
+    document.body.style.setProperty(`--safe-${side}`, `${Math.max(0, Number(inset[side]) || 0)}px`);
   fit();
 }
 
 // A link in a column resolves anchors inside that document only.
 document.addEventListener("click", (event) => {
-  const a = event.target?.closest?.("a[href]");
+  const a = /** @type {Element | null} */ (event.target)?.closest?.("a[href]");
   if (!a) return;
   event.preventDefault();
   const action = linkAction(a.getAttribute("href"));
@@ -507,6 +564,7 @@ document.addEventListener("click", (event) => {
   else if (action.kind === "external") app.openLink({ url: action.url }).catch(() => {});
 });
 window.addEventListener("resize", fit);
+document.fonts?.ready.then(alignColumns);
 $("appbar-ver").textContent = VERSION ? `v${VERSION}` : "";
 try {
   await app.connect();

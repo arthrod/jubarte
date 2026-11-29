@@ -1,0 +1,117 @@
+// @vitest-environment jsdom
+// SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+//
+// SPDX-License-Identifier: Apache-2.0
+
+// The card at any width (#314): controls that can act, meta that wraps whole,
+// a host's safe area respected. Geometry (a centered page, aligned columns)
+// needs a layout engine: the browser measurer in jubarte-mcp-ui/HANDOFF.md.
+import { readFileSync } from "node:fs";
+import { beforeAll, beforeEach, expect, it, vi } from "vitest";
+
+const host = vi.hoisted(() => ({ app: null, pending: [] }));
+vi.mock("@modelcontextprotocol/ext-apps", () => ({
+  App: class {
+    constructor() {
+      host.app = this;
+    }
+    async connect() {}
+    async requestDisplayMode() { return { mode: "inline" }; }
+    getHostContext() {
+      return null;
+    }
+    getHostCapabilities() {
+      return { serverTools: {} };
+    }
+    callServerTool(request) {
+      return new Promise((resolve) => host.pending.push({ request, resolve }));
+    }
+    openLink() {
+      return Promise.resolve();
+    }
+  },
+}));
+vi.mock("./fonts.js", () => ({ loadFonts: async () => [] }));
+vi.mock("../reader/pagination.js", () => ({
+  setPictureLoader: () => {},
+  mountPagination: () => ({
+    destroy() {},
+    composed: { layout: { pages: [{}] }, geometry: { label: "Letter portrait" }, warnings: [] },
+  }),
+}));
+
+const $ = (id) => document.getElementById(id);
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const controls = () => document.querySelector(".column-controls");
+const answer = async () => {
+  for (const p of host.pending.splice(0).filter((p) => p.request.name === "docx_preview")) {
+    const { path, view = "tracked" } = p.request.arguments;
+    p.resolve({ structuredContent: { path, name: path, view, sha256: "0123456789abcdef",
+      markdown: `---\nview: tracked\n---\n\n${path}\n` } });
+  }
+  await settle();
+};
+
+beforeAll(async () => {
+  globalThis.ResizeObserver = class {
+    observe() {}
+    disconnect() {}
+  };
+  const html = readFileSync("src/document.html", "utf8");
+  document.documentElement.innerHTML = html.replace(/<script[\s\S]*?<\/script>/g, "");
+  await import("./view.js");
+});
+beforeEach(() => {
+  host.pending.length = 0;
+});
+
+it("shows the layout controls only while two or more documents are open", async () => {
+  expect(controls().hidden).toBe(true);
+  host.app.ontoolinput({ arguments: {} });
+  host.app.ontoolresult({ structuredContent: { files: [{ path: "a.docx" }], truncated: false } });
+  expect(controls().hidden).toBe(true);
+  host.app.ontoolinput({ arguments: { path: "a.docx" } });
+  host.app.ontoolresult({ structuredContent: { path: "a.docx" } });
+  await answer();
+  expect(controls().hidden).toBe(true);
+  const paths = ["a.docx", "b.docx"];
+  host.app.ontoolinput({ arguments: { paths } });
+  host.app.ontoolresult({ structuredContent: { paths } });
+  await answer();
+  expect(controls().hidden).toBe(false);
+  host.app.ontoolinput({ arguments: { path: "a.docx" } });
+  host.app.ontoolresult({ structuredContent: { path: "a.docx" } });
+  await answer();
+  expect(controls().hidden).toBe(true);
+});
+
+it("keeps each part of a document's meta line whole when it wraps", async () => {
+  host.app.ontoolinput({ arguments: { path: "a.docx" } });
+  host.app.ontoolresult({ structuredContent: { path: "a.docx" } });
+  await answer();
+  const parts = [...$("outmeta").querySelectorAll(".meta-part")].map((el) => el.textContent);
+  expect(parts).toEqual(["1 page", "Letter portrait", "sha256 0123456789ab"]);
+  expect($("outmeta").textContent).toBe("1 page · Letter portrait · sha256 0123456789ab");
+});
+
+it("shows a listed file's size beside its path, and nothing when the size is unknown", () => {
+  host.app.ontoolinput({ arguments: {} });
+  host.app.ontoolresult({
+    structuredContent: { files: [{ path: "deep/a.docx", size: 20480 }, { path: "b.docx" }], truncated: false },
+  });
+  const meta = [...document.querySelectorAll("#files-grid .filemeta")].map((el) => el.textContent);
+  expect(meta).toEqual(["deep/a.docx", "b.docx"]);
+  const sizes = [...document.querySelectorAll("#files-grid li")].map((li) => li.querySelector(".filesize")?.textContent ?? null);
+  expect(sizes).toEqual(["20 KB", null]);
+});
+
+it("pads the card by the host's safe-area insets", () => {
+  host.app.onhostcontextchanged({ safeAreaInsets: { top: 4, right: 12, bottom: 8, left: 6 } });
+  const style = document.body.style;
+  expect([
+    style.getPropertyValue("--safe-top"),
+    style.getPropertyValue("--safe-right"),
+    style.getPropertyValue("--safe-bottom"),
+    style.getPropertyValue("--safe-left"),
+  ]).toEqual(["4px", "12px", "8px", "6px"]);
+});
