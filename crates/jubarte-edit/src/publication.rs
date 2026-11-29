@@ -382,6 +382,9 @@ fn marked_staging(dir: &cap_std::fs::Dir) -> bool {
 }
 
 fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::Result<()> {
+    let mut remaining = 4096usize;
+    let mut work = vec![(dir.try_clone()?, 0usize)];
+    while let Some((dir, depth)) = work.pop() {
     // Inaccessible, vanished or virtual directories cannot contain staging we
     // can safely inspect. Refuse to traverse them, rather than opening aliases.
     let entries = match dir.entries() {
@@ -394,11 +397,12 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
                     | io::ErrorKind::PermissionDenied
             ) =>
         {
-            return Ok(());
+            continue;
         }
         Err(e) => return Err(e),
     };
     for entry in entries {
+        sweep_entry(&mut remaining)?;
         let entry = entry?;
         let Ok(metadata) = entry.metadata() else {
             continue;
@@ -407,7 +411,7 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
             continue;
         }
         let name = entry.file_name();
-        let Ok(child) = open_dir_nofollow(dir, Path::new(&name)) else {
+        let Ok(child) = open_dir_nofollow(&dir, Path::new(&name)) else {
             continue;
         };
         if name.to_str().is_some_and(is_staging_name) {
@@ -416,6 +420,7 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
                 continue;
             }
             for item in child.entries()? {
+                sweep_entry(&mut remaining)?;
                 let item = item?;
                 let metadata = item.metadata()?;
                 if metadata.is_symlink() || metadata.modified()?.into_std() >= before {
@@ -426,6 +431,7 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
                 } else if item.file_name() == "names" && metadata.is_dir() {
                     let names = open_dir_nofollow(&child, Path::new("names"))?;
                     for claim in names.entries()? {
+                        sweep_entry(&mut remaining)?;
                         let claim = claim?;
                         let metadata = claim.metadata()?;
                         if metadata.is_file()
@@ -441,9 +447,19 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
             child.remove_file(STAGING_MARKER)?;
             remove_empty_owned(child)?;
         } else {
-            sweep_staging(&child, before)?;
+            if depth >= 32 {
+                return Err(io::Error::other("staging sweep depth budget exhausted"));
+            }
+            work.push((child, depth + 1));
         }
     }
+    }
+    Ok(())
+}
+
+fn sweep_entry(remaining: &mut usize) -> io::Result<()> {
+    *remaining = remaining.checked_sub(1)
+        .ok_or_else(|| io::Error::other("staging sweep entry budget exhausted"))?;
     Ok(())
 }
 
@@ -1017,6 +1033,24 @@ fn staging_suffix() -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn sweep_has_depth_and_entry_budgets() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = OutputRoot::open(temp.path()).unwrap();
+        let mut path = temp.path().to_path_buf();
+        for _ in 0..34 {
+            path.push("d");
+            std::fs::create_dir(&path).unwrap();
+        }
+        assert!(root.sweep_stale_staging(std::time::SystemTime::now()).is_err(), "depth limit missing");
+        let wide = tempfile::tempdir().unwrap();
+        for n in 0..4097 {
+            std::fs::write(wide.path().join(n.to_string()), b"").unwrap();
+        }
+        let root = OutputRoot::open(wide.path()).unwrap();
+        assert!(root.sweep_stale_staging(std::time::SystemTime::now()).is_err(), "entry limit missing");
+    }
 
     // Filesystem integration: ownership markers gate crash recovery.
     #[test]
