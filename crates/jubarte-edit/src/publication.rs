@@ -226,6 +226,26 @@ impl OutputRoot {
         Ok(file.into_std())
     }
 
+    /// Stage a single new file through this root. The caller may discard it or
+    /// check cancellation before calling `StagedFile::commit`. Existing targets
+    /// (including hard links) are never opened for writing or replaced.
+    pub fn prepare_new(&self, relative: &Path, bytes: &[u8]) -> io::Result<StagedFile> {
+        validate_relative(relative)?;
+        let mut backend = FsBackend {
+            root: Some(&self.dir),
+            overwrite: false,
+            #[cfg(test)]
+            fail: None,
+            #[cfg(test)]
+            fail_cleanup: false,
+        };
+        let mut staged = backend.stage(relative)?;
+        for phase in [Phase::Write, Phase::Flush, Phase::Sync, Phase::Validate] {
+            backend.step(&mut staged, phase, bytes)?;
+        }
+        Ok(staged)
+    }
+
     /// Stage and verify every file before committing any. Replacement is atomic
     /// per file, not across the set. Existing outputs survive all staging errors.
     ///
@@ -415,9 +435,6 @@ impl StagedFile {
     /// A swapped symlink is refused; its referent must never be traversed.
     fn cleanup(&mut self) -> io::Result<()> {
         drop(self.file.take());
-        // cap-std directory handles deny FILE_SHARE_DELETE on Windows. Even
-        // a clone passed to remove_open_dir_all leaves the original blocking it.
-        drop(self.scratch.take());
         let Some(name) = self.scratch_name.as_ref() else {
             return Ok(());
         };
@@ -439,7 +456,30 @@ impl StagedFile {
             Err(error) => return Err(error),
             Ok(_) => (),
         }
-        self.parent.remove_dir_all(name)?;
+        // Remove only our staging entries through the held directory. Never
+        // recurse through `name`: a different real directory may occupy it.
+        if let Some(scratch) = self.scratch.as_ref() {
+            match scratch.remove_file("bytes") {
+                Ok(()) => (),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+            match scratch.open_dir("names") {
+                Ok(names) => {
+                    for entry in names.entries()? {
+                        names.remove_file(entry?.file_name())?;
+                    }
+                    drop(names);
+                    scratch.remove_dir("names")?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error),
+            }
+        }
+        // Windows directory handles deny FILE_SHARE_DELETE. Close only after
+        // deleting owned children; the last operation removes an empty directory.
+        drop(self.scratch.take());
+        self.parent.remove_dir(name)?;
         self.scratch_name = None;
         Ok(())
     }

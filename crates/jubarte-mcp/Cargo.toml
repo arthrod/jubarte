@@ -26,5 +26,7 @@ workspace = true
 
 [dependencies]
 rmcp = { workspace = true }
-tokio = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros"] }
 jubarte-edit = { workspace = true }
+# RequestContext::ct uses this already-locked SDK dependency.
+tokio-util = "0.7"

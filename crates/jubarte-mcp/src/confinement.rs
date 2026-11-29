@@ -4,17 +4,20 @@
 
 //! Filesystem authority for MCP document operations.
 
-use jubarte_edit::publication::OutputRoot;
+use jubarte_edit::publication::{OutputRoot, PublishReport, StagedFile};
+use std::sync::Arc;
 use std::{
     io::{self, Read},
     path::Path,
 };
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// An open directory capability, never an ambient pathname at request time.
 /// Outputs must be new: existing input aliases, including hard links with
 /// nlink > 1, are refused by the atomic no-clobber installation.
 pub struct Root {
     output: OutputRoot,
+    jobs: JobGate,
 }
 
 impl Root {
@@ -29,6 +32,7 @@ impl Root {
         let canonical = path.canonicalize()?;
         Ok(Self {
             output: OutputRoot::open(&canonical)?,
+            jobs: JobGate::default(),
         })
     }
 
@@ -41,13 +45,23 @@ impl Root {
         Ok(bytes)
     }
 
-    /// Publish a new output. Never truncate, replace or write to existing files.
-    pub fn publish_new(&self, path: &str, bytes: &[u8]) -> io::Result<()> {
-        validate_path(path)?;
-        self.output
-            .publish(&[(path.into(), bytes)], false)
-            .map(|_| ())
-            .map_err(io::Error::other)
+    /// Shared admission gate. Hold its permit through the engine call and commit.
+    pub fn jobs(&self) -> &JobGate {
+        &self.jobs
+    }
+
+    /// Stage and publish a new output. Cancellation is checked before staging
+    /// and immediately before commit. Errors retain partial-publication details.
+    pub fn publish_new(
+        &self,
+        path: &str,
+        bytes: &[u8],
+        cancel: &CancellationToken,
+    ) -> Result<PublishReport, Error> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        self.prepare_new(path, bytes)?.commit(cancel)
     }
 }
 
@@ -55,9 +69,159 @@ fn validate_path(path: &str) -> io::Result<()> {
     OutputRoot::validate_path(Path::new(path))
 }
 
+/// The SDK request cancellation token; pass `RequestContext::ct` unchanged.
+pub use tokio_util::sync::CancellationToken;
+
+/// Typed admission and publication failures for the tool adapter.
+#[derive(Debug)]
+pub enum Error {
+    /// Four jobs already wait behind the running job.
+    Busy,
+    /// Cancellation was observed before publication.
+    Cancelled,
+    /// A path or filesystem operation was refused.
+    Io(io::Error),
+    /// Publication failed; preserves committed paths and durability warnings.
+    Publication(jubarte_edit::publication::PublishError),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Busy => f.write_str("BUSY: four jobs are already queued"),
+            Self::Cancelled => f.write_str("CANCELLED: output was not published"),
+            Self::Io(error) => error.fmt(f),
+            Self::Publication(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Publication(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+/// One running heavy job and at most four waiters, shared by all tools.
+pub struct JobGate {
+    admitted: Arc<Semaphore>,
+    running: Arc<Semaphore>,
+}
+
+impl Default for JobGate {
+    fn default() -> Self {
+        Self {
+            admitted: Arc::new(Semaphore::new(5)),
+            running: Arc::new(Semaphore::new(1)),
+        }
+    }
+}
+
+/// Acquire before spawning blocking work, then move this permit and the request
+/// token into the worker. Dropping the request must not release a running job.
+pub struct JobPermit {
+    _admitted: OwnedSemaphorePermit,
+    _running: OwnedSemaphorePermit,
+}
+
+impl JobGate {
+    /// Wait for the running job, or refuse immediately when the queue is full.
+    /// Dropping/cancelling a waiter releases admission without running the job.
+    pub async fn acquire(&self, cancel: &CancellationToken) -> Result<JobPermit, Error> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let admitted = self
+            .admitted
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy)?;
+        let running = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return Err(Error::Cancelled),
+            permit = self.running.clone().acquire_owned() => permit.expect("private semaphore is never closed"),
+        };
+        Ok(JobPermit {
+            _admitted: admitted,
+            _running: running,
+        })
+    }
+}
+
+/// A verified, unpublished output. Dropping it removes private staging.
+pub struct PendingOutput {
+    staged: StagedFile,
+}
+
+impl PendingOutput {
+    /// Check cancellation immediately before the atomic no-clobber commit.
+    /// Cancellation racing with the commit after this check cannot undo it.
+    pub fn commit(self, cancel: &CancellationToken) -> Result<PublishReport, Error> {
+        if cancel.is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        self.staged.commit().map_err(Error::Publication)
+    }
+}
+
+impl Root {
+    /// Stage new output bytes without publishing them. The output must not
+    /// exist: this also rejects every existing input alias, including hard links.
+    pub fn prepare_new(&self, path: &str, bytes: &[u8]) -> Result<PendingOutput, Error> {
+        validate_path(path).map_err(Error::Io)?;
+        let staged = self
+            .output
+            .prepare_new(Path::new(path), bytes)
+            .map_err(Error::Io)?;
+        Ok(PendingOutput { staged })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_confinement_errors_preserve_codes_and_publication_details() {
+        use std::error::Error as _;
+
+        for (error, code) in [(Error::Busy, "BUSY:"), (Error::Cancelled, "CANCELLED:")] {
+            assert!(error.to_string().starts_with(code));
+            assert!(error.source().is_none());
+        }
+        let error = Error::Io(io::Error::new(io::ErrorKind::PermissionDenied, "refused"));
+        assert_eq!(error.to_string(), "refused");
+        assert_eq!(
+            error
+                .source()
+                .unwrap()
+                .downcast_ref::<io::Error>()
+                .unwrap()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        let error = Error::Publication(jubarte_edit::publication::PublishError {
+            committed: vec!["saved.docx".into()],
+            durability_uncertain: true,
+            source: io::Error::other("sync failed"),
+            warnings: vec!["cleanup failed".into()],
+        });
+        let publication = error
+            .source()
+            .unwrap()
+            .downcast_ref::<jubarte_edit::publication::PublishError>()
+            .unwrap();
+        assert_eq!(publication.committed, vec![Path::new("saved.docx")]);
+        assert!(publication.durability_uncertain);
+        assert_eq!(publication.warnings, vec!["cleanup failed"]);
+        assert_eq!(publication.source().unwrap().to_string(), "sync failed");
+        assert!(error.to_string().contains("durability uncertain"));
+        assert!(error.to_string().contains("saved.docx"));
+    }
 
     #[test]
     fn mcp_confinement_path_policy() {
@@ -88,5 +252,128 @@ mod tests {
         for path in ["input.docx", "folder/合同.docx", "new folder/out.pdf"] {
             assert!(validate_path(path).is_ok(), "refused {path:?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod job_tests {
+    use super::*;
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+
+    fn poll<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+        future.poll(&mut Context::from_waker(Waker::noop()))
+    }
+
+    fn ready<T>(value: Poll<Result<T, Error>>) -> T {
+        match value {
+            Poll::Ready(Ok(value)) => value,
+            _ => panic!("expected admission"),
+        }
+    }
+
+    #[test]
+    fn mcp_confinement_job_gate_one_running_four_waiting_fifth_busy() {
+        let gate = JobGate::default();
+        let token = CancellationToken::new();
+        let active = ready(poll(Box::pin(gate.acquire(&token)).as_mut()));
+        let mut waiting: Vec<_> = (0..4).map(|_| Box::pin(gate.acquire(&token))).collect();
+        for future in &mut waiting {
+            assert!(poll(future.as_mut()).is_pending());
+        }
+        assert!(matches!(
+            poll(Box::pin(gate.acquire(&token)).as_mut()),
+            Poll::Ready(Err(Error::Busy))
+        ));
+        drop(active);
+        let next = ready(poll(waiting[0].as_mut()));
+        for future in &mut waiting[1..] {
+            assert!(poll(future.as_mut()).is_pending());
+        }
+        drop(next);
+        let next = ready(poll(waiting[1].as_mut()));
+        drop(next);
+    }
+
+    #[test]
+    fn mcp_confinement_job_gate_cancel_and_drop_release_queue_capacity() {
+        let gate = JobGate::default();
+        let token = CancellationToken::new();
+        let active = ready(poll(Box::pin(gate.acquire(&token)).as_mut()));
+        let cancelled = CancellationToken::new();
+        let mut waiter = Box::pin(gate.acquire(&cancelled));
+        assert!(poll(waiter.as_mut()).is_pending());
+        cancelled.cancel();
+        assert!(matches!(
+            poll(waiter.as_mut()),
+            Poll::Ready(Err(Error::Cancelled))
+        ));
+        assert!(matches!(
+            poll(Box::pin(gate.acquire(&cancelled)).as_mut()),
+            Poll::Ready(Err(Error::Cancelled))
+        ));
+        let mut abandoned = Box::pin(gate.acquire(&token));
+        assert!(poll(abandoned.as_mut()).is_pending());
+        drop(abandoned);
+        let mut waiting: Vec<_> = (0..4).map(|_| Box::pin(gate.acquire(&token))).collect();
+        for future in &mut waiting {
+            assert!(poll(future.as_mut()).is_pending());
+        }
+        drop(active);
+        for future in &mut waiting {
+            drop(ready(poll(future.as_mut())));
+        }
+        drop(ready(poll(Box::pin(gate.acquire(&token)).as_mut())));
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+    use std::{
+        future::Future,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    #[derive(Default)]
+    struct WakeCount(AtomicUsize);
+    impl Wake for WakeCount {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn mcp_confinement_waiter_wakes_and_cancellation_wins_reserved_permit() {
+        let gate = JobGate::default();
+        let token = CancellationToken::new();
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(Ok(active)) = Box::pin(gate.acquire(&token)).as_mut().poll(&mut cx) else {
+            panic!("first job not admitted")
+        };
+        let counter = Arc::new(WakeCount::default());
+        let waker = Waker::from(counter.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut waiting = Box::pin(gate.acquire(&token));
+        assert!(waiting.as_mut().poll(&mut cx).is_pending());
+        drop(active);
+        assert!(
+            counter.0.load(Ordering::Relaxed) > 0,
+            "release must wake the waiter"
+        );
+        token.cancel();
+        assert!(matches!(
+            waiting.as_mut().poll(&mut cx),
+            Poll::Ready(Err(Error::Cancelled))
+        ));
+        let token = CancellationToken::new();
+        assert!(matches!(
+            Box::pin(gate.acquire(&token)).as_mut().poll(&mut cx),
+            Poll::Ready(Ok(_))
+        ));
     }
 }

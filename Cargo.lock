@@ -1848,6 +1848,7 @@ dependencies = [
  "jubarte-edit",
  "rmcp",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
