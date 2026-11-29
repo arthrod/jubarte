@@ -14,7 +14,7 @@ import { EditorState } from "prosemirror-state";
 import { composeWithTables } from "./table-layout.js";
 import { faceFor } from "./faces.mjs";
 import { resolveSpacing } from "./spacing.mjs";
-import { lineBox } from "./line-box.mjs";
+import { lineBox, fontBox } from "./line-box.mjs";
 const h = React.createElement;
 const hidden = (marks, mode) =>
   marks.some(
@@ -49,6 +49,7 @@ function blockLineBox(source, sizePx, spacing) {
     advance: (box.height * 4) / 3,
     ascent: (box.ascent * 4) / 3,
     descent: (box.descent * 4) / 3,
+    baseline: (box.baseline * 4) / 3,
   };
 }
 /** Word's list label and depth for a list paragraph, as the engine writes them
@@ -595,6 +596,12 @@ function linkFocus(anchor, on) {
   for (const a of anchor.closest(".paged-content")?.querySelectorAll(`a[data-link="${key}"]`) || [])
     a.classList.toggle("link-focus", on);
 }
+/** A list marker's top and line height, so it shares its line's baseline (#102, 4c). */
+function markerBox(font, box) {
+  const glyphs = fontBox(font);
+  if (!glyphs || box?.baseline == null) return { lineHeight: "29px" };
+  return { top: box.baseline - glyphs.ascent, lineHeight: `${glyphs.ascent + glyphs.descent}px` };
+}
 function renderRun(run, info, onSelect, repeated = false) {
   const props = {
     className: [
@@ -621,9 +628,9 @@ function renderRun(run, info, onSelect, repeated = false) {
     style: {
       position: "absolute",
       left: run.x,
-      top: 0,
+      top: run.top ?? 0,
       font: run.font,
-      lineHeight: "29px",
+      lineHeight: run.boxHeight != null ? `${run.boxHeight}px` : "29px",
       whiteSpace: "pre",
       ...(run.wordSpacing ? { wordSpacing: `${run.wordSpacing}px` } : {}),
     },
@@ -929,7 +936,7 @@ function PagedDocument({ result, composed, onSelect }) {
                       left: (b.attrs.markerGeometry?.left || 0) + (fragment.offsetX || 0),
                       width: b.attrs.markerGeometry?.width || 18,
                       font: b.attrs.markerGeometry?.font,
-                      lineHeight: "29px",
+                      ...markerBox(b.attrs.markerGeometry?.font, b.attrs.lineBox),
                       textAlign: "right",
                       transform: `scaleX(${b.attrs.markerGeometry?.scale || 1})`,
                       transformOrigin: "right center",
@@ -1059,7 +1066,7 @@ function PagedDocument({ result, composed, onSelect }) {
                     left: mg?.left || 0,
                     width: mg?.width || 18,
                     font: mg?.font,
-                    lineHeight: "29px",
+                    ...markerBox(mg?.font, b?.attrs?.lineBox),
                     textAlign: "right",
                     transform: `scaleX(${mg?.scale || 1})`,
                     transformOrigin: "right center",
