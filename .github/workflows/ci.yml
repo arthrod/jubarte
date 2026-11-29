@@ -87,7 +87,7 @@ jobs:
       # the dev-dependencies, which turn `render` back on below some crates
       # (jubarte-markdown and jubarte-edit test against jubarte-doc/render).
       - run: |
-          for p in jubarte-dom jubarte-opc jubarte-redlines jubarte-render jubarte-doc jubarte-markdown jubarte-edit jubarte-cli; do
+          for p in jubarte-dom jubarte-opc jubarte-redlines jubarte-render jubarte-doc jubarte-markdown jubarte-edit jubarte-cli jubarte-mcp; do
             cargo clippy -p "$p" -- -D warnings
             cargo clippy -p "$p" --all-targets -- -D warnings
           done
@@ -431,7 +431,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Every crate packaged and verified from its tarball (plan T6.1), in a
       # fresh target directory so no earlier unpacked crate is reused.
-      - name: publish dry run (all nine crates)
+      - name: publish dry run (all ten crates)
         run: |
           ver=$(cargo metadata --no-deps --format-version 1 \
             | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "jubarte"))')
