@@ -29,6 +29,9 @@ impl Server {
             .args(["mcp", "--root"])
             .arg(root.path())
             .env("JUBARTE_TIMEOUT", timeout)
+            .env("JUBARTE_FONT_INDEX", root.path().join("font-index"))
+            .env("JUBARTE_SYSTEM_FONTS", "off")
+            .env("JUBARTE_FONT_DIR", root.path().join("fonts"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -384,3 +387,6 @@ fn mcp_protocol_timeout_still_rejects_bad_cli_limits() {
 
 #[path = "mcp/confinement.rs"]
 mod confinement;
+
+#[path = "mcp/tools.rs"]
+mod tools;
