@@ -501,18 +501,32 @@ impl PrivateStaging {
         let name = staging_suffix();
         dir.create_dir_with(&name, &builder)?;
         let owner = open_dir_nofollow(&dir, Path::new(&name))?;
-        let mut options = private_file_options();
-        options.read(true).write(true).create_new(true);
-        let lock = owner.open_with("lock", &options)?.into_std();
-        lock.try_lock()?;
-        // Publish ownership only after locking. A concurrent startup ignores
-        // partially initialized owner directories and can never steal them.
-        {
+        #[cfg(test)]
+        tests::inject_owner_init_failure(&owner);
+        let initialized = (|| -> io::Result<std::fs::File> {
+            let mut options = private_file_options();
+            options.read(true).write(true).create_new(true);
+            let lock = owner.open_with("lock", &options)?.into_std();
+            lock.try_lock()?;
+            // Publish ownership only after locking. Recovery preserves a live
+            // initializer even before its marker has been written.
             use std::io::Write;
             owner
                 .open_with(STAGING_MARKER, &options)?
                 .write_all(STAGING_MAGIC)?;
-        }
+            Ok(lock)
+        })();
+        let lock = match initialized {
+            Ok(lock) => lock,
+            Err(error) => {
+                // We have the owner handle: remove only its initialization
+                // files, then the held directory, never the old parent/name.
+                let _ = owner.remove_file("lock");
+                let _ = owner.remove_file(STAGING_MARKER);
+                let _ = owner.remove_open_dir();
+                return Err(error);
+            }
+        };
         if let Some(error) = cleanup_error {
             eprintln!("jubarte: staging cleanup incomplete: {error}");
         }
@@ -549,12 +563,16 @@ fn sweep_owners(container: &cap_std::fs::Dir) -> io::Result<()> {
             let Ok(owner) = open_dir_nofollow(container, Path::new(&entry.file_name())) else {
                 return Ok(());
             };
-            if !marked_staging(&owner) {
-                return Ok(());
-            }
+            let was_marked = marked_staging(&owner);
             let mut options = private_file_options();
             options.read(true).write(true);
-            let lock = owner.open_with("lock", &options)?.into_std();
+            let lock = match owner.open_with("lock", &options) {
+                Ok(lock) => lock.into_std(),
+                Err(error) if !was_marked && error.kind() == io::ErrorKind::NotFound => {
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            };
             if !lock.metadata()?.is_file() {
                 return Ok(());
             }
@@ -563,19 +581,24 @@ fn sweep_owners(container: &cap_std::fs::Dir) -> io::Result<()> {
                 Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
                 Err(std::fs::TryLockError::Error(error)) => return Err(error),
             }
-            if !marked_staging(&owner) {
-                return Ok(());
+            // Recheck under the lock: an initializer may have published its
+            // marker since our first read. Unmarked owners are lock-only;
+            // unfamiliar contents (including an invalid marker) stay intact.
+            let marked = marked_staging(&owner);
+            if marked {
+                sweep_staging(&owner, &mut remaining)?;
             }
-            sweep_staging(&owner, &mut remaining)?;
             // Preserve unfamiliar entries and retain the marker for later recovery.
             for entry in owner.entries()? {
                 sweep_entry(&mut remaining)?;
                 let name = entry?.file_name();
-                if name != "lock" && name != STAGING_MARKER {
+                if name != "lock" && !(marked && name == STAGING_MARKER) {
                     return Ok(());
                 }
             }
-            owner.remove_file(STAGING_MARKER)?;
+            if marked {
+                owner.remove_file(STAGING_MARKER)?;
+            }
             owner.remove_file("lock")?;
             drop(lock);
             remove_empty_owned(owner)
@@ -1287,6 +1310,119 @@ fn staging_suffix() -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    std::thread_local! {
+        static OWNER_INIT_COLLISION: std::cell::Cell<Option<&'static str>> = const {
+            std::cell::Cell::new(None)
+        };
+    }
+
+    pub(super) fn inject_owner_init_failure(owner: &cap_std::fs::Dir) {
+        if let Some(name) = OWNER_INIT_COLLISION.take() {
+            owner.write(name, b"injected create_new collision").unwrap();
+        }
+    }
+
+    struct OwnerInitCollision;
+
+    impl OwnerInitCollision {
+        fn at(name: &'static str) -> Self {
+            OWNER_INIT_COLLISION.set(Some(name));
+            Self
+        }
+    }
+
+    impl Drop for OwnerInitCollision {
+        fn drop(&mut self) {
+            OWNER_INIT_COLLISION.set(None);
+        }
+    }
+
+    // Filesystem integration: inject real create_new failures after the owner
+    // handle is obtained, without changing the process's permissions or limits.
+    fn assert_owner_initialization_cleanup(collision: &'static str) {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("input"), b"still readable").unwrap();
+        let _fault = OwnerInitCollision::at(collision);
+        let root = OutputRoot::open_confined(temp.path()).unwrap();
+        assert!(root.staging.is_none(), "fault must prevent initialization");
+        assert_eq!(root.read(Path::new("input")).unwrap(), b"still readable");
+        assert!(root.prepare_new(Path::new("out"), b"bytes").is_err());
+        assert_eq!(
+            std::fs::read_dir(temp.path().join(STAGING_CONTAINER))
+                .unwrap()
+                .count(),
+            0,
+            "failed {collision} initialization leaked an owner"
+        );
+    }
+
+    #[test]
+    fn owner_initialization_failure_at_lock_removes_held_directory() {
+        assert_owner_initialization_cleanup("lock");
+    }
+
+    #[test]
+    fn owner_initialization_failure_at_marker_removes_held_directory() {
+        assert_owner_initialization_cleanup(STAGING_MARKER);
+    }
+
+    // Filesystem integration: an unlocked lock-only owner is an interrupted
+    // initialization; neither a locked initializer nor unknown contents are.
+    #[test]
+    fn unmarked_owner_recovery_preserves_live_and_unfamiliar_entries() {
+        let temp = tempfile::tempdir().unwrap();
+        let root =
+            cap_std::fs::Dir::open_ambient_dir(temp.path(), cap_std::ambient_authority()).unwrap();
+        root.create_dir_with(STAGING_CONTAINER, &private_dir_builder())
+            .unwrap();
+        let container = root.open_dir(STAGING_CONTAINER).unwrap();
+        for name in ["dead", "live", "foreign", "invalid-marker", "no-lock"] {
+            container.create_dir(name).unwrap();
+            if name != "no-lock" {
+                container.write(Path::new(name).join("lock"), b"").unwrap();
+            }
+        }
+        container.write("foreign/bytes", b"keep").unwrap();
+        container
+            .write(Path::new("invalid-marker").join(STAGING_MARKER), b"unknown")
+            .unwrap();
+        let lock = container
+            .open_with(
+                "live/lock",
+                cap_std::fs::OpenOptions::new().read(true).write(true),
+            )
+            .unwrap()
+            .into_std();
+        lock.try_lock().unwrap();
+
+        let _first = OutputRoot::open_confined(temp.path()).unwrap();
+        assert!(
+            !container.exists("dead"),
+            "unmarked dead owner survived recovery"
+        );
+        assert!(
+            container.exists("live/lock"),
+            "concurrent initializer lost its lock"
+        );
+        assert_eq!(container.read("foreign/bytes").unwrap(), b"keep");
+        assert!(container.exists("foreign/lock"));
+        assert_eq!(
+            container
+                .read(Path::new("invalid-marker").join(STAGING_MARKER))
+                .unwrap(),
+            b"unknown"
+        );
+        assert!(container.exists("invalid-marker/lock"));
+        assert!(container.exists("no-lock"));
+
+        drop(lock);
+        let _second = OutputRoot::open_confined(temp.path()).unwrap();
+        assert!(
+            !container.exists("live"),
+            "exited initializer survived recovery"
+        );
+    }
 
     #[cfg(unix)]
     #[test]
