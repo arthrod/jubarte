@@ -84,5 +84,9 @@ This post is a draft. No publish date, link, contact, or community post has been
 
 Layer 7 measured macOS arm64 slim at **14,360,646 extracted bytes**, **14,264,672 executable bytes**, with **1,785,786 bytes of total headroom**. These local observations do not establish sizes for other targets or a future tag. Full measured 22,873,718 extracted bytes and is exempt from the byte ceiling; the 512-file limit still applies. [S16]
 
+MCP Registry installation is pending until the owner configures
+`MCP_REGISTRY_NAMESPACE` and OIDC publishing. Without that setup, the release
+skips Registry publication with a warning; direct release downloads work.
+
 Set `JUBARTE_BINARY` to the bundled executable and `DOCUMENT_ROOT` to an
 existing absolute document directory before running the command.

@@ -116,7 +116,7 @@ first signed one. `X.Y.Z` below is that release.
      | gh secret set ZIPSIGN_PRIVATE_KEY --repo jandira-tech/jubarte
    ```
 
-   From now on `release.yml` signs every archive. A release with the
+   From now on `release.yml` signs every CLI archive. A release with the
    secret set but no key committed yet is signed but not checked by
    anyone, which is a harmless dry run.
 
@@ -190,3 +190,19 @@ the downloaded archive before extracting it. It does not use `self_update`'s
 `block-buffer` 0.10.4 ([GHSA-qwgh-2vcv-g2f7](https://github.com/advisories/GHSA-qwgh-2vcv-g2f7), #1705).
 `tests/self_update_signature.rs` checks archives the zipsign CLI signed
 (`tests/data/self_update/`) with that verifier.
+
+## Skill and plugin provenance
+
+In `release.yml`, zipsign signs only CLI archives (`jubarte-VERSION-TARGET.tar.gz`
+and the Windows `.zip`). Skill ZIPs, plugin ZIPs and MCPBs are attested without
+zipsign: signing would mutate the bytes whose digests the release gate recorded.
+Verify those assets with GitHub artifact attestations (replace `X.Y.Z`):
+
+```sh
+gh attestation verify jubarte-skill-slim-X.Y.Z-macos.aarch64.zip --repo jandira-tech/jubarte
+gh attestation verify jubarte-plugin-slim-X.Y.Z-macos.aarch64.zip --repo jandira-tech/jubarte
+gh attestation verify jubarte-slim-X.Y.Z-macos.aarch64.mcpb --repo jandira-tech/jubarte
+```
+
+Use the corresponding full or other-platform filename when downloading those
+variants. See [native installation](adoption/skill.md) for download commands.

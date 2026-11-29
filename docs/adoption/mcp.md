@@ -75,3 +75,7 @@ Hosts with MCP Apps support can render `ui://jubarte/document.html` with
 Hosts without MCP Apps can still use text results. Local resource/digest and
 wire tests do not prove a successful interactive install in each host; those
 checks remain part of the tagged release and listing review.
+
+MCP Registry installation is pending until the owner configures
+`MCP_REGISTRY_NAMESPACE` and OIDC publishing. Without that setup, the release
+skips Registry publication with a warning; direct release downloads work.

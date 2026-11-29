@@ -374,7 +374,7 @@ bundled executable. Generated manifests do not prove directory acceptance.
 | Claude Desktop | `open "jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb"` on macOS, or open the bundle through Desktop's extension UI |
 | Gemini CLI extension | `gemini extensions install "$(pwd)/plugin"` |
 | Codex | `codex mcp add jubarte -- "$(pwd)/skill/jubarte/bin/jubarte" mcp --root /absolute/documents` |
-| MCP Registry | `gh release download "v$VERSION" --repo jandira-tech/jubarte --pattern "server-$VARIANT-$TARGET.json"`; install its referenced MCPB in a compatible client |
+| MCP Registry | `gh release download "v$VERSION" --repo jandira-tech/jubarte --pattern "server-$VARIANT-$PLATFORM.json"`; install its referenced MCPB in a compatible client |
 | Agent Skills folder | `mkdir -p /absolute/project/.agents/skills` then `cp -R skill/jubarte /absolute/project/.agents/skills/` |
 | Smithery via MCPB | Download the same `.mcpb` and use Smithery's MCPB import/upload flow; a public listing remains subject to acceptance |
 | Direct stdio | `/absolute/path/to/skill/jubarte/bin/jubarte mcp --root /absolute/documents` |
@@ -1306,3 +1306,7 @@ documents.
 - [npm](https://www.npmjs.com/package/jubarte-wasm)
 - [Releases](https://github.com/jandira-tech/jubarte/releases)
 - [npm CLI](https://www.npmjs.com/package/jubarte-redlines)
+
+MCP Registry installation is pending until the owner configures
+`MCP_REGISTRY_NAMESPACE` and OIDC publishing. Without that setup, the release
+skips Registry publication with a warning; direct release downloads work.

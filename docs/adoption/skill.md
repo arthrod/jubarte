@@ -52,6 +52,10 @@ unzip "jubarte-plugin-$VARIANT-$VERSION-$PLATFORM.zip" -d plugin
 chmod +x skill/jubarte/bin/jubarte plugin/skills/jubarte/bin/jubarte
 ```
 
+CLI archives use zipsign once release signing is configured. Skill ZIPs, plugin
+ZIPs and MCPBs use `gh attestation verify` as above; they are not zipsigned.
+See [signature verification](../SELF_UPDATE.md#skill-and-plugin-provenance).
+
 The source `server.json` and marketplace have placeholder hashes. Use the
 release's filled manifests, not raw manifests from the source branch.
 Layer 7 measured macOS arm64 slim at **14,360,646 extracted bytes**,
@@ -133,7 +137,10 @@ The release attaches ten `server-VARIANT-PLATFORM.json` records and a default
 refer to the exact uploaded bundle. A Registry-aware client can discover the
 appropriate `io.github.jandira-tech/jubarte-VARIANT-TARGET` record once it is
 published (target underscores become hyphens). Registry acceptance is a
-release-time check. To obtain the record directly:
+release-time check. Registry installation is pending until the owner configures
+`MCP_REGISTRY_NAMESPACE` and OIDC publishing. Without that configuration the
+release skips Registry publication with a warning; direct downloads still work.
+To obtain the record directly:
 
 ```sh
 gh release download "v$VERSION" --repo "$REPO" \

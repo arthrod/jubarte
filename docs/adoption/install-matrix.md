@@ -84,3 +84,7 @@ curl -s https://pypi.org/pypi/jubarte-docx/json \
   | python3 -c "import sys,json; [print(u['filename']) for u in json.load(sys.stdin)['urls']]"
 uv run --no-project --with jubarte-docx python -m jubarte --help
 ```
+
+MCP Registry installation is pending until the owner configures
+`MCP_REGISTRY_NAMESPACE` and OIDC publishing. Without that setup, the release
+skips Registry publication with a warning; direct release downloads work.

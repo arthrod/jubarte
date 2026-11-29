@@ -126,7 +126,7 @@ names remain observable. `scripts/check_skill_release.py DIST --version VERSION
 strict checker, checks binary CPU/format and matching wrapper payloads, then
 fills real MCPB and marketplace hashes. A second check with `--stage dist`
 verifies them before copying for publication. It attaches ten
-`server-VARIANT-TARGET.json` records, a valid default `server.json` (full macOS
+`server-VARIANT-PLATFORM.json` records, a valid default `server.json` (full macOS
 arm64), `marketplace.json` and measured `sizes.json`. All registry publishers
 depend on the successful GitHub release and its completeness gate.
 

@@ -81,6 +81,21 @@ def test_integration_launch_sources_resolve_to_repository_lines():
         assert '.scratch' not in text and not re.search(r'(?<![:/\w])/(?:Users|home|tmp|opt|absolute)(?:/|\b)', text), path
 
 
+def test_signature_docs_distinguish_cli_zipsign_from_skill_attestations():
+    text = (ROOT / 'docs/SELF_UPDATE.md').read_text()
+    assert 'signs every archive' not in text
+    assert 'zipsign signs only CLI archives' in text
+    for artifact in ['jubarte-skill-slim-X.Y.Z-macos.aarch64.zip',
+                     'jubarte-plugin-slim-X.Y.Z-macos.aarch64.zip',
+                     'jubarte-slim-X.Y.Z-macos.aarch64.mcpb']:
+        assert f'gh attestation verify {artifact} --repo jandira-tech/jubarte' in text
+    assert 'zipsign verify tar jubarte-X.Y.Z-linux-x86_64.tar.gz' in text
+    assert 'zipsign verify zip jubarte-X.Y.Z-windows-x86_64.zip' in text
+    guide = (ROOT / 'docs/adoption/skill.md').read_text()
+    assert 'zipsign' in guide and 'gh attestation verify' in guide
+    assert 'pending' in guide and 'MCP_REGISTRY_NAMESPACE' in guide and 'OIDC' in guide
+
+
 def test_readme_mcpb_download_uses_the_asset_platform_label():
     readme = (ROOT / 'README.md').read_text()
     assert '"jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb"' in readme
