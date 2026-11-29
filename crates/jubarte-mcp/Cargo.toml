@@ -1,0 +1,29 @@
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+#
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "jubarte-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/jubarte-mcp"
+description = "The jubarte engine's stdio Model Context Protocol adapter"
+readme = "README.md"
+keywords = ["docx", "mcp", "word"]
+categories = ["text-processing"]
+include = ["/src/**", "/README.md", "/LICENSE", "/NOTICE"]
+
+[lib]
+name = "jubarte_mcp"
+
+[lints]
+workspace = true
+
+[dependencies]
+rmcp = { workspace = true }
+tokio = { workspace = true }

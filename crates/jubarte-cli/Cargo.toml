@@ -28,6 +28,8 @@ workspace = true
 
 [features]
 default = []
+# Declares the command only; the facade binary owns the MCP adapter dispatch.
+mcp = []
 # Layout needs the renderer (A4), forwarded down every layer that declares one.
 render = [
     "jubarte-render",

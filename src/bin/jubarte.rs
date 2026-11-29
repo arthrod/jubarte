@@ -4611,6 +4611,16 @@ fn cli_main() -> ExitCode {
     );
     let quiet = cli.quiet;
     match cli.command {
+        #[cfg(feature = "mcp")]
+        Some(Command::Mcp { root }) => {
+            return match jubarte::mcp::serve_stdio(jubarte::mcp::ServeOptions { root }) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Some(Command::EditTemplate(jubarte::cli::edit_template::TemplateDispatch {
             action: jubarte::cli::edit_template::TemplateAction::Template(options),
         })) => return edit_template::run(&options, quiet),
