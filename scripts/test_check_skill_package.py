@@ -1,0 +1,238 @@
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+# SPDX-License-Identifier: Apache-2.0
+"""Pure inventory tests: disk IO is covered separately by integration tests."""
+
+import json
+
+import pytest
+from check_skill_package import Entry, check_entries
+
+
+@pytest.mark.parametrize(
+    ("entries", "reason"),
+    [
+        ([Entry("bin/jubarte", 16_777_216)], "protocol bytes"),
+        ([Entry(f"references/{i}.md", 0) for i in range(513)], "protocol files"),
+        ([Entry("bin/jubarte", 1, "symlink")], "symlink"),
+        ([Entry("SKILL.md", 1), Entry("SKILL.md", 1)], "duplicate"),
+        ([Entry("references/a.md", 1), Entry("references/A.md", 1)], "duplicate"),
+        ([Entry("manifest.json", 1, content=b'{"server":{"mcp_config":{"command":"uvx"}}}')], "launcher"),
+        ([Entry("/etc/passwd", 1)], "path"),
+        ([Entry("../outside", 1)], "path"),
+        ([Entry("a/../outside", 1)], "path"),
+        ([Entry("C:\\outside", 1)], "path"),
+        ([Entry("a//b", 1)], "path"),
+        ([Entry("pipe", 1, "special")], "special"),
+    ],
+)
+def test_refuses_unsafe_inventory(entries, reason):
+    with pytest.raises(ValueError, match=reason):
+        check_entries(entries, "protocol")
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "uvx",
+        "npx",
+        "python",
+        "python3",
+        "python3.15",
+        "node",
+        "uv",
+        "pip",
+        "pip3",
+        "/usr/bin/python3",
+        r"C:\\bin\\node.exe",
+        "env uvx",
+        'sh -c "npx run"',
+    ],
+)
+def test_refuses_dependency_launchers(command):
+    content = json.dumps({"platform_overrides": {"win32": {"command": command}}}).encode()
+    with pytest.raises(ValueError, match="launcher"):
+        check_entries([Entry("manifest.json", len(content), content=content)])
+
+
+@pytest.mark.parametrize(
+    ("entry", "reason"),
+    [
+        (Entry("bin/jubarte", 15_728_641), "executable"),
+        (Entry("SKILL.md", 24_577), "SKILL.md bytes"),
+        (Entry("SKILL.md", 500, content=b"\n" * 500), "SKILL.md lines"),
+        (Entry("references/a.md", 262_145), "references"),
+        (Entry("NOTICE", 131_073), "notices"),
+    ],
+)
+def test_slim_component_budgets(entry, reason):
+    with pytest.raises(ValueError, match=reason):
+        check_entries([entry])
+
+
+def test_slim_total_budget():
+    with pytest.raises(ValueError, match="slim total"):
+        check_entries(
+            [
+                Entry("bin/jubarte", 15_728_640),
+                Entry("references/a", 262_144),
+                Entry("NOTICE", 131_072),
+                Entry("extra", 24_577),
+            ]
+        )
+
+
+def test_slim_file_budget():
+    with pytest.raises(ValueError, match="slim files"):
+        check_entries([Entry(f"references/{i}", 0) for i in range(129)])
+
+
+def test_exact_budgets_are_accepted_and_headroom_measured():
+    result = check_entries(
+        [
+            Entry("bin/jubarte", 15_728_640),
+            Entry("SKILL.md", 24_576, content=b"x\n" * 499),
+            Entry("references/a", 262_144),
+            Entry("NOTICE", 131_072),
+        ]
+    )
+    assert result["total"] == 16_146_432
+    assert result["headroom"] == 0
+    assert result["files"] == 4
+
+
+def test_full_measures_large_binary_without_size_gate():
+    result = check_entries([Entry("bin/jubarte", 40_000_000)], "full")
+    assert result["total"] == 40_000_000
+    assert result["headroom"] is None
+
+
+def test_protocol_exact_file_limit_and_below_byte_limit():
+    entries = [Entry(f"references/{i}", 0) for i in range(511)] + [Entry("bin/jubarte", 16_777_215)]
+    assert check_entries(entries, "protocol")["headroom"] == 0
+
+
+@pytest.mark.parametrize("name", ["bin/JUBARTE/child", "BIN/other"])
+def test_parent_file_collisions_and_case_alias_directories_are_refused(name):
+    with pytest.raises(ValueError, match=r"collision|alias"):
+        check_entries([Entry("bin/jubarte", 1), Entry(name, 1)])
+
+
+@pytest.mark.parametrize("name", ["CON", "references/a.", "references/a:stream", "references/a "])
+def test_names_unsafe_on_windows_are_refused_on_every_host(name):
+    with pytest.raises(ValueError, match="path"):
+        check_entries([Entry(name, 1)])
+
+
+def test_invalid_json_and_invalid_variant_are_refused():
+    with pytest.raises(ValueError, match="JSON"):
+        check_entries([Entry("manifest.json", 1, content=b"{")])
+    with pytest.raises(ValueError, match="variant"):
+        check_entries([], "typo")
+    with pytest.raises(ValueError, match="negative"):
+        check_entries([Entry("bad", -1)])
+
+
+def test_directories_do_not_count_as_files_and_native_command_is_accepted():
+    content = b'{"command":"${__dirname}/bin/jubarte", "args":["mcp","--root","/docs"]}'
+    result = check_entries([Entry("bin", 0, "directory"), Entry("manifest.json", len(content), content=content)])
+    assert result["files"] == 1
+
+
+def test_integration_tree_checks_symlink_special_file_and_root(tmp_path):
+    from check_skill_package import tree_entries
+
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "missing")
+    with pytest.raises(ValueError, match="symlink"):
+        tree_entries(tmp_path)
+    with pytest.raises(ValueError, match="root"):
+        tree_entries(link)
+    link.unlink()
+    import os
+
+    os.mkfifo(tmp_path / "fifo")
+    with pytest.raises(ValueError, match="special"):
+        tree_entries(tmp_path)
+
+
+def test_integration_archive_preserves_duplicate_evidence(tmp_path):
+    import zipfile
+    from check_skill_package import check_tree, main
+
+    root = tmp_path / "jubarte"
+    (root / "bin").mkdir(parents=True)
+    for name in ["SKILL.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "bin/jubarte"]:
+        (root / name).write_bytes(b"x")
+    archive = tmp_path / "duplicate.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        for path in root.rglob("*"):
+            if path.is_file():
+                zipped.write(path, "jubarte/" + path.relative_to(root).as_posix())
+        with pytest.warns(UserWarning, match="Duplicate"):
+            zipped.writestr("jubarte/SKILL.md", b"x")
+    with pytest.raises(ValueError, match="duplicate"):
+        check_tree(root, "slim", archive)
+    assert main([str(root)]) == 0
+    assert main([str(root), "--archive", str(archive)]) == 1
+    (root / "NOTICE").unlink()
+    with pytest.raises(ValueError, match="required"):
+        check_tree(root)
+
+
+@pytest.mark.parametrize("name", ["../outside", "jubarte/../outside", "jubarte//absolute"])
+def test_integration_archive_paths_are_checked_before_reading(tmp_path, name):
+    import zipfile
+    from check_skill_package import archive_entries
+
+    archive = tmp_path / "unsafe.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr(name, b"x")
+    with zipfile.ZipFile(archive) as zipped:
+        with pytest.raises(ValueError, match="path"):
+            check_entries(archive_entries(zipped))
+
+
+@pytest.mark.parametrize("command", ["/usr/bin/env", "sh", "bash", "cmd.exe", "powershell.exe"])
+def test_indirect_runtime_launches_are_refused(command):
+    content = json.dumps({"command": command, "args": ["uvx", "server"]}).encode()
+    with pytest.raises(ValueError, match="launcher"):
+        check_entries([Entry("manifest.json", len(content), content=content)])
+
+
+def test_integration_archive_cannot_hide_modified_extracted_bytes(tmp_path):
+    import zipfile
+    from check_skill_package import check_tree
+
+    root = tmp_path / "jubarte"
+    (root / "bin").mkdir(parents=True)
+    names = ["SKILL.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "bin/jubarte"]
+    for name in names:
+        (root / name).write_bytes(b"x")
+    archive = tmp_path / "skill.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("jubarte/", b"")
+        zipped.writestr("jubarte/bin/", b"")
+        for name in names:
+            zipped.writestr("jubarte/" + name, b"x")
+    assert check_tree(root, "slim", archive)["files"] == 5
+    (root / "NOTICE").write_bytes(b"y")
+    with pytest.raises(ValueError, match="bytes differ"):
+        check_tree(root, "slim", archive)
+    (root / "NOTICE").write_bytes(b"yy")
+    with pytest.raises(ValueError, match="inventory differ"):
+        check_tree(root, "slim", archive)
+
+
+@pytest.mark.parametrize("mode", [0o120777, 0o010644])
+def test_integration_zip_links_and_special_files_are_refused(tmp_path, mode):
+    import zipfile
+    from check_skill_package import archive_entries
+
+    archive = tmp_path / "unsafe.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        entry = zipfile.ZipInfo("jubarte/bad")
+        entry.external_attr = mode << 16
+        zipped.writestr(entry, b"outside")
+    with zipfile.ZipFile(archive) as zipped:
+        with pytest.raises(ValueError, match=r"symlink|special"):
+            check_entries(archive_entries(zipped))
