@@ -11,7 +11,7 @@ import { PremirrorPageViewport, getPageLayoutGeometry } from "@premirror/react";
 import { resolvePageGeometry, resolveSections } from "./page-geometry.mjs";
 import { discussions, reviewPlugin, reviewKey } from "./comments.mjs";
 import { EditorState } from "prosemirror-state";
-import { composeWithTables } from "./table-layout.js";
+import { composeWithTables, paragraphIndents } from "./table-layout.js";
 import { faceFor } from "./faces.mjs";
 import { resolveSpacing } from "./spacing.mjs";
 import { lineBox, fontBox } from "./line-box.mjs";
@@ -233,6 +233,8 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
       let current = [];
       let anchor = pos + 1;
       const pageBreaks = paragraphPageBreaks(data);
+      const markerStyle = data.documentStyle || {},
+        markerFont = `${markerStyle.italic ? "italic" : "normal"} ${level || markerStyle.bold ? 700 : 400} ${fontSize}px ${family}`;
       const push = () => {
         const id = `block-${pos}-${line++}`;
         blocks.push({
@@ -255,6 +257,7 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
             keepWithNext: !!level || !!data.documentStyle?.keepNext,
             keepLines: !!data.documentStyle?.keepLines,
             spacing,
+            markerFont,
             lineBox: blockLineBox(source, fontSize, spacing),
             paragraph: pos,
             sourceType: type,
@@ -536,11 +539,11 @@ export function applyListGeometry(snapshot, runtime) {
   const all = snapshot.blocks.concat(snapshot.footnotes.flatMap((n) => n.blocks));
   const lanes = new Map();
   const font = '400 16px "Source Serif 4", Georgia, serif';
-  function measure(text) {
+  function measure(text, face = font) {
     const run = {
       id: "marker-measure",
       text,
-      font,
+      font: face,
       marks: {},
       pmRange: { from: 0, to: text.length },
     };
@@ -558,9 +561,37 @@ export function applyListGeometry(snapshot, runtime) {
     const depth = c.depth || 1;
     lanes.set(depth, Math.max(lanes.get(depth) || 18, c.marker ? measure(c.marker) : 18));
   }
+  // A list paragraph with direct or style indents sits where Word puts it (#138): the label at left + first-line
+  // (or - hanging), in the paragraph's font; the first line's text at the hanging indent when the label ends
+  // before it, else at the next default tab stop (0.5in) past the label; the following lines at left.
+  const TAB = 48,
+    nextTab = (x) => (Math.floor(x / TAB + 1e-6) + 1) * TAB;
   for (const block of all) {
     const c = block.attrs?.context;
     if (!c?.list) continue;
+    const own = paragraphIndents(block.attrs?.sourceData);
+    if (!["left", "first-line", "hanging"].some((k) => Number.isFinite(own[k]))) continue;
+    const px = (v) => (Number.isFinite(v) ? v * 96 : 0),
+      left = px(own.left),
+      start = left + px(own["first-line"]) - px(own.hanging),
+      face = block.attrs.markerFont || font,
+      label = c.marker ? measure(c.marker, face) : 0,
+      end = start + label;
+    const first = px(own.hanging) > 0 && end < left ? left : nextTab(end);
+    block.attrs.indentPx = 0;
+    block.attrs.listIndent = { first, rest: left, right: px(own.right) };
+    block.attrs.markerGeometry = {
+      left: start,
+      width: label,
+      font: face,
+      scale: 1,
+      textLeft: first,
+      word: true,
+    };
+  }
+  for (const block of all) {
+    const c = block.attrs?.context;
+    if (!c?.list || block.attrs.listIndent) continue;
     const depth = c.depth || 1,
       raw = lanes.get(depth) || 18;
     const left = Math.min((depth - 1) * 24, Math.max(0, width - 64));
@@ -1072,7 +1103,7 @@ function PagedDocument({ result, composed, onSelect }) {
                       width: b.attrs.markerGeometry?.width || 18,
                       font: b.attrs.markerGeometry?.font,
                       ...markerBox(b.attrs.markerGeometry?.font, b.attrs.lineBox),
-                      textAlign: "right",
+                      textAlign: b.attrs.markerGeometry?.word ? "left" : "right",
                       transform: `scaleX(${b.attrs.markerGeometry?.scale || 1})`,
                       transformOrigin: "right center",
                     },
@@ -1202,7 +1233,7 @@ function PagedDocument({ result, composed, onSelect }) {
                     width: mg?.width || 18,
                     font: mg?.font,
                     ...markerBox(mg?.font, b?.attrs?.lineBox),
-                    textAlign: "right",
+                    textAlign: mg?.word ? "left" : "right",
                     transform: `scaleX(${mg?.scale || 1})`,
                     transformOrigin: "right center",
                   },
