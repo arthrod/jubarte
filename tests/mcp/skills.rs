@@ -160,12 +160,12 @@ fn resources(legacy: bool) {
 fn directories(legacy: bool) {
     let mut server = start(legacy);
     let skill = call(&mut server, legacy, "skills/get", json!({"uri":SKILL}));
-    for suffix in ["", "/"] {
+    {
         let read = call(
             &mut server,
             legacy,
             "resources/directory/read",
-            json!({"uri":format!("{ROOT}{suffix}")}),
+            json!({"uri":ROOT}),
         );
         assert_eq!(
             read["result"]["resources"],
@@ -179,7 +179,7 @@ fn directories(legacy: bool) {
             &mut server,
             legacy,
             "resources/directory/read",
-            json!({"uri":format!("{ROOT}/references{suffix}")}),
+            json!({"uri":format!("{ROOT}/references")}),
         );
         let expected: Vec<_> = source_files().iter().filter(|(p,_)| p.starts_with("references/")).map(|(path, bytes)| {
             json!({"uri":format!("{ROOT}/{path}"),"name":path.strip_prefix("references/").unwrap(),"mimeType":"text/markdown","size":bytes.len()})
@@ -194,6 +194,8 @@ fn unknown(legacy: bool) {
     let mut server = start(legacy);
     for method in ["skills/get", "resources/read", "resources/directory/read"] {
         for uri in [
+            "skill://jubarte/",
+            "skill://jubarte/references/",
             "skill://missing/SKILL.md",
             "skill://jubarte/missing.md",
             "ui://jubarte/document.html",

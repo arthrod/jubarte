@@ -109,7 +109,7 @@ The complete manifest contains `SKILL.md` and every Markdown reference, with
 SHA-256 digests (`sha256:` plus lowercase hex) and byte sizes. `resources/read`
 returns their original UTF-8 text with MIME type `text/markdown`.
 `resources/directory/read` lists direct children of `skill://jubarte` and
-`skill://jubarte/references` (a trailing slash is accepted). Directory entries
+`skill://jubarte/references` (without trailing slashes). Directory entries
 use `inode/directory`; file entries include sizes. Unknown skills, resource
 URIs, and non-directory URIs passed to directory read return `-32602`.
 

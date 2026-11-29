@@ -104,7 +104,6 @@ pub(crate) fn read(uri: &str) -> Result<ReadResourceResult, ErrorData> {
 }
 
 pub(crate) fn directory(uri: &str) -> Result<ReadResourceDirectoryResult, ErrorData> {
-    let uri = uri.strip_suffix('/').unwrap_or(uri);
     let children = CATALOG.directories.get(uri).ok_or_else(unknown)?;
     Ok(
         ReadResourceDirectoryResult::with_all_items(children.clone())
