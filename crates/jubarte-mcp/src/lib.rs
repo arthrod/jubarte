@@ -178,3 +178,7 @@ pub mod confinement;
 mod tools;
 
 mod skills;
+
+#[cfg(test)]
+#[path = "../build_support.rs"]
+mod build_support;
