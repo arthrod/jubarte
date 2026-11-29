@@ -12,7 +12,8 @@ document path. This check keeps it so, in two parts:
 1. Without the `self-update` feature, no network crate is in the build:
    `cargo tree -e normal --target all --no-default-features` for the
    library, the CLI and the CLI with its allocator names none of
-   NETWORK_CRATES. `--tree FILE` reads that output from a file instead.
+   NETWORK_CRATES. The MCP graph permits only tokio/mio/socket2 for the SDK's
+   stdio runtime, never HTTP/TLS. `--tree FILE` applies the strict default check.
 2. No Rust source outside the self-update code (`crates/jubarte-cli/src/update.rs`,
    `crates/jubarte-cli/src/update/`) names a network API, a network crate, or a command that
    fetches (`Command::new("curl")`), comments aside.
@@ -65,13 +66,17 @@ NETWORK_CRATES = {
 
 # Every feature set the shipped artifacts build without `self-update`: the
 # library alone, the CLI, and the CLI with its allocator; for every target.
-FEATURE_SETS = ["", "cli", "cli,fast-alloc"]
+FEATURE_SETS = ["", "cli", "cli,fast-alloc", "cli,mcp"]
+
+# rmcp's transport-io enables tokio/net internally. Permit its runtime
+# dependencies only in the MCP graph; HTTP/TLS dependencies remain forbidden.
+MCP_RUNTIME_CRATES = {"tokio", "mio", "socket2"}
 
 
 def tree_command(features: str) -> list[str]:
     """`cargo tree` over the normal dependencies of one feature set, on
     every target, one crate per line."""
-    command = ["cargo", "tree", "-e", "normal", "--target", "all", "--no-default-features"]
+    command = ["cargo", "tree", "--offline", "-e", "normal", "--target", "all", "--no-default-features"]
     if features:
         command += ["--features", features]
     return [*command, "--prefix", "none"]
@@ -82,7 +87,7 @@ def tree_command(features: str) -> list[str]:
 CRATE = re.compile(r"^[\s│├└─|`\\-]*(?P<name>[A-Za-z0-9_-]+) v\d")
 
 _CRATES = (
-    r"(?:ureq|reqwest|hyper|self_update|curl|attohttpc|isahc|socket2|minreq|tokio|smol|async_std|tungstenite|openssl)"
+    r"(?:ureq|reqwest|hyper|self_update|curl|attohttpc|isahc|socket2|minreq|tokio|smol|async_std|tungstenite|openssl|rustls)"
 )
 
 # A network API in Rust source, or a command that fetches over the network.
@@ -121,12 +126,13 @@ def strip_comments(source: str) -> str:
     return TOKEN.sub(blank, source)
 
 
-def network_crates(tree: str) -> list[str]:
+def network_crates(tree: str, features: str = "") -> list[str]:
     """The network crates named in `cargo tree` output, sorted, once each."""
+    forbidden = NETWORK_CRATES - (MCP_RUNTIME_CRATES if "mcp" in features.split(",") else set())
     found = set()
     for line in tree.splitlines():
         match = CRATE.match(line)
-        if match and match.group("name") in NETWORK_CRATES:
+        if match and match.group("name") in forbidden:
             found.add(match.group("name"))
     return sorted(found)
 
@@ -149,7 +155,14 @@ def network_uses(src: Path) -> list[str]:
         if allowed(path, src):
             continue
         text = path.read_text(encoding="utf-8")
-        code = strip_comments(text).splitlines()
+        code = strip_comments(text)
+        # Exact crate path, not a blanket tokio exception. Grouped/aliased
+        # imports still trip the guard; use explicit runtime/stdio paths.
+        if path.is_relative_to(src / "jubarte-mcp" / "src") or (
+            src.name == "src" and src.parent.name == "jubarte-mcp"
+        ):
+            code = re.sub(r"\btokio::(?:runtime\b|io::(?:stdin|stdout|stderr)\b)", "", code)
+        code = code.splitlines()
         for number, (line, kept) in enumerate(zip(text.splitlines(), code), 1):
             if API.search(kept):
                 uses.append(f"{path.relative_to(src.parent).as_posix()}:{number}: {line.strip()}")
@@ -180,24 +193,23 @@ def main(argv: list[str]) -> int:
         except OSError as error:
             print(f"error: {error}", file=sys.stderr)
             return 2
+        crates = network_crates(tree)
     else:
-        trees = []
+        crates = set()
         for features in FEATURE_SETS:
             run = subprocess.run(tree_command(features), cwd=ROOT, capture_output=True, text=True, check=False)
             if run.returncode != 0:
                 print(f"error: cargo tree failed: {run.stderr.strip()}", file=sys.stderr)
                 return 2
-            trees.append(run.stdout)
-        tree = "\n".join(trees)
-    crates = network_crates(tree)
+            crates.update(network_crates(run.stdout, features))
     uses = network_uses(src)
-    for crate in crates:
+    for crate in sorted(crates):
         print(f"network crate without self-update: {crate}")
     for use in uses:
         print(f"network API outside src/update: {use}")
     if crates or uses:
         return 1
-    print("no network crate without self-update; no network API outside src/update")
+    print("no forbidden network crates (MCP runtime excepted); no network API outside src/update")
     return 0
 
 
