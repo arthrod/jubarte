@@ -31,12 +31,18 @@ fn json(value: &Yaml<'_>) -> serde_json::Value {
 }
 
 pub(crate) fn parse_frontmatter(skill: &str) -> serde_json::Value {
-    let normalized = skill.replace("\r\n", "\n");
-    let (_, rest) = normalized
-        .split_once("---\n")
-        .expect("skill frontmatter start");
-    let (frontmatter, _) = rest.split_once("\n---").expect("skill frontmatter end");
-    let documents = Yaml::load_from_str(frontmatter).expect("valid skill YAML");
+    let mut lines = skill.lines();
+    assert_eq!(lines.next().map(str::trim_end), Some("---"), "skill frontmatter start");
+    let mut frontmatter = String::new();
+    loop {
+        let line = lines.next().expect("skill frontmatter end");
+        if line.trim_end() == "---" {
+            break;
+        }
+        frontmatter.push_str(line);
+        frontmatter.push('\n');
+    }
+    let documents = Yaml::load_from_str(&frontmatter).expect("valid skill YAML");
     assert_eq!(documents.len(), 1);
     let frontmatter = json(&documents[0]);
     assert_eq!(frontmatter["name"], "jubarte");
@@ -60,4 +66,20 @@ mod tests {
             parse_frontmatter(&lf.replace("\n", "\r\n"))
         );
     }
+    #[test]
+    fn frontmatter_markers_are_whole_lines() {
+        let skill = "---\nname: jubarte\ndescription: text\n---suffix: preserved\n---\nbody";
+        assert_eq!(parse_frontmatter(skill)["---suffix"], "preserved");
+    }
+    #[test]
+    #[should_panic(expected = "skill frontmatter start")]
+    fn frontmatter_must_start_on_first_line() {
+        parse_frontmatter("preamble\n---\nname: jubarte\ndescription: text\n---\n");
+    }
+    #[test]
+    #[should_panic(expected = "skill frontmatter end")]
+    fn frontmatter_requires_closing_line() {
+        parse_frontmatter("---\nname: jubarte\ndescription: text\n");
+    }
+
 }
