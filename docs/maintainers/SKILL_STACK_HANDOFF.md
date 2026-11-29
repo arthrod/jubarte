@@ -67,6 +67,20 @@ Each issue has a comment naming its fix commit. Pushed back: layer 8
 finding 7 (Registry publication skips with a warning when unconfigured; see
 #202).
 
+CI on #294 found ten more, each filed and fixed on `skill/release`:
+
+- From the stack: #296 (curve25519-dalek 5.1.0, RUSTSEC-2026-0620), #297
+  (doctor JSON test needs `cli`), #298 (sdist: `it_mcp` gated in the file,
+  not `[[test]]`; the binding lockfile), #299 (runner checks resolve the
+  release `skill` job's computed matrix), #301 (no `--offline` in the
+  network tripwire's `cargo tree --target all`; no `#[tokio::test]` in
+  `jubarte-mcp`), #302 (bump-version fixtures carry both SKILL.md copies),
+  #303 (card picture-loader test resolves inside `act`).
+- Older than the stack, on main too (main's CI runs were cancelled): #300
+  (md_fixed_point views after #128), #304 (`cargo doc -D warnings`: private
+  intra-doc links in the word-windows compare code), #305 (`check_links`
+  skips the vendored premirror README).
+
 The serious one was #275: the skill assets' names contained the
 `self-update` target token (`macos-aarch64`), and `self_update` picks the
 first asset whose name contains it. They are now named
@@ -89,12 +103,14 @@ pins it.
 
 CI: the fork's Linux jobs wait for `vars.LINUX_RUNNER || 'self-hosted'`
 and the fork has no self-hosted runner. `LINUX_RUNNER=ubuntu-latest` was set
-on arthrod/jubarte on 2026-11-29 and CI was re-run on #294. CI is only
+on arthrod/jubarte on 2026-11-29 and CI was re-run on #294. At 91b612381
+(after #296-#305) no job had failed; the test matrix, coverage, MSRV,
+fmt + clippy, npm and fuzz jobs were still running at the 10-minute cap. CI is only
 awaited on the top layer; the lower layers' runs were cancelled.
 
 ## Open, needs the owner
 
-1. Read CI on #294 and fix what it finds.
+1. Read the rest of CI on #294 (91b612381) and fix what it finds.
 2. MCP Registry: set `MCP_REGISTRY_NAMESPACE`, `MCP_PUBLISHER_VERSION`,
    `MCP_PUBLISHER_SHA256` (and OIDC publishing) to publish the records.
 3. crates.io: first publish of `jubarte-mcp` and its trusted publisher.
