@@ -3694,12 +3694,26 @@ fn font_index_path() -> Option<PathBuf> {
     }
 }
 
-/// Bump when the family search's matching rules change, or when a recorded
-/// answer would stay wrong for the same folder mtime. Generation 3 drops
-/// misses recorded while a folder could not be listed (#2051): permission
-/// does not change the directory's mtime. The crate version drops the
-/// answers another release recorded.
-const FONT_INDEX_HEADER: &str = concat!("jubarte-font-index\t3\t", env!("CARGO_PKG_VERSION"));
+/// Generation 4 partitions modes and rules, dropping old localized-name misses.
+/// Bump the rules revision whenever matching semantics change. The source build
+/// fingerprint also isolates same-version development builds automatically.
+macro_rules! font_index_header {
+    ($mode:literal) => {
+        concat!(
+            "jubarte-font-index\t4\trules=1\tembedded=",
+            $mode,
+            "\tbuild=",
+            env!("JUBARTE_FONT_BUILD_ID"),
+            "\t",
+            env!("CARGO_PKG_VERSION")
+        )
+    };
+}
+const FONT_INDEX_HEADER: &str = if EMBEDDED_FONTS {
+    font_index_header!("true")
+} else {
+    font_index_header!("false")
+};
 /// Families one persistent font index keeps. A miss past this bound is not
 /// recorded: recording it would rewrite the whole index once per name.
 const MAX_FONT_INDEX_ENTRIES: usize = 256;
@@ -4701,6 +4715,53 @@ mod tests {
     }
 
     #[test]
+    fn font_index_misses_are_partitioned_by_embedding_mode_and_rules() {
+        let entries = HashMap::from([(
+            "missing-family".to_string(),
+            IndexEntry {
+                dirs: vec![],
+                faces: vec![],
+            },
+        )]);
+        let text = format_font_index(&entries);
+        assert_eq!(parse_font_index(&text), entries);
+        let other_mode = text.replace(
+            &format!("embedded={EMBEDDED_FONTS}"),
+            &format!("embedded={}", !EMBEDDED_FONTS),
+        );
+        assert!(
+            parse_font_index(&other_mode).is_empty(),
+            "another embedding mode must ignore the miss"
+        );
+        let other_rules = text.replace("rules=1", "rules=0");
+        assert!(
+            parse_font_index(&other_rules).is_empty(),
+            "another matching rules id must ignore the miss"
+        );
+        assert!(text.starts_with("jubarte-font-index\t4\t"));
+    }
+
+    #[test]
+    fn font_index_misses_from_another_build_are_ignored() {
+        let entries = HashMap::from([(
+            "missing-family".to_string(),
+            IndexEntry {
+                dirs: vec![],
+                faces: vec![],
+            },
+        )]);
+        let text = format_font_index(&entries);
+        let build = text
+            .lines()
+            .next()
+            .unwrap()
+            .split('\t')
+            .find(|field| field.starts_with("build="))
+            .unwrap_or("build=absent");
+        assert!(parse_font_index(&text.replace(build, "build=other")).is_empty());
+    }
+
+    #[test]
     fn the_font_index_file_round_trips_and_rejects_other_versions() {
         let mut entries = HashMap::new();
         entries.insert(
@@ -4719,7 +4780,7 @@ mod tests {
         );
         let text = format_font_index(&entries);
         assert_eq!(parse_font_index(&text), entries);
-        assert!(parse_font_index(&text.replacen("\t3\t", "\t0\t", 1)).is_empty());
+        assert!(parse_font_index(&text.replacen("\t4\t", "\t0\t", 1)).is_empty());
     }
 
     #[test]
@@ -4741,8 +4802,8 @@ mod tests {
         // Generation 3 drops an unreadable-folder miss (#2051). An index
         // this release wrote under generation 2 is not reused: permission
         // does not change the directory mtime those entries were stamped with.
-        assert!(header.starts_with("jubarte-font-index\t3\t"));
-        assert!(parse_font_index(&text.replacen("\t3\t", "\t2\t", 1)).is_empty());
+        assert!(header.starts_with("jubarte-font-index\t4\t"));
+        assert!(parse_font_index(&text.replacen("\t4\t", "\t3\t", 1)).is_empty());
     }
 
     #[test]
