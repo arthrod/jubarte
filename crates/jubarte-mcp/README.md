@@ -28,8 +28,41 @@ protocol `2026-07-28` with per-request metadata, and legacy `initialize` using
 standard input shuts down the server.
 
 This initial layer advertises empty tools and resources, with no prompts.
-Document operations, filesystem confinement, skills and UI resources belong
-to subsequent layers. The adapter does not depend on `jubarte-cli`.
+Document operations, skills and UI resources belong to subsequent layers.
+Filesystem confinement is available to those tool handlers through the API below.
+The adapter does not depend on `jubarte-cli`.
+
+## Confinement API (Layer 3)
+
+`confinement::Root` holds `jubarte_edit::publication::OutputRoot` for the
+server lifetime. `read` opens a regular file through that handle. Paths are
+portable UTF-8 relative names: traversal, absolute/Windows paths, NULs and
+reserved device names are refused. Capability resolution prevents symlinks
+from escaping the root; regular in-root hard links remain readable.
+
+`publish_new(path, bytes, &context.ct)` stages verified bytes and checks the
+rmcp request cancellation token before staging and immediately before commit.
+For separate computation/staging/commit phases, use `prepare_new` and then
+`PendingOutput::commit(&context.ct)`. Dropping the pending output cleans up
+staging best effort. Existing destinations are always refused, including
+input aliases, symlinks and files with multiple hard links. Atomic no-clobber
+installation also refuses a destination created after staging. Publication
+errors retain committed paths, durability uncertainty and cleanup warnings.
+Cancellation arriving after the final checkpoint cannot undo a commit.
+
+All heavy tool handlers must share `Root::jobs()`: acquire a `JobPermit`
+before starting computation, then move it, the request token and an
+`Arc<Root>` into the blocking worker. Keep the permit until the worker has
+finished publication. One job runs and four wait; the fifth waiter receives
+`confinement::Error::Busy`. Cancelled or dropped waiters release capacity;
+losing an async request does not release a permit owned by its running worker.
+The module starts no child processes and makes no network calls.
+
+These are filesystem capabilities, not an OS process sandbox. The trusted
+root and private staging must not be controlled by an attacker with the
+server's own OS credentials. Reads preflight known devices and check the
+opened handle again; Unix nonblocking opens prevent raced FIFOs from hanging.
+Linux and Windows require their own platform verification.
 
 Startup and transport errors returned to the CLI are printed to stderr. The
 crate deliberately installs no tracing subscriber: rmcp's tracing events are
@@ -38,8 +71,8 @@ write to stderr, never stdout. `JUBARTE_TIMEOUT` limits bounded CLI tasks and
 is ignored by the session-long MCP server.
 
 `resolve_root(&Path) -> Result<PathBuf, Error>` validates and canonicalizes an
-existing absolute directory. Filesystem confinement is a later layer; resolving
-the root alone is not a confinement guarantee.
+existing absolute directory. Resolving the root alone is not a confinement
+guarantee; `confinement::Root` supplies the filesystem capability.
 
 rmcp uses only `server` and `transport-io`, with default features disabled.
 The unused `macros` feature is deferred until a layer actually needs it.
@@ -47,7 +80,7 @@ The unused `macros` feature is deferred until a layer actually needs it.
 Run the layer's acceptance tests with:
 
 ```sh
-NEXTEST_TEST_THREADS=4 cargo nextest run --offline --features mcp --test it_mcp -E 'test(mcp_protocol)'
+NEXTEST_TEST_THREADS=4 cargo nextest run --offline --features mcp --test it_mcp -E 'test(mcp_)'
 ```
 
 ## Links
