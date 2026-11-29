@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+#
+# SPDX-License-Identifier: Apache-2.0
+
+"""Failing-case fixtures for check_skill_dir, each built in a temp dir."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+import check_skill_dir
+
+
+def make_skill(base: Path, name: str = "jubarte", body: str = "hello\n") -> Path:
+    d = base / name
+    (d / "references").mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: d\nlicense: Apache-2.0\n---\n\n{body}",
+        encoding="utf-8",
+    )
+    return d
+
+
+class CheckSkillDir(unittest.TestCase):
+    def test_ok(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = make_skill(Path(t))
+            (d / "references" / "a.md").write_text("# A\n\nSee [x](a.md).\n")
+            self.assertEqual(check_skill_dir.check(d), [])
+
+    def test_too_many_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = make_skill(Path(t), body="x\n" * 600)
+            self.assertTrue(any("lines" in e for e in check_skill_dir.check(d)))
+
+    def test_too_many_bytes(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = make_skill(Path(t), body="x" * 25000 + "\n")
+            self.assertTrue(any("bytes" in e for e in check_skill_dir.check(d)))
+
+    def test_references_too_big(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = make_skill(Path(t))
+            (d / "references" / "big.md").write_bytes(b"x" * (262144 + 1))
+            self.assertTrue(any("references" in e for e in check_skill_dir.check(d)))
+
+    def test_outside_link(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = make_skill(Path(t), body="See [x](../../docs/MARKDOWN.md).\n")
+            self.assertTrue(any("leaves" in e for e in check_skill_dir.check(d)))
+
+    def test_missing_file_link(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = make_skill(Path(t), body="See [x](references/nope.md).\n")
+            self.assertTrue(any("no such file" in e for e in check_skill_dir.check(d)))
+
+    def test_bad_anchor(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = make_skill(Path(t), body="See [x](#no-such-section).\n")
+            self.assertTrue(any("anchor" in e for e in check_skill_dir.check(d)))
+
+    def test_name_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            d = make_skill(Path(t))
+            (d / "SKILL.md").write_text(
+                "---\nname: other\ndescription: d\nlicense: Apache-2.0\n---\n\nx\n"
+            )
+            self.assertTrue(any("name" in e for e in check_skill_dir.check(d)))
+
+
+if __name__ == "__main__":
+    unittest.main()
