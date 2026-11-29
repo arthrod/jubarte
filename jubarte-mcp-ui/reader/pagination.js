@@ -210,6 +210,7 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
         data.paragraphProperties?.spacing ?? data.cellSpacing,
         data.documentStyle,
         result.metadata?.styles?.Normal,
+        data.tableSpacing,
         gridPitchFor(data),
       );
       let line = 0;

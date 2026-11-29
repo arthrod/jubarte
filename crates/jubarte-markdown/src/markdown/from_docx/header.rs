@@ -4,7 +4,6 @@
 //! The YAML header of the agent view.
 
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
 
 use super::agent::Handles;
 use super::ooxml::Element;
@@ -1130,7 +1129,89 @@ fn quoted_name(name: &str) -> String {
     }
 }
 
+/// The spacing a table style's `w:pPr` gives its cells' paragraphs that
+/// the default paragraph style (through its `basedOn` chain) does not
+/// override: ECMA-376 §17.7.2 puts the table style above the document
+/// defaults and below the paragraph styles, so Normal wins where it says
+/// something and the table style wins over `w:pPrDefault` (#124). The
+/// words are `spacing_clauses`', space-joined: `after 0pt line 1`.
+fn cell_paragraph_spacing(styles: &Element, id: &str) -> Option<String> {
+    // Each spacing side's attributes: a side is set as a whole.
+    const SIDES: [&[&str]; 3] = [
+        &["before", "beforeAutospacing", "beforeLines"],
+        &["after", "afterAutospacing", "afterLines"],
+        &["line", "lineRule"],
+    ];
+    let chain = |start: Option<String>| {
+        let mut out: Vec<&Element> = Vec::new();
+        let mut visited = HashSet::new();
+        let mut current = start;
+        while let Some(sid) = current.take() {
+            if !visited.insert(sid.clone()) {
+                break;
+            }
+            let Some(style) = style_by_id(styles, &sid) else {
+                break;
+            };
+            if let Some(spacing) = style.path(&["pPr", "spacing"]) {
+                out.push(spacing);
+            }
+            current = style
+                .child("basedOn")
+                .and_then(|b| b.attr("val"))
+                .map(str::to_string);
+        }
+        out
+    };
+    let table = chain(Some(id.to_string()));
+    let normal = chain(
+        styles
+            .children_named("style")
+            .find(|s| {
+                is_paragraph_style(s) && matches!(s.attr("default"), Some("1" | "true" | "on"))
+            })
+            .and_then(|s| s.attr("styleId"))
+            .map(str::to_string),
+    );
+    let mut attrs = Vec::new();
+    for side in SIDES {
+        if normal
+            .iter()
+            .any(|spacing| side.iter().any(|a| spacing.attr(a).is_some()))
+        {
+            continue;
+        }
+        // The nearest style in the chain that sets the side gives all of it.
+        if let Some(spacing) = table
+            .iter()
+            .find(|spacing| side.iter().any(|a| spacing.attr(a).is_some()))
+        {
+            for a in side {
+                if let Some(v) = spacing.attr(a) {
+                    attrs.push(((*a).to_string(), v.to_string()));
+                }
+            }
+        }
+    }
+    let spacing = Element {
+        name: "w:spacing".to_string(),
+        attrs,
+        children: Vec::new(),
+        namespaces: std::sync::Arc::default(),
+    };
+    let words = super::agent::spacing_clauses(&spacing);
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
 fn table_style_line(styles: Option<&Element>, id: &str) -> String {
+    let line = table_style_borders_line(styles, id);
+    match styles.and_then(|s| cell_paragraph_spacing(s, id)) {
+        Some(spacing) => format!("{line}, cell paragraphs {spacing}"),
+        None => line,
+    }
+}
+
+fn table_style_borders_line(styles: Option<&Element>, id: &str) -> String {
     // The style's name, when it is not the one the writer would give the
     // id (`9` is named `Normal Table`, `TableGrid0` `TableGrid`, #528).
     let named = styles
@@ -1177,14 +1258,12 @@ fn table_style_line(styles: Option<&Element>, id: &str) -> String {
                     .iter()
                     .all(|s| s.as_ref() == Some(&(val.clone(), sz.clone()))) =>
         {
-            let pt = crate::util::parse_finite_f64(&sz)
-                .map(|s| s / 8.0)
-                .filter(|pt| pt.is_finite())
-                .unwrap_or(0.5);
-            let pt = format!("{pt:.2}");
+            let eighths = crate::util::parse_finite_f64(&sz)
+                .filter(|s| s.is_finite())
+                .unwrap_or(4.0);
             format!(
-                "{id}, all borders {}pt{named}",
-                pt.trim_end_matches('0').trim_end_matches('.')
+                "{id}, all borders {}{named}",
+                super::super::view_styles::border_points(eighths)
             )
         }
         // Word's own styles are written as Word defines them, borders
@@ -1215,29 +1294,20 @@ fn table_style_line(styles: Option<&Element>, id: &str) -> String {
 /// spacing that is not zero. A side with no value says nothing.
 fn border_side(side: &str, b: &Element) -> Option<String> {
     let val = b.attr("val").filter(|v| !v.is_empty())?;
-    let mut out = format!("{side} {val}");
-    if let Some(sz) = b.attr("sz").and_then(crate::util::parse_finite_f64) {
-        let points = sz / 8.0;
-        if !points.is_finite() {
-            return Some(out);
-        }
-        let pt = format!("{points:.2}");
-        let _ = write!(out, " {}pt", pt.trim_end_matches('0').trim_end_matches('.'));
-    }
-    if let Some(color) = b
+    let size = b
+        .attr("sz")
+        .and_then(crate::util::parse_finite_f64)
+        .filter(|sz| sz.is_finite());
+    let color = b
         .attr("color")
-        .filter(|c| c.len() == 6 && c.chars().all(|c| c.is_ascii_hexdigit()))
-    {
-        let _ = write!(out, " #{color}");
-    }
-    if let Some(space) = b
+        .filter(|c| c.len() == 6 && c.chars().all(|c| c.is_ascii_hexdigit()));
+    let space = b
         .attr("space")
         .and_then(|s| s.parse::<u32>().ok())
-        .filter(|s| *s > 0)
-    {
-        let _ = write!(out, " space {space}pt");
-    }
-    Some(out)
+        .filter(|s| *s > 0);
+    Some(super::super::view_styles::border_side_clause(
+        side, val, size, color, space,
+    ))
 }
 
 /// The style the writer gives a `header` or `footer` paragraph the view

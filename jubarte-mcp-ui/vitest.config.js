@@ -12,7 +12,7 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       reportOnFailure: true,
-      reportsDirectory: "../.scratch/bot10/coverage",
+      reportsDirectory: process.env.JUBARTE_COVERAGE_DIR || "../.scratch/mcp-ui-coverage",
       reporter: ["text", "json-summary"],
     },
   },

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-import {parseSpacing, takeSpacing} from './spacing.mjs';
+import {parseSpacing, takeSpacing, cellSpacingAttrs, rounded, rustTrim, rustTrimEnd} from './spacing.mjs';
 import YAML from 'yaml';
 
 /**
@@ -11,6 +11,9 @@ import YAML from 'yaml';
  * All offsets are UTF-16 offsets in the original source, as in MDAST.
  */
 const own = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+// The first id Rust's `table_style` returns, kept off the enumerable entries so
+// `Object.keys` on the null-prototype legend stays exactly the legend's entries.
+const FIRST_TABLE_ID = Symbol('firstTableId');
 const mapping = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const blank = value => value.replace(/[^\r\n]/g, ' ');
 const STORY = '(?:footnotes|endnotes|header\\d+|footer\\d+)';
@@ -34,11 +37,8 @@ export function splitClauses(value, separator = ',') {
     const c = value[i];
     if (quote) {
       if (c === '\\' && quote === '"') i++;
-      else if (c === quote) {
-        if (quote === "'" && value[i + 1] === "'") i++;
-        else quote = null;
-      }
-    } else if (c === '"' || c === "'") quote = c;
+      else if (c === '"') quote = null;
+    } else if (c === '"') quote = c;
     else if ('([{'.includes(c)) depth++;
     else if (')]}'.includes(c)) depth = Math.max(0, depth - 1);
     else if (c === separator && depth === 0) {
@@ -174,6 +174,10 @@ function parseClause(raw, context) {
     return {...scopedBase, type: 'cell-size', from: Number(match[1]), to: Number(match[2] ?? match[1]), points: Number(match[3])};
   }
   if (value === 'mark style') return {...scopedBase, type: 'mark-style'};
+  // A table line's style (`style MediumShading1-Accent1`, agent.rs; quoted when it holds a space), #124.
+  if ((match = value.match(/^style\s+("(?:[^"\\]|\\.)*"|\S+)$/))) {
+    return {...scopedBase, type: 'table-style', styleId: match[1].startsWith('"') ? decodeLabel(match[1].slice(1, -1)) : match[1]};
+  }
   if ((match = value.match(/^widths\s+((?:(?:\d+(?:\.\d*)?|\.\d+)in\s*)+)$/))) {
     return {...scopedBase, type: 'widths', inches: match[1].trim().split(/\s+/).map((w) => Number(w.slice(0, -2)))};
   }
@@ -220,6 +224,7 @@ function normalizeDirective(directive) {
         if (clause.points != null) (properties.cellSizes ??= []).push({from: clause.from, to: clause.to, points: clause.points});
         break;
       case 'widths': properties.columnWidthsIn = clause.inches; break;
+      case 'table-style': properties.tableStyle = clause.styleId; break;
       case 'header-row': properties.headerRowRepeats = true; break;
       case 'cant-split': properties.cantSplitRows = [...(properties.cantSplitRows || []), ...clause.rows]; break;
       case 'merged': properties.merges = [...(properties.merges || []), ...clause.merges]; break;
@@ -286,6 +291,245 @@ export function parseDirective(raw, options = {}) {
   return normalizeDirective(directive);
 }
 
+/**
+ * Port of view_styles.rs::table_legend. Reads the `tables:` legend into a
+ * null-prototype map keyed by style id: each entry has the spacing its `w:pPr`
+ * gives cell paragraphs that Normal leaves to it (#124). A repeated id replaces
+ * the whole entry, as BTreeMap::insert does. A clause the writer reads as part
+ * of an entry stays in it; any other starts the next style.
+ * @param {unknown} raw
+ */
+export function parseTableLegend(raw) {
+  const out = Object.create(null);
+  if (typeof raw !== 'string') return out;
+  let rest = rustTrim(raw);
+  while (true) {
+    const entry = tableStyleEntry(rest);
+    if (!entry) break;
+    const [[id, look], next] = entry;
+    if (!own(out, FIRST_TABLE_ID)) Object.defineProperty(out, FIRST_TABLE_ID, {value: id});
+    setOwn(out, id, {styleId: id, ...look});
+    rest = next;
+  }
+  return out;
+}
+
+/** True when a string holds an unpaired UTF-16 surrogate, which serde_json refuses. */
+function hasLoneSurrogate(value) {
+  for (let at = 0; at < value.length; at++) {
+    const unit = value.charCodeAt(at);
+    if (unit >= 0xD800 && unit <= 0xDBFF) {
+      const next = value.charCodeAt(at + 1);
+      if (!(next >= 0xDC00 && next <= 0xDFFF)) return true;
+      at++;
+    } else if (unit >= 0xDC00 && unit <= 0xDFFF) return true;
+  }
+  return false;
+}
+
+/** Port of view_styles.rs::unquote. A YAML scalar as the legend prints it: plain, or a JSON string. */
+function unquote(value) {
+  if (value.startsWith('"')) {
+    try {
+      const parsed = JSON.parse(value);
+      return typeof parsed === 'string' && !hasLoneSurrogate(parsed) ? parsed : null;
+    } catch { return null; }
+  }
+  return value;
+}
+
+/** Port of view_styles.rs::without_comment: only two or more spaces make `#` a comment. */
+function withoutComment(line) {
+  let quoted = false;
+  let escaped = false;
+  let spaces = 0;
+  for (let at = 0; at < line.length; at++) {
+    const c = line[at];
+    if (escaped) escaped = false;
+    else if (quoted && c === '\\') escaped = true;
+    else if (c === '"') quoted = !quoted;
+    else if (c === '#' && spaces >= 2 && !quoted) return line.slice(0, at);
+    spaces = c === ' ' ? spaces + 1 : 0;
+  }
+  return line;
+}
+
+/**
+ * Port of view_styles.rs::legend_line. The `tables:`/`table:` value is read
+ * from the raw YAML line, not from YAML.parse's scalar: ` #FF0000` has only
+ * one preceding space, so Rust reads it as a colour, not a comment.
+ */
+function legendLineFromYaml(yaml, key) {
+  let inside = false;
+  for (const line of String(yaml ?? '').split(/\r?\n/)) {
+    if (!line.startsWith(' ')) {
+      inside = rustTrimEnd(line) === 'styles:';
+      continue;
+    }
+    if (!inside) continue;
+    const value = rustTrim(withoutComment(line));
+    if (!value.startsWith(key)) continue;
+    const read = unquote(rustTrim(value.slice(key.length)));
+    if (read !== null) return read;
+  }
+  return null;
+}
+
+/** Port of view_styles.rs::take_clause. First `", "`-separated clause, a quoted one whole (`"` only), and what follows. */
+function takeClause(value) {
+  let quoted = false;
+  let escaped = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (escaped) escaped = false;
+    else if (c === '\\' && quoted) escaped = true;
+    else if (c === '"') quoted = !quoted;
+    else if (c === ',' && !quoted && value[i + 1] === ' ') return [value.slice(0, i), value.slice(i + 2)];
+  }
+  return [value, ''];
+}
+
+const TABLE_BORDER_SIDES = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'];
+
+/** Port of view_styles.rs::border_sides and its canonical form. `borders ...` clause as a canonical string, or null. */
+function borderSidesClause(clause) {
+  if (!clause.startsWith('borders ')) return null;
+  const tokens = clause.slice(8).split(' ');
+  const sides = [];
+  let at = 0;
+  while (at < tokens.length) {
+    const side = tokens[at++];
+    if (!TABLE_BORDER_SIDES.includes(side) || sides.some(s => s.side === side)) return null;
+    const val = tokens[at++];
+    if (!val || !/^[a-zA-Z0-9]+$/.test(val)) return null;
+    const border = {side, val, size: null, color: null, space: null};
+    while (at < tokens.length && !TABLE_BORDER_SIDES.includes(tokens[at])) {
+      const token = tokens[at++];
+      // A zero size is still a parsed size (#128): `0pt` prints as `0pt`.
+      const sizeMatch = border.size == null && /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)pt$/.exec(token);
+      if (sizeMatch) {
+        const pt = Number(sizeMatch[1]);
+        if (!(pt >= 0 && pt <= 255)) return null;
+        border.size = Math.round(pt * 8);
+      } else if (!border.color && /^#[a-fA-F0-9]{6}$/.test(token)) {
+        border.color = token.slice(1);
+      } else if (token === 'space' && border.space == null) {
+        const spaceToken = tokens[at++];
+        const spaceMatch = /^([+]?\d+)pt$/.exec(spaceToken || '');
+        if (!spaceMatch) return null;
+        const space = Number(spaceMatch[1]);
+        if (!(space <= 4294967295)) return null;
+        border.space = space;
+      } else return null;
+    }
+    sides.push(border);
+  }
+  if (sides.length === 0) return null;
+  return `borders ${sides.map(s => {
+    let out = `${s.side} ${s.val}`;
+    if (s.size != null) out += ` ${borderPoints(s.size)}`;
+    if (s.color != null) out += ` #${s.color}`;
+    if (s.space != null) out += ` space ${s.space}pt`;
+    return out;
+  }).join(' ')}`;
+}
+
+/** Eighths of a point as Rust's `format!("{pt:.2}")` prints them. An exact
+ * half rounds to even: `0.125pt` is `0.12pt`, `0.375pt` is `0.38pt` (#128).
+ * Sizes parsed from a legend are whole eighths, so integer arithmetic is the
+ * exact binary value Rust rounds, unlike JS `toFixed`'s half-away rule. */
+function borderPoints(eighths) {
+  let hundredths = (eighths * 25) / 2;
+  if (!Number.isInteger(hundredths)) {
+    const below = Math.floor(hundredths);
+    hundredths = below % 2 === 0 ? below : below + 1;
+  }
+  return `${hundredths / 100}pt`;
+}
+
+/** Port of view_styles.rs::table_style_entry border/name/cell parsing. One entry and the rest of the line. */
+function tableStyleEntry(value) {
+  let rest = value;
+  let id;
+  for (;;) {
+    const [clause, next] = takeClause(rest);
+    rest = next;
+    const unquoted = unquote(rustTrim(clause));
+    if (unquoted == null || unquoted === '') {
+      if (rest === '') return null;
+      continue;
+    }
+    // A cell-paragraphs clause belongs to a style entry; at the front, with no
+    // style id, it is dropped and never becomes a style id (R2-F2).
+    if (unquoted.startsWith('cell paragraphs ')) {
+      if (rest === '') return null;
+      continue;
+    }
+    id = unquoted;
+    break;
+  }
+  let border = null;
+  let name = null;
+  let cells = null;
+  while (rest !== '') {
+    const [clause, next] = takeClause(rest);
+    if (rustTrim(clause) === '') { rest = next; continue; }
+    const borderAll = clause.startsWith('all borders ') ? /^all borders ([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)pt$/.exec(clause) : null;
+    if (border == null && borderAll) {
+      const pt = Number(borderAll[1]);
+      if (pt >= 0.25 && pt <= 6) {
+        border = `all borders ${borderPoints(Math.round(pt * 8))}`;
+        rest = next;
+        continue;
+      }
+    }
+    if (border == null) {
+      const sides = borderSidesClause(clause);
+      if (sides) { border = sides; rest = next; continue; }
+    }
+    if (name == null && clause.startsWith('named ')) {
+      const named = unquote(rustTrim(clause.slice(6)));
+      if (named != null) { name = named; rest = next; continue; }
+    }
+    if (clause.startsWith('cell paragraphs ')) {
+      // A cell-paragraphs clause is consumed whole: malformed, duplicated, or
+      // repeated, it is dropped and never becomes a style id (R2-F1/F2).
+      if (cells == null) {
+        // A table legend's `cell paragraphs` words are the typed values the
+        // engine stores, with Rust's `points` rounding and no `contextual`.
+        const spacing = cellSpacingAttrs(clause.slice(16));
+        if (spacing) cells = spacing;
+      }
+      rest = next;
+      continue;
+    }
+    if (clause !== 'borders vary') {
+      const look = {};
+      if (border != null) look.border = border;
+      if (name != null) look.name = name;
+      if (cells != null) look.cellSpacing = cells;
+      return [[id, look], rest];
+    }
+    rest = next;
+  }
+  const look = {};
+  if (border != null) look.border = border;
+  if (name != null) look.name = name;
+  if (cells != null) look.cellSpacing = cells;
+  return [[id, look], ''];
+}
+
+/**
+ * The singular `table:` line reads one entry, as `view_styles.rs::table_style`
+ * does: a second id on the same line is not another legend entry, and a
+ * repeated id does not replace the first (#128 review finding 3).
+ */
+function firstTableStyleEntry(raw) {
+  if (typeof raw !== 'string') return null;
+  const entry = tableStyleEntry(rustTrim(raw));
+  return entry ? {id: entry[0][0], look: entry[0][1]} : null;
+}
+
 function parsePage(raw, warnings, path = 'page', inherited = false) {
   const page = {raw: raw ?? null, size: 'Letter', orientation: 'portrait', widthIn: 8.5, heightIn: 11, margins: {top: 1, right: 1, bottom: 1, left: 1}, headerIn: 0.5, footerIn: 0.5, clauses: [], unknown: [], origin: raw == null ? (inherited ? 'source-document' : 'default') : 'header'};
   if (raw == null) return page;
@@ -339,12 +583,12 @@ function parseStyle(raw, key, warnings) {
     let match;
     let clause;
     if (ALIGNMENTS.includes(value)) { style.alignment = value; clause = {type: 'alignment', alignment: value}; }
-    else if ((match = value.match(/^(before|after)\s+((?:\d+(?:\.\d*)?|\.\d+))pt$/))) { style[`${match[1]}Pt`] = Number(match[2]); clause = {type: 'spacing', side: match[1], points: Number(match[2])}; }
-    else if ((match = value.match(/^line\s+((?:\d+(?:\.\d*)?|\.\d+))$/))) { style.lineHeight = Number(match[1]); clause = {type: 'line-height', multiple: Number(match[1])}; }
+    else if ((match = value.match(/^(before|after)\s+((?:\d+(?:\.\d*)?|\.\d+))pt$/))) { const pt = rounded(Number(match[2]), 20); style[`${match[1]}Pt`] = pt; clause = {type: 'spacing', side: match[1], points: pt}; }
+    else if ((match = value.match(/^line\s+((?:\d+(?:\.\d*)?|\.\d+))$/))) { const multiple = rounded(Number(match[1]), 240); style.lineHeight = multiple; clause = {type: 'line-height', multiple}; }
     else if (['keep-next', 'keep-lines', 'page-break-before'].includes(value)) { style[value.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = true; clause = {type: value}; }
     // A style's own indents (#96): `indent` is w:ind's left, `right Xin` its right (`right` alone is the alignment).
     else if ((match = value.match(/^(indent|right|first-line|hanging)\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+))in$/))) { const kind = match[1] === 'indent' ? 'left' : match[1]; style.indents = {...style.indents, [kind]: Number(match[2])}; clause = {type: 'indent', kind, inches: Number(match[2])}; }
-    else if ((match = value.match(/^line\s+((?:\d+(?:\.\d*)?|\.\d+))pt\s+(exact|atLeast)$/))) { style.line = {rule: match[2], points: Number(match[1])}; clause = {type: 'line-height', rule: match[2], points: Number(match[1])}; }
+    else if ((match = value.match(/^line\s+((?:\d+(?:\.\d*)?|\.\d+))pt\s+(exact|atLeast)$/))) { const pt = rounded(Number(match[1]), 20); style.line = {rule: match[2], points: pt}; clause = {type: 'line-height', rule: match[2], points: pt}; }
     else if (value === 'contextual spacing') { style.contextualSpacing = true; clause = {type: 'contextual-spacing'}; }
     else if ((match = value.match(/^all borders\s+((?:\d+(?:\.\d*)?|\.\d+))pt$/))) { style.borders = {allPt: Number(match[1])}; clause = {type: 'borders', points: Number(match[1])}; }
     else if ((match = value.match(/^(.*?)\s+((?:\d+(?:\.\d*)?|\.\d+))pt$/))) {
@@ -424,7 +668,7 @@ function readAuthors(raw, yamlDocument, warnings) {
   }));
 }
 
-function normalizeMetadata(data, yamlDocument, options, warnings, agentView) {
+function normalizeMetadata(data, yamlDocument, options, warnings, agentView, yamlText) {
   const source = typeof data.source === 'string' ? data.source : null;
   const authorDetails = readAuthors(data.authors, yamlDocument, warnings);
   const eligibleAuthors = Object.values(authorDetails).filter(author => !author.documentOwner);
@@ -442,12 +686,23 @@ function normalizeMetadata(data, yamlDocument, options, warnings, agentView) {
   const styles = {Normal: {raw: null, key: 'Normal', styleId: 'Normal', fontFamily: 'Calibri', fontSizePt: 11, clauses: [], unknown: [], origin: source ? 'source-document' : 'default'}};
   if (data.styles != null && !mapping(data.styles)) warn(warnings, 'unsupported-styles-value', 'styles must be a mapping; its original value is preserved.');
   else for (const [key, value] of Object.entries(data.styles || {})) setOwn(styles, key, {...(key === 'Normal' ? styles.Normal : {}), ...parseStyle(value, key, warnings), origin: 'header'});
+  // Rust reads both legends from the raw YAML lines: a `#RRGGBB` colour with
+  // one preceding space is not a YAML comment, and the first id is the one a
+  // table without its own style takes (#124, #128).
+  const tableLegend = parseTableLegend(legendLineFromYaml(yamlText, 'tables: '));
+  const singularStyle = firstTableStyleEntry(legendLineFromYaml(yamlText, 'table: '));
+  const tableStyles = Object.create(null);
+  for (const [key, value] of Object.entries(tableLegend)) setOwn(tableStyles, key, value);
+  if (singularStyle) setOwn(tableStyles, singularStyle.id, {styleId: singularStyle.id, ...singularStyle.look});
   return {
     ...data,
     raw: data,
     source,
     page: parsePage(data.page, warnings, 'page', !!source),
     styles,
+    // The `table:` legend's first named id; integer-like ids keep their place.
+    tableStyle: singularStyle?.id ?? null,
+    tableStyles,
     headers: parseStories(data.headers, warnings, 'headers'),
     footers: parseStories(data.footers, warnings, 'footers'),
     sections: parseSections(data.sections, warnings, source),
@@ -576,7 +831,7 @@ export function parseDocumentMetadata(source, options = {}) {
   const parsedFrontmatter = frontmatterAtStart(source, warnings);
   const data = parsedFrontmatter?.valid ? parsedFrontmatter.data : {};
   const agentView = !!parsedFrontmatter?.valid && own(data, 'view');
-  const metadata = normalizeMetadata(data, parsedFrontmatter?.document, options, warnings, agentView);
+  const metadata = normalizeMetadata(data, parsedFrontmatter?.document, options, warnings, agentView, parsedFrontmatter?.yaml);
   let body = parsedFrontmatter?.valid ? blank(parsedFrontmatter.raw) + source.slice(parsedFrontmatter.range.end) : source;
   const directives = [];
   if (agentView) {

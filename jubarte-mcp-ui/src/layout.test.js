@@ -1235,7 +1235,7 @@ describe("each block carries the spacing Word applies to it (#101)", () => {
       afterPt: 8,
       beforeAuto: false,
       afterAuto: false,
-      line: { rule: "auto", multiple: 1.08 },
+      line: { rule: "auto", multiple: 259 / 240 },
       contextual: false,
     });
     expect(spacingOf(composed, "STYLED")).toEqual({
@@ -1277,11 +1277,13 @@ describe("paragraphs take Word's line heights and spacing, not the 29px grid (#1
     for (const page of composed.layout.pages)
       for (const f of page.frames[0].fragments)
         for (const l of f.lines || [])
-          if (l.runs.some((r) => r.text?.includes(text))) return { page: page.index, y: l.y, advance: l.advance };
+          if (l.runs.some((r) => r.text?.includes(text)))
+            return { page: page.index, y: l.y, advance: l.advance };
     return null;
   };
-  // Calibri 11pt at 1.08: hhea 1.2207 x 11 x 1.08 = 14.50pt (Word draws 14.40).
-  const NORMAL = 1.220703 * 11 * 1.08 * PX;
+  // Calibri 11pt at the engine's stored 259/240 (printed as 1.08):
+  // hhea 1.2207 x 11 x 259/240 = 14.50pt (Word draws 14.40).
+  const NORMAL = 1.220703 * 11 * (259 / 240) * PX;
   it("a Normal line is Calibri 11pt at 1.08, and the next paragraph follows after 8pt", () => {
     const { composed, done } = compose(doc("<!-- p0 -->\nALPHA\n\n<!-- p1 -->\nBETA\n"));
     expect(at(composed, "ALPHA")).toMatchObject({ page: 0, y: 0 });
@@ -1289,9 +1291,38 @@ describe("paragraphs take Word's line heights and spacing, not the 29px grid (#1
     expect(at(composed, "BETA").y).toBeCloseTo(NORMAL + 8 * PX, 2);
     done();
   });
+  // A cell's line, at its page y.
+  const cellTop = (composed, text) => {
+    for (const f of composed.layout.pages[0].frames[0].fragments)
+      if (f.tableCell)
+        for (const l of f.lines || []) if (l.runs.some((r) => r.text === text)) return l.y;
+    return null;
+  };
+  const rows = (style, legend = "") =>
+    `---\nview: tracked\npage: Letter portrait\nstyles:\n  Normal: Calibri 11pt, after 10pt, line 1.15, left${legend}\n---\n\n<!-- t0 3x1, cells p0-p2 by row${style} -->\n|A0|\n|-|\n|A1|\n|A2|\n`;
+  it("an unstyled table's cells take Word's Table Grid: no space after, single lines (#124)", () => {
+    const single = 1.220703 * 11 * PX;
+    const grid = compose(rows(""));
+    const pitch = cellTop(grid.composed, "A2") - cellTop(grid.composed, "A1");
+    grid.done();
+    const plain = compose(rows(", style TableNormal"));
+    const loose = cellTop(plain.composed, "A2") - cellTop(plain.composed, "A1");
+    plain.done();
+    const named = compose(
+      rows(", style Ledger", "\n  tables: TableNormal, Ledger, cell paragraphs after 2pt line 1"),
+    );
+    const ledger = cellTop(named.composed, "A2") - cellTop(named.composed, "A1");
+    named.done();
+    // Rows step one single line, never Normal's 10pt after.
+    expect(pitch).toBeCloseTo(single, 1);
+    expect(loose - pitch).toBeGreaterThan(10 * PX);
+    expect(ledger - pitch).toBeCloseTo(2 * PX, 1);
+  });
   it("the gap is the larger of space after and space before, not their sum", () => {
     const { composed, done } = compose(
-      doc("<!-- p0 after 36pt -->\nONE\n\n<!-- p1 before 18pt -->\nTWO\n\n<!-- p2 after 6pt -->\nTHREE\n\n<!-- p3 before 24pt -->\nFOUR\n"),
+      doc(
+        "<!-- p0 after 36pt -->\nONE\n\n<!-- p1 before 18pt -->\nTWO\n\n<!-- p2 after 6pt -->\nTHREE\n\n<!-- p3 before 24pt -->\nFOUR\n",
+      ),
     );
     expect(at(composed, "TWO").y - at(composed, "ONE").y).toBeCloseTo(NORMAL + 36 * PX, 2);
     expect(at(composed, "FOUR").y - at(composed, "THREE").y).toBeCloseTo(NORMAL + 24 * PX, 2);
@@ -1310,7 +1341,9 @@ describe("paragraphs take Word's line heights and spacing, not the 29px grid (#1
   });
   it("exact and at-least rules set the line, and auto spacing is 14pt", () => {
     const { composed, done } = compose(
-      doc("<!-- p0 line 18pt exact -->\nEXACT\n\n<!-- p1 line 40pt atLeast, after auto -->\nLEAST\n\n<!-- p2 -->\nNEXT\n"),
+      doc(
+        "<!-- p0 line 18pt exact -->\nEXACT\n\n<!-- p1 line 40pt atLeast, after auto -->\nLEAST\n\n<!-- p2 -->\nNEXT\n",
+      ),
     );
     expect(at(composed, "EXACT").advance).toBeCloseTo(18 * PX, 2);
     expect(at(composed, "LEAST").advance).toBeCloseTo(40 * PX, 2);
@@ -1348,7 +1381,9 @@ describe("paragraphs take Word's line heights and spacing, not the 29px grid (#1
   it("a paragraph that does not fit starts the next page at its top, without its space before", () => {
     // 24 Normal paragraphs take 720px of the 864px page; TOPPED needs 160px even without its 48px before.
     const fill = Array.from({ length: 24 }, (_, i) => `<!-- p${i} -->\nFILL${i}\n`).join("\n");
-    const { composed, done } = compose(doc(`${fill}\n<!-- p24 before 36pt, line 120pt exact -->\nTOPPED\n`));
+    const { composed, done } = compose(
+      doc(`${fill}\n<!-- p24 before 36pt, line 120pt exact -->\nTOPPED\n`),
+    );
     expect(at(composed, "FILL23").page).toBe(0);
     const topped = at(composed, "TOPPED");
     expect(topped.page).toBe(1);
@@ -1373,7 +1408,10 @@ describe("paragraphs take Word's line heights and spacing, not the 29px grid (#1
       [...container.querySelectorAll(".paged-line span")].find((e) => e.textContent === text);
     const ascent = 0.75 * 11 * PX;
     // Calibri: line gap 0.2207em, ascent 0.75em, glyph box 1em tall.
-    expect(parseFloat(span("AUTOLINE").style.top)).toBeCloseTo((0.220703 + 0.75) * 11 * PX - ascent, 2);
+    expect(parseFloat(span("AUTOLINE").style.top)).toBeCloseTo(
+      (0.220703 + 0.75) * 11 * PX - ascent,
+      2,
+    );
     expect(parseFloat(span("AUTOLINE").style.lineHeight)).toBeCloseTo(11 * PX, 2);
     expect(parseFloat(span("EXACTLINE").style.top)).toBeCloseTo(0.8 * 18 * PX - ascent, 2);
     done();
@@ -1390,37 +1428,57 @@ describe("paragraphs take Word's line heights and spacing, not the 29px grid (#1
 
 describe("table rows and footnotes take Word's line heights (#102)", () => {
   const PX = 4 / 3;
-  const NORMAL = 1.220703 * 11 * 1.08 * PX;
+  const NORMAL = 1.220703 * 11 * (259 / 240) * PX;
   const head = (extra = "") =>
     `---\nview: tracked\npage: Letter portrait\nstyles:\n  Normal: Calibri 11pt, after 8pt, line 1.08, left\n${extra}---\n\n`;
   const rowsOf = (composed) => composed.tableFragments[0].rows.map((r) => r.height);
+  // Word's Table Grid, which a table line without a style is (the writer's), sets its cells'
+  // paragraphs single and with no space after (#124); Normal Table sets nothing.
+  const SINGLE = 1.220703 * 11 * PX;
   it("a row is as tall as its cell's lines, with the cell paragraph's own spacing", () => {
     const { composed, done } = compose(
-      `${head()}<!-- t0 2x1, cells p0-p1 by row, p0-p0 before 0pt after 0pt, width auto -->\n|TIGHT|\n|-|\n|LOOSE|\n`,
+      `${head()}<!-- t0 2x1, cells p0-p1 by row, p0-p0 before 0pt after 0pt, width auto, style TableNormal -->\n|TIGHT|\n|-|\n|LOOSE|\n`,
     );
     const [tight, loose] = rowsOf(composed);
     // Word's table fixture: a row with no paragraph spacing is its line (word-metrics, `table`).
     expect(tight).toBeCloseTo(NORMAL, 2);
-    // Normal's space after counts inside a cell too.
+    // Under Normal Table, Normal's space after counts inside a cell too.
     expect(loose).toBeCloseTo(NORMAL + 8 * PX, 2);
     done();
   });
-  it("lines inside a cell advance by Word's line height, not 29px", () => {
+  it("an unstyled table's rows are single lines with no space after: Word's Table Grid (#124)", () => {
     const { composed, done } = compose(
-      `${head()}<!-- t0 1x1, cells p0-p1 by row, width auto -->\n|CELL_ONE<br/>CELL_TWO|\n|-|\n`,
+      `${head()}<!-- t0 2x1, cells p0-p1 by row, p1-p1 after 4pt, width auto -->\n|GRID|\n|-|\n|OWN|\n`,
     );
-    const cell = composed.tableFragments[0].cells[0];
-    const tops = cell.lines.map((l) => l.y);
-    expect(tops).toHaveLength(2);
-    expect(tops[1] - tops[0]).toBeCloseTo(NORMAL, 2);
+    const [grid, own] = rowsOf(composed);
+    expect(grid).toBeCloseTo(SINGLE, 2);
+    // A cell paragraph's own spacing still wins over the table style's.
+    expect(own).toBeCloseTo(SINGLE + 4 * PX, 2);
     done();
+  });
+  it("lines inside a cell advance by Word's line height, not 29px", () => {
+    for (const [style, height] of [
+      ["", SINGLE],
+      [", style TableNormal", NORMAL],
+    ]) {
+      const { composed, done } = compose(
+        `${head()}<!-- t0 1x1, cells p0-p1 by row, width auto${style} -->\n|CELL_ONE<br/>CELL_TWO|\n|-|\n`,
+      );
+      const cell = composed.tableFragments[0].cells[0];
+      const tops = cell.lines.map((l) => l.y);
+      expect(tops).toHaveLength(2);
+      expect(tops[1] - tops[0], style).toBeCloseTo(height, 2);
+      done();
+    }
   });
   it("a table whose rows the view names one range each still takes its cells' spacing (b097)", () => {
     // The engine writes `cells t0.row0 p0-p2 …` when a row's cells do not hold one paragraph each.
     const { composed, done } = compose(
       `${head()}<!-- t0 2x2, cells t0.row0 p0-p2 t0.row1 p3-p4, p0-p4 before 0pt after 0pt line 2, width auto -->\n|A|B|\n|-|-|\n|C|D|\n`,
     );
-    const cell = composed.tableFragments[0].cells.find((c) => c.lines.some((l) => l.runs.some((r) => r.text === "D")));
+    const cell = composed.tableFragments[0].cells.find((c) =>
+      c.lines.some((l) => l.runs.some((r) => r.text === "D")),
+    );
     expect(cell.lines[0].advance).toBeCloseTo(2 * 1.220703 * 11 * PX, 2);
     expect(composed.diagnostics?.find?.((d) => /cells t0/.test(d.message ?? ""))).toBeUndefined();
     done();
@@ -1444,7 +1502,10 @@ describe("table and footnote slicing keep every line (#119, codex review of #117
   beforeAll(async () => {
     ({ composeDocument } = await import("../reader/pagination.js"));
   });
-  const cellTexts = (out) => out.tableFragments.flatMap((f) => f.cells.flatMap((c) => c.lines.flatMap((l) => l.runs.map((r) => r.text))));
+  const cellTexts = (out) =>
+    out.tableFragments.flatMap((f) =>
+      f.cells.flatMap((c) => c.lines.flatMap((l) => l.runs.map((r) => r.text))),
+    );
   it("a cell line taller than the page takes a page and the table goes on", () => {
     const md = `${head}<!-- t0 2x1, cells p0-p1 by row, p0-p0 line 700pt exact, width auto -->\n|HUGE|\n|-|\n|AFTER|\n`;
     const out = composeDocument(parseJubarte(md));
@@ -1459,10 +1520,13 @@ describe("table and footnote slicing keep every line (#119, codex review of #117
     expect(new Set(drawn).size).toBe(100);
     // A cut crosses no line, so no line hangs past the foot of its page's slice.
     for (const f of out.tableFragments)
-      for (const c of f.cells) for (const l of c.lines) expect(c.y + l.y + l.advance).toBeLessThanOrEqual(f.height + 0.01);
+      for (const c of f.cells)
+        for (const l of c.lines) expect(c.y + l.y + l.advance).toBeLessThanOrEqual(f.height + 0.01);
   });
   it("a footnote referenced from a table row is scheduled by that reference", () => {
-    const filler = Array.from({ length: 70 }, (_, i) => `<!-- p${i + 2} -->\nFILL${i}`).join("\n\n");
+    const filler = Array.from({ length: 70 }, (_, i) => `<!-- p${i + 2} -->\nFILL${i}`).join(
+      "\n\n",
+    );
     const md = `${head}<!-- t0 1x2, cells r0 p0 p1, p0-p0 line 15pt exact, p1-p1 line 22.5pt exact, width auto -->\n|A0<br/>A1|REFERENCE[^1]|\n|-|-|\n\n${filler}\n\n[^1]: NOTE\n`;
     const out = composeDocument(parseJubarte(md));
     expect(out.footnoteFragments[0].orphan).toBe(false);
@@ -1478,26 +1542,33 @@ describe("table and footnote slicing keep every line (#119, codex review of #117
     const md = `${head}<!-- p0 line 450pt exact -->\nLEAD\n\n<!-- p1 line 150pt exact -->\n# HEADING\n\n<!-- t0 2x1, cells p2-p2 by row, p2-p2 line 67.5pt exact, merged t0.row0.cell0 down 2, width auto -->\n|CELL|\n|-|\n||\n`;
     const out = composeDocument(parseJubarte(md));
     const pageOf = (word) =>
-      out.layout.pages.find((p) => p.frames[0].fragments.some((f) => f.lines.some((l) => l.runs.some((r) => r.text.includes(word))))).index;
+      out.layout.pages.find((p) =>
+        p.frames[0].fragments.some((f) =>
+          f.lines.some((l) => l.runs.some((r) => r.text.includes(word))),
+        ),
+      ).index;
     expect(pageOf("HEADING")).toBe(pageOf("CELL"));
   });
 });
 
 describe("pictures take their extent on the page (#95)", () => {
   const PX = 4 / 3;
-  const NORMAL = 1.220703 * 11 * 1.08 * PX;
+  const NORMAL = 1.220703 * 11 * (259 / 240) * PX;
   const BELOW = NORMAL - (0.220703 + 0.75) * 11 * PX;
   const EMU = 9525;
   const drawing = (label, w, h, kind = "inline") =>
     `<!-- ${label} drawing:${Buffer.from(
-      JSON.stringify({ xml: `<w:drawing><wp:${kind}><wp:extent cx="${w * EMU}" cy="${h * EMU}"/></wp:${kind}></w:drawing>` }),
+      JSON.stringify({
+        xml: `<w:drawing><wp:${kind}><wp:extent cx="${w * EMU}" cy="${h * EMU}"/></wp:${kind}></w:drawing>`,
+      }),
     ).toString("base64url")} -->`;
   const doc = (body, defs) =>
     `---\nview: tracked\npage: Letter portrait\nstyles:\n  Normal: Calibri 11pt, after 8pt, line 1.08, left\n---\n\n${body}\n${defs}\n`;
   const lineOf = (composed, text) => {
     for (const page of composed.layout.pages)
       for (const f of page.frames[0].fragments)
-        for (const l of f.lines || []) if (l.runs.some((r) => r.text?.includes(text))) return { page: page.index, ...l };
+        for (const l of f.lines || [])
+          if (l.runs.some((r) => r.text?.includes(text))) return { page: page.index, ...l };
     return null;
   };
   const PICTURE = (w, h, kind) =>
@@ -1511,7 +1582,12 @@ describe("pictures take their extent on the page (#95)", () => {
     const line = lineOf(composed, "PICALT");
     expect(line.advance).toBeCloseTo(200 + BELOW, 2);
     const run = line.runs.find((r) => r.picture);
-    expect(run.picture).toMatchObject({ id: "image1", mime: "image/png", drawWidth: 300, drawHeight: 200 });
+    expect(run.picture).toMatchObject({
+      id: "image1",
+      mime: "image/png",
+      drawWidth: 300,
+      drawHeight: 200,
+    });
     expect(run.top).toBeCloseTo(line.baseline - 200, 2);
     expect(lineOf(composed, "BELOW").y - line.y).toBeCloseTo(200 + BELOW + 8 * PX, 2);
     done();
@@ -1539,7 +1615,10 @@ describe("pictures take their extent on the page (#95)", () => {
     expect(lineOf(floating.composed, "PICALT").advance).toBeCloseTo(NORMAL, 2);
     floating.done();
     const inText = compose(
-      doc("<!-- p0 -->\nWORDS ![PICALT][image1] MORE\n", `[image1]: <image/png, 2 KB>\n${drawing("image1", 300, 200)}`),
+      doc(
+        "<!-- p0 -->\nWORDS ![PICALT][image1] MORE\n",
+        `[image1]: <image/png, 2 KB>\n${drawing("image1", 300, 200)}`,
+      ),
     );
     expect(lineOf(inText.composed, "PICALT").advance).toBeCloseTo(NORMAL, 2);
     expect(inText.container.querySelector(".paged-picture")).toBeNull();
@@ -1575,9 +1654,13 @@ describe("pictures take their extent on the page (#95)", () => {
     done();
   });
   it("pictures that do not fit one line wrap at their extents, as Word wraps characters (#122)", () => {
-    const md = doc("<!-- p0 -->\n![PICA][image1] ![PICB][image2]\n", `[image1]: <image/png, 2 KB>\n${drawing("image1", 400, 200)}\n[image2]: <image/png, 2 KB>\n${drawing("image2", 400, 100)}`);
+    const md = doc(
+      "<!-- p0 -->\n![PICA][image1] ![PICB][image2]\n",
+      `[image1]: <image/png, 2 KB>\n${drawing("image1", 400, 200)}\n[image2]: <image/png, 2 KB>\n${drawing("image2", 400, 100)}`,
+    );
     const { composed, done } = compose(md);
-    const a = lineOf(composed, "PICA"), b = lineOf(composed, "PICB");
+    const a = lineOf(composed, "PICA"),
+      b = lineOf(composed, "PICB");
     expect(a.runs.find((r) => r.picture).picture.drawWidth).toBe(400);
     expect(b.runs.find((r) => r.picture).picture.drawWidth).toBe(400);
     expect(b.y).toBeGreaterThan(a.y);
@@ -1586,7 +1669,10 @@ describe("pictures take their extent on the page (#95)", () => {
     done();
   });
   it("a picture keeps its paragraph's first-line indent (#122)", () => {
-    const md = doc("<!-- p0 first-line 0.5in -->\n![PICALT][image1]\n", `[image1]: <image/png, 2 KB>\n${drawing("image1", 300, 200)}`);
+    const md = doc(
+      "<!-- p0 first-line 0.5in -->\n![PICALT][image1]\n",
+      `[image1]: <image/png, 2 KB>\n${drawing("image1", 300, 200)}`,
+    );
     const { composed, done } = compose(md);
     expect(lineOf(composed, "PICALT").runs.find((r) => r.picture).x).toBe(48);
     done();
@@ -1599,19 +1685,29 @@ describe("pictures take their extent on the page (#95)", () => {
     const run = line.runs.find((r) => r.picture);
     expect(run.picture.drawWidth / run.picture.drawHeight).toBeCloseTo(300 / 1500, 6);
     done();
-    const note = doc("<!-- p0 -->\nBODY[^1]\n\n[^1]: ![PICALT][image1]\n", `[image1]: <image/png, 2 KB>\n${drawing("image1", 100, 1200)}`);
+    const note = doc(
+      "<!-- p0 -->\nBODY[^1]\n\n[^1]: ![PICALT][image1]\n",
+      `[image1]: <image/png, 2 KB>\n${drawing("image1", 100, 1200)}`,
+    );
     expect(() => compose(note).done()).not.toThrow();
   });
   it("a picture with no drawing comment is drawn at its stand-in's raster size (#122)", () => {
     const md = doc("<!-- p0 -->\n![PICALT][image1]\n", "[image1]: <image/png, 2 KB, 40x30 px>");
     const { composed, done } = compose(md);
-    expect(lineOf(composed, "PICALT").runs.find((r) => r.picture).picture).toMatchObject({ drawWidth: 40, drawHeight: 30 });
+    expect(lineOf(composed, "PICALT").runs.find((r) => r.picture).picture).toMatchObject({
+      drawWidth: 40,
+      drawHeight: 30,
+    });
     done();
   });
   it("a picture too tall for the frame is scaled before it takes its room on the line (#125)", () => {
-    const md = doc("<!-- p0 -->\n![PICA][image1] ![PICB][image2]\n", `[image1]: <image/png, 2 KB>\n${drawing("image1", 100, 100)}\n[image2]: <image/png, 2 KB>\n${drawing("image2", 1000, 10000)}`);
+    const md = doc(
+      "<!-- p0 -->\n![PICA][image1] ![PICB][image2]\n",
+      `[image1]: <image/png, 2 KB>\n${drawing("image1", 100, 100)}\n[image2]: <image/png, 2 KB>\n${drawing("image2", 1000, 10000)}`,
+    );
     const { composed, done } = compose(md);
-    const a = lineOf(composed, "PICA"), b = lineOf(composed, "PICB");
+    const a = lineOf(composed, "PICA"),
+      b = lineOf(composed, "PICB");
     expect(b.y).toBe(a.y);
     expect(composed.layout.pages.length).toBe(1);
     const tall = b.runs.find((r) => r.picture?.id === "image2").picture;
@@ -1625,7 +1721,8 @@ describe("pictures take their extent on the page (#95)", () => {
     view.done();
   });
   // Two sections: margins `a`in, then `b`in, the note's FIRST reference in the first.
-  const twoSections = (a, b, note, extra = "") => `---\nview: tracked\npage: Letter portrait, margins top ${a}in, right 1in, bottom ${a}in, left 1in\nsections:\n  2: {p2-p2, page: Letter portrait, margins top ${b}in, right 1in, bottom ${b}in, left 1in}\nstyles:\n  Normal: Calibri 11pt, after 8pt, line 1.08, left${extra}\n---\n\n<!-- p0 -->\nFIRST[^1]\n\n<!-- p1 section-break -->\n\n<!-- p2 -->\nSECOND\n\n<!-- footnotes.p0 -->\n[^1]: ${note}\n\n[image1]: <image/png, 2 KB>\n${drawing("image1", 100, 400)}\n`;
+  const twoSections = (a, b, note, extra = "") =>
+    `---\nview: tracked\npage: Letter portrait, margins top ${a}in, right 1in, bottom ${a}in, left 1in\nsections:\n  2: {p2-p2, page: Letter portrait, margins top ${b}in, right 1in, bottom ${b}in, left 1in}\nstyles:\n  Normal: Calibri 11pt, after 8pt, line 1.08, left${extra}\n---\n\n<!-- p0 -->\nFIRST[^1]\n\n<!-- p1 section-break -->\n\n<!-- p2 -->\nSECOND\n\n<!-- footnotes.p0 -->\n[^1]: ${note}\n\n[image1]: <image/png, 2 KB>\n${drawing("image1", 100, 400)}\n`;
   const words = Array.from({ length: 900 }, (_, i) => `N${String(i).padStart(4, "0")}`).join(" ");
   it("a picture line already drawn leaves the continued label its room in a shorter frame (#126)", () => {
     const { composed, done } = compose(twoSections(1, 4, `![PIC][image1]\n\n    ${words}`));
@@ -1637,13 +1734,20 @@ describe("pictures take their extent on the page (#95)", () => {
     done();
   });
   it("a rewrap keeps a later note paragraph's first-line indent (#126)", () => {
-    const { composed, done } = compose(twoSections(1, 3, `${words}\n\n    LATERPARAGRAPH`, ", first-line 0.5in"));
-    const run = composed.footnoteFragments.flatMap((f) => f.lines.flatMap((l) => l.runs)).find((r) => r.text.includes("LATERPARAGRAPH"));
+    const { composed, done } = compose(
+      twoSections(1, 3, `${words}\n\n    LATERPARAGRAPH`, ", first-line 0.5in"),
+    );
+    const run = composed.footnoteFragments
+      .flatMap((f) => f.lines.flatMap((l) => l.runs))
+      .find((r) => r.text.includes("LATERPARAGRAPH"));
     expect(run.x).toBe(48);
     done();
   });
   it("a commented picture still opens its discussion by mouse and keyboard (#122)", () => {
-    const md = doc("<!-- p0 -->\n{==![PICALT][image1]==}{>>c0 @J: Review this picture<<}\n", `[image1]: <image/png, 2 KB>\n${drawing("image1", 300, 200)}`);
+    const md = doc(
+      "<!-- p0 -->\n{==![PICALT][image1]==}{>>c0 @J: Review this picture<<}\n",
+      `[image1]: <image/png, 2 KB>\n${drawing("image1", 300, 200)}`,
+    );
     const { container, done } = compose(md);
     const box = container.querySelector(".paged-picture");
     expect(box.getAttribute("role")).toBe("button");
