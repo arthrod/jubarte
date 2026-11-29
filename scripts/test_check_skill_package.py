@@ -158,7 +158,7 @@ def test_parent_file_collisions_and_case_alias_directories_are_refused(name):
         check_entries([Entry("bin/jubarte", 1), Entry(name, 1)])
 
 
-@pytest.mark.parametrize("name", ["CON", "references/a.", "references/a:stream", "references/a "])
+@pytest.mark.parametrize("name", ["CON", "references/a.", "references/a:stream", "references/a ", "a|b", "a*b", "a?b", "a<b", "a>b", 'a"b', "a\x01b", "a\x1fb", "x" * 256, "\U0001f600" * 128])
 def test_names_unsafe_on_windows_are_refused_on_every_host(name):
     with pytest.raises(ValueError, match="path"):
         check_entries([Entry(name, 1)])

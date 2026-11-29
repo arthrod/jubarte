@@ -65,7 +65,8 @@ def check_entries(entries: list[Entry], variant: str = "slim") -> dict:
         parts = name.split("/")
         for part in parts:
             if (
-                ":" in part
+                re.search(r'[<>:"|?*\x00-\x1f]', part)
+                or len(part.encode("utf-16-le")) // 2 > 255
                 or part.endswith((" ", "."))
                 or re.fullmatch(r"(?i)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?", part)
             ):
