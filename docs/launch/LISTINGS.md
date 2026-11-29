@@ -34,7 +34,7 @@ All entries use the same facts. A valid package is not the same as an accepted l
 | Field | Draft |
 | --- | --- |
 | Artifact | Platform binary invoked directly, with no launcher. [S5] |
-| Command | `/absolute/path/to/jubarte mcp --root /absolute/path/to/documents` [S5] |
+| Command | `"$JUBARTE_BINARY" mcp --root "$DOCUMENT_ROOT"` [S5] |
 | Transport | stdio; JSON-RPC only on stdout, diagnostics on stderr. [S5] |
 | Protocol | 2026-07-28 path plus legacy 2025-11-25 initialize path. [S5] |
 | SDK | rmcp 3.12.0. [S5] |
@@ -176,3 +176,6 @@ All entries use the same facts. A valid package is not the same as an accepted l
 ## Local package evidence
 
 Layer 7 measured macOS arm64 slim at **14,360,646 extracted bytes**, **14,264,672 executable bytes**, with **1,785,786 bytes of total headroom**. These local observations do not establish sizes for other targets or a future tag. Full measured 22,873,718 extracted bytes and is exempt from the byte ceiling; the 512-file limit still applies. [S16]
+
+Set `JUBARTE_BINARY` to the bundled executable and `DOCUMENT_ROOT` to an
+existing absolute document directory before running the command.

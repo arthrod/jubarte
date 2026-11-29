@@ -58,6 +58,29 @@ def test_integration_documented_mcp_tools_are_registered():
     assert not invalid, invalid
 
 
+def test_integration_launch_sources_resolve_to_repository_lines():
+    import re
+    ledger = (ROOT / 'docs/launch/SOURCES.md').read_text()
+    rows = [line.split('|') for line in ledger.splitlines() if re.match(r'\| S\d+[a-z]? \|', line)]
+    assert rows
+    for row in rows:
+        paths = re.findall(r'`([^`]+)`', row[2])
+        assert paths, row
+        for name in paths:
+            path = Path(name)
+            assert not path.is_absolute() and '..' not in path.parts and '.scratch' not in path.parts, row
+            assert (ROOT / path).is_file(), row
+            count = len((ROOT / path).read_text().splitlines())
+            if 'lines ' in row[3]:
+                for first, last in re.findall(r'(\d+)(?:[–-](\d+))?', row[3]):
+                    assert 1 <= int(first) <= int(last or first) <= count, row
+            else:
+                assert row[3].strip(), row
+    for path in (ROOT / 'docs/launch').glob('*.md'):
+        text = path.read_text()
+        assert '.scratch' not in text and not re.search(r'(?<![:/\w])/(?:Users|home|tmp|opt|absolute)(?:/|\b)', text), path
+
+
 def test_readme_mcpb_download_uses_the_asset_platform_label():
     readme = (ROOT / 'README.md').read_text()
     assert '"jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb"' in readme

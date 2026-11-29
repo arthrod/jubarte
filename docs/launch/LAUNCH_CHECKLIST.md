@@ -41,7 +41,7 @@ Each gate names an owner and a measurer. `[DECIDE]` means the owner is not assig
 
 ## Demo
 
-- [ ] Owner `[DECIDE]` stages the demo inputs under `.scratch/skill-plan/marketing/demo/`. Measurer: folder listing. [S15]
+- [ ] Owner `[DECIDE]` stages the demo inputs under a fresh demo folder following the repository scratch-work policy. Measurer: folder listing. [S15]
 - [ ] Owner `[DECIDE]` runs the consulting-letter compare from the repository example and confirms 9 revisions. Measurer: `changes_jubarte.json` line count and example README. [S13]
 - [ ] Owner `[DECIDE]` runs accept and reject and confirms no changes in accepted output and exact original text in rejected output. Measurer: `jubarte changes` output and empty text diff. [S13]
 - [ ] Owner `[DECIDE]` runs `jubarte validate` on the accepted DOCX. Measurer: command exit status and findings. [S2] [S4]

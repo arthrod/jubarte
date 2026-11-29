@@ -9,7 +9,7 @@ Length: 90 seconds. Use only the jubarte side of `examples/adoption/08-accept-re
 
 ## Setup
 
-1. Copy `examples/adoption/08-accept-reject/original.md` and `revised.md` into `.scratch/skill-plan/marketing/demo/` so the recording does not touch the example folder. Scratch work stays under `.scratch/`; do not use `/tmp`. [S13]
+1. Copy `examples/adoption/08-accept-reject/original.md` and `revised.md` into a fresh demo folder following the repository scratch-work policy so the recording does not touch the example folder. Follow the scratch-work section of `AGENTS.md`. [S13]
 2. Build the binary from this checkout. Do not patch a copied binary or use an older release artifact.
 3. Use a terminal with a readable prompt and no personal information in the window title.
 4. `[DECIDE: recording tool, voiceover owner, and final output path.]`

@@ -41,7 +41,7 @@ You do not need Python, Node, LibreOffice, pandoc, or a Word process running beh
 Use this when you want the tool surface directly.
 
 ```sh
-/absolute/path/to/jubarte mcp --root /absolute/path/to/documents
+"$JUBARTE_BINARY" mcp --root "$DOCUMENT_ROOT"
 ```
 
 A stdio host can start that command itself. Read tools are marked read-only; write tools create new files under the root. The tool set covers capabilities, text and inspection, compare, edit plans, changes, comments, audit, accept, reject, validate, rendering, and document cards. [S4]
@@ -83,3 +83,6 @@ This post is a draft. No publish date, link, contact, or community post has been
 ## Local package evidence
 
 Layer 7 measured macOS arm64 slim at **14,360,646 extracted bytes**, **14,264,672 executable bytes**, with **1,785,786 bytes of total headroom**. These local observations do not establish sizes for other targets or a future tag. Full measured 22,873,718 extracted bytes and is exempt from the byte ceiling; the 512-file limit still applies. [S16]
+
+Set `JUBARTE_BINARY` to the bundled executable and `DOCUMENT_ROOT` to an
+existing absolute document directory before running the command.
