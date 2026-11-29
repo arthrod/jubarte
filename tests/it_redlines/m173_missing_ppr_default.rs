@@ -565,18 +565,21 @@ fn default_kern_size_and_ligatures(
 ///   the same only where a reader fills the factory values in.
 ///
 /// Normal takes the revision's size in every row.
+/// Kern, size and ligatures, as the test rows give them.
+type RunTriple = (
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+/// (revision, mode, Normal's live values, the redline's `w:rPrDefault`;
+/// `None` there = not asserted under `word`).
+type Row = (RevisionDefaults, CompareMode, RunTriple, Option<RunTriple>);
+
 #[test]
 fn normal_takes_the_factory_run_defaults_where_the_revision_has_no_rpr_default() {
     let factory = Some((Some("2"), Some("24"), Some("standardContextual")));
     let neither = Some((None, None, None));
-    // (revision, mode, Normal's live kern/size/ligatures, the redline's
-    // w:rPrDefault; None = not asserted under `word`)
-    let rows: [(
-        RevisionDefaults,
-        CompareMode,
-        (Option<&str>, Option<&str>, Option<&str>),
-        Option<_>,
-    ); 4] = [
+    let rows: [Row; 4] = [
         (
             RevisionDefaults::WithoutRprDefault,
             CompareMode::Word,
@@ -602,7 +605,7 @@ fn normal_takes_the_factory_run_defaults_where_the_revision_has_no_rpr_default()
             neither,
         ),
     ];
-    let owned = |v: (Option<&str>, Option<&str>, Option<&str>)| {
+    let owned = |v: RunTriple| {
         (
             v.0.map(str::to_string),
             v.1.map(str::to_string),
