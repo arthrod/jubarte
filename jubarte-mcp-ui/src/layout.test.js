@@ -1936,8 +1936,9 @@ describe("pictures take their extent on the page (#95)", () => {
     expect(box.style.height).toBe("200px");
     expect(box.textContent).toBe("PICALT");
     expect(asked).toEqual(["image1"]);
-    resolve("data:image/png;base64,QUJD");
-    await new Promise((r) => setTimeout(r, 0));
+    // Inside act: React commits the loader's update before act returns,
+    // whatever the runtime's timer and message ordering (#303).
+    await act(async () => resolve("data:image/png;base64,QUJD"));
     expect(box.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,QUJD");
     expect(box.classList.contains("loaded")).toBe(true);
     setPictureLoader(null);
