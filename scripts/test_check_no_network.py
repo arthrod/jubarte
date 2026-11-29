@@ -51,7 +51,7 @@ class Crates(unittest.TestCase):
 
 class Sources(unittest.TestCase):
     def test_spaced_network_paths_in_literals_stay_literal(self):
-        for literal in ['"tokio :: net"', 'r#"tokio :: net"#', '"socket2 :: Socket"']:
+        for literal in ['"tokio :: net"', 'r#"tokio :: net"#', '"socket2 :: Socket"', '"text\\\n tokio :: net"']:
             src = self.tree({"jubarte-mcp/src/confinement.rs": f"let s = {literal};"})
             self.assertEqual(check_no_network.network_uses(src), [])
             src = self.tree({"jubarte-mcp/src/confinement.rs": f"let s = {literal}; tokio :: net :: lookup_host(x);"})

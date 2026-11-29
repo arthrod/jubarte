@@ -106,7 +106,7 @@ API = re.compile(
 # `/* … */` block is one. Raw strings (`r"…"`, `r#"…"#`) are matched whole.
 TOKEN = re.compile(
     r'(?P<raw>r(?P<hashes>#*)"(?:.|\n)*?"(?P=hashes))'
-    r'|(?P<string>"(?:\\.|[^"\\])*")'
+    r'|(?P<string>"(?:\\[\s\S]|[^"\\])*")'
     r"|(?P<char>'(?:\\.|[^'\\])')"
     r"|(?P<line>//[^\n]*)"
     r"|(?P<block>/\*(?:.|\n)*?\*/)"
