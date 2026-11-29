@@ -225,7 +225,14 @@ impl JobGate {
             let running = tokio::select! {
                 biased;
                 () = cancel.cancelled() => return Err(Error::Cancelled),
-                () = running_cancel.cancelled() => return Err(Error::Stalled),
+                () = running_cancel.cancelled() => {
+                    if active.borrow().as_ref() == Some(&running_cancel) {
+                        return Err(Error::Stalled);
+                    }
+                    // The worker exited while this waiter was suspended.
+                    // Its cancelled token no longer owns the running slot.
+                    continue;
+                }
                 changed = active.changed() => {
                     changed.expect("gate retains the status sender");
                     continue;
@@ -472,6 +479,26 @@ mod job_tests {
         ));
         drop(active);
         drop(ready(poll(Box::pin(gate.acquire(&token)).as_mut())));
+    }
+
+    #[test]
+    fn mcp_confinement_waiter_admitted_after_cancelled_worker_exits() {
+        let gate = JobGate::default();
+        let running_token = CancellationToken::new();
+        let active = ready(poll(Box::pin(gate.acquire(&running_token)).as_mut()));
+        let token = CancellationToken::new();
+        let mut waiter = Box::pin(gate.acquire(&token));
+        assert!(poll(waiter.as_mut()).is_pending());
+
+        running_token.cancel();
+        drop(active);
+        // The waiter retained the old cancelled token across its pending poll.
+        // That token no longer describes a worker that owns the running slot.
+        match poll(waiter.as_mut()) {
+            Poll::Ready(Ok(permit)) => drop(permit),
+            Poll::Ready(Err(error)) => panic!("exited worker refused admission: {error}"),
+            Poll::Pending => panic!("exited worker still holds admission"),
+        }
     }
 
     #[test]
