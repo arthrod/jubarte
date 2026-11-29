@@ -368,7 +368,9 @@ fn compute_view(
 ) -> Result<CallToolResult> {
     let mut documents = Vec::new();
     let mut content = Vec::new();
+    let mut inputs = Vec::new();
     let mut markup_bytes = 0;
+    // Admit all markup before starting the more expensive page renders.
     for path in paths {
         check_cancelled(cancel)?;
         let ViewDocument {
@@ -389,43 +391,9 @@ fn compute_view(
             summary(&counts),
             view.markdown
         )));
-        let mut document = json!({"path":path,"counts":counts,"warnings":view.warnings});
-        if let Some(pages) = pages {
-            // Preserve the renderer's ascending, deduplicated selection semantics.
-            let mut rendered_pages = Vec::new();
-            for page in pages.iter().copied().collect::<BTreeSet<_>>() {
-                check_cancelled(cancel)?;
-                match source.render(&bytes, &[page], dpi) {
-                    Ok(rendered) => {
-                        check_cancelled(cancel)?;
-                        rendered_pages.extend(rendered.report.pages.iter().map(|page| page.number));
-                        document["rendered_pages"] = json!(rendered_pages);
-                        for (page, png) in rendered.report.pages.iter().zip(rendered.pngs) {
-                            // A text label makes images attributable even in clients ignoring metadata.
-                            content.push(ContentBlock::text(format!(
-                                "{path}, page {} ({dpi} DPI, Word revisions)",
-                                page.number
-                            )));
-                            content.push(ContentBlock::image(
-                                base64::engine::general_purpose::STANDARD.encode(png),
-                                "image/png",
-                            ));
-                        }
-                    }
-                    Err(error) if error.code == "FONT_UNAVAILABLE" => {
-                        document["rendered_pages"] = json!([]);
-                        document["render_error"] =
-                            json!({"code":error.code,"message":error.message});
-                        content.push(ContentBlock::text(format!("{path}: {}", error.message)));
-                        break;
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        }
-        documents.push(document);
+        documents.push(json!({"path":path,"counts":counts,"warnings":view.warnings}));
+        inputs.push(bytes);
     }
-    check_cancelled(cancel)?;
     let data = if multiple {
         json!({"paths":paths,"documents":documents})
     } else {
@@ -433,13 +401,82 @@ fn compute_view(
     };
     let mut result = CallToolResult::structured(data);
     result.content = content;
-    if serde_json::to_vec(&result).map_err(engine)?.len() > IMAGE_LIMIT {
-        return Err(Failure::new(
+    // Include JSON escaping, labels, warnings and metadata, not just PNG bytes.
+    check_result_size(&result)?;
+    let mut content_at = 0;
+    for (index, (path, bytes)) in paths.iter().zip(inputs).enumerate() {
+        check_cancelled(cancel)?;
+        content_at += 1; // Keep each document's images immediately after its text.
+        if let Some(pages) = pages {
+            result_document(&mut result, multiple, index)["rendered_pages"] = json!([]);
+            // Preserve the renderer's ascending, deduplicated selection semantics.
+            for page in pages.iter().copied().collect::<BTreeSet<_>>() {
+                check_cancelled(cancel)?;
+                match source.render(&bytes, &[page], dpi) {
+                    Ok(rendered) => {
+                        check_cancelled(cancel)?;
+                        for (page, png) in rendered.report.pages.iter().zip(rendered.pngs) {
+                            result_document(&mut result, multiple, index)["rendered_pages"]
+                                .as_array_mut()
+                                .expect("page array")
+                                .push(json!(page.number));
+                            // A label attributes images even in clients ignoring metadata.
+                            result.content.insert(
+                                content_at,
+                                ContentBlock::text(format!(
+                                    "{path}, page {} ({dpi} DPI, Word revisions)",
+                                    page.number
+                                )),
+                            );
+                            result.content.insert(
+                                content_at + 1,
+                                ContentBlock::image(
+                                    base64::engine::general_purpose::STANDARD.encode(png),
+                                    "image/png",
+                                ),
+                            );
+                            content_at += 2;
+                            check_result_size(&result)?;
+                        }
+                    }
+                    Err(error) if error.code == "FONT_UNAVAILABLE" => {
+                        result_document(&mut result, multiple, index)["render_error"] =
+                            json!({"code":error.code,"message":error.message});
+                        result.content.insert(
+                            content_at,
+                            ContentBlock::text(format!("{path}: {}", error.message)),
+                        );
+                        content_at += 1;
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        check_result_size(&result)?;
+    }
+    check_cancelled(cancel)?;
+    Ok(result)
+}
+
+fn result_document(result: &mut CallToolResult, multiple: bool, index: usize) -> &mut Value {
+    let data = result.structured_content.as_mut().expect("view metadata");
+    if multiple {
+        &mut data["documents"][index]
+    } else {
+        data
+    }
+}
+
+fn check_result_size(result: &CallToolResult) -> Result<()> {
+    if serde_json::to_vec(result).map_err(engine)?.len() > IMAGE_LIMIT {
+        Err(Failure::new(
             "TOO_LARGE",
             "shown result exceeds 8 MiB; request fewer pages or a lower dpi",
-        ));
+        ))
+    } else {
+        Ok(())
     }
-    Ok(result)
 }
 
 struct Definition<'a> {
@@ -597,6 +634,8 @@ mod tests {
         renders: Vec<Vec<usize>>,
         cancel_document: Option<CancellationToken>,
         cancel_page: Option<CancellationToken>,
+        markup_lengths: Vec<usize>,
+        png_bytes: usize,
     }
 
     impl ViewSource for MemorySource {
@@ -609,7 +648,12 @@ mod tests {
                 bytes: vec![],
                 counts: json!({"inserted":0,"deleted":0,"moved":0,"formatted":0}),
                 view: markdown::ReadView {
-                    markdown: "hello".into(),
+                    markdown: "x".repeat(
+                        self.markup_lengths
+                            .get(self.reads.len() - 1)
+                            .copied()
+                            .unwrap_or(5),
+                    ),
                     ..Default::default()
                 },
             })
@@ -627,7 +671,7 @@ mod tests {
             }
             Ok(convert::Rendered {
                 pdf: None,
-                pngs: pages.iter().map(|_| vec![0]).collect(),
+                pngs: pages.iter().map(|_| vec![0; self.png_bytes]).collect(),
                 report: convert::RenderReport {
                     page_count: pages.len(),
                     document_pages: 5,
@@ -642,6 +686,72 @@ mod tests {
                     fonts: vec![],
                 },
             })
+        }
+    }
+
+    #[test]
+    fn mcp_ui_markup_overflow_first_document_stops_reads() {
+        let mut source = MemorySource {
+            markup_lengths: vec![2 * 1024 * 1024 + 1],
+            ..Default::default()
+        };
+        let result = compute_view(
+            &mut source,
+            &["a.docx".into(), "b.docx".into(), "c.docx".into()],
+            true,
+            Some(&[1]),
+            96,
+            &CancellationToken::new(),
+        );
+        assert_eq!(result.unwrap_err().code, "TOO_LARGE");
+        assert_eq!(source.reads, ["a.docx"]);
+        assert!(source.renders.is_empty());
+    }
+
+    #[test]
+    fn mcp_ui_markup_overflow_is_cumulative_and_precedes_all_rendering() {
+        let mut source = MemorySource {
+            markup_lengths: vec![1024 * 1024, 1024 * 1024 + 1, 5],
+            ..Default::default()
+        };
+        let result = compute_view(
+            &mut source,
+            &["a.docx".into(), "b.docx".into(), "c.docx".into()],
+            true,
+            Some(&[1]),
+            96,
+            &CancellationToken::new(),
+        );
+        assert_eq!(result.unwrap_err().code, "TOO_LARGE");
+        assert_eq!(source.reads, ["a.docx", "b.docx"]);
+        assert!(
+            source.renders.is_empty(),
+            "no pages may render before the whole markup budget is admitted"
+        );
+    }
+
+    #[test]
+    fn mcp_ui_result_overflow_stops_at_the_encoded_page() {
+        // 3 MiB encodes to 4 MiB: two images plus JSON exceed the cap.
+        // 6 MiB encodes to 8 MiB: even the first image plus JSON exceeds it.
+        for (png_bytes, expected_pages) in [
+            (3 * 1024 * 1024, vec![vec![1], vec![2]]),
+            (6 * 1024 * 1024, vec![vec![1]]),
+        ] {
+            let mut source = MemorySource {
+                png_bytes,
+                ..Default::default()
+            };
+            let result = compute_view(
+                &mut source,
+                &["a.docx".into()],
+                false,
+                Some(&[1, 2, 3]),
+                96,
+                &CancellationToken::new(),
+            );
+            assert_eq!(result.unwrap_err().code, "TOO_LARGE");
+            assert_eq!(source.renders, expected_pages);
         }
     }
 
