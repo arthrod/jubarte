@@ -29,13 +29,14 @@ legacy `.doc` is converted to `.docx` first (see
    Fall back to a `jubarte` on `PATH` only when the bundled file is absent.
 2. **Served over MCP by the jubarte server.** Use that server's tools, never
    a shell: `docx_read`, `docx_edit_plan`, `docx_compare`, `docx_accept`,
-   `docx_reject`, `docx_changes`, `docx_comments`, `docx_validate`,
+   `docx_reject`, `docx_changes`, `docx_comments_list`, `docx_comments`,
+   `docx_validate`,
    `docx_convert`, `docx_diff`, `docx_scrub`, `docx_capabilities`,
    `docx_doctor`. Each tool's input schema (from `tools/list`) is
    authoritative; where a name below differs, the schema wins. Path
    arguments are relative to the server's `--root`. For example, reading
    one paragraph is the `docx_read` tool with
-   `{"file": "contract.docx", "paragraphs": "p12"}` (exact fields per the
+   `{"file": "contract.docx", "range": "p12"}` (exact fields per the
    live schema). The reference files below are read from the same server
    (`skill://jubarte/references/commands.md`,
    `skill://jubarte/references/edit-plans.md`,
@@ -59,7 +60,7 @@ New documents come from jubarte's own Markdown-to-DOCX conversion
 `--reference-doc house.docx`); see [New documents](references/markdown-dialect.md#new-documents).
 No Python, npm, uvx, pandoc, LibreOffice, or docx-js is required.
 
-| Task | Command |
+| Task | Command or MCP tool |
 |---|---|
 | Read | `jubarte read file.docx` (Markdown with `<!-- pN -->` ids); `jubarte read file.docx --json` for data |
 | Edit (tracked changes + comments) | `jubarte edit file.docx --plan plan.json --out-dir review` |
@@ -70,7 +71,9 @@ No Python, npm, uvx, pandoc, LibreOffice, or docx-js is required.
 | Page count and text | `jubarte convert file.docx -o pages.png --report pages.json` |
 | Compare two versions | `jubarte compare a.docx b.docx` (agent view) or `-o redline.docx` |
 | Clean copy of a redline | `jubarte accept redline.docx -o clean.docx` (or `reject`) |
-| List changes or comments | `jubarte changes file.docx`, `jubarte comments file.docx` |
+| List changes | `jubarte changes file.docx --author "Name"`; MCP: `docx_changes` with optional `author` array |
+| List comments | `jubarte comments file.docx --author "Name" --latest`; MCP: read-only `docx_comments_list` with optional `author` and `latest` |
+| Add, reply to, or resolve comments over MCP | `docx_comments` with `action` (`add`, `reply`, `resolve`), new `out`, and `author`; reply/resolve accept listing `ref` (`cN`), numeric `id`, or its string as `comment_id` |
 | Will Word open it, is every edit tracked | `jubarte validate redline.docx --original file.docx --author "Name"` |
 | What can this build do | `jubarte capabilities` (`--json` for the manifest) |
 | What can this build draw with | `jubarte doctor` (`--json`): fonts compiled in, folders searched, substitutes found or missing; slim renders without a face exit 1 with `FONT_UNAVAILABLE` |

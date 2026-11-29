@@ -13,6 +13,7 @@ const NAMES: &[&str] = &[
     "docx_reject",
     "docx_changes",
     "docx_comments",
+    "docx_comments_list",
     "docx_validate",
     "docx_convert",
     "docx_diff",
@@ -143,13 +144,14 @@ fn mcp_tools_list_has_schemas_and_annotations() {
             *name,
             "docx_read"
                 | "docx_changes"
+                | "docx_comments_list"
                 | "docx_validate"
                 | "docx_diff"
                 | "docx_capabilities"
                 | "docx_doctor"
         );
         assert_eq!(tool["annotations"]["readOnlyHint"], read_only);
-        assert!(tool["annotations"]["idempotentHint"].is_boolean());
+        assert_eq!(tool["annotations"]["idempotentHint"], true);
     }
     server.eof();
 }
@@ -345,7 +347,11 @@ fn mcp_tools_resolution_and_lists_cli_parity() {
         ],
     );
     for command in ["changes", "comments", "validate"] {
-        let name = format!("docx_{command}");
+        let name = if command == "comments" {
+            "docx_comments_list".to_string()
+        } else {
+            format!("docx_{command}")
+        };
         let got = ok(&mut server, &name, json!({"file":"r.docx"}));
         assert_eq!(got, jsonl(&cli(&server, &[command, "r.docx", "--json"])));
         refused(
@@ -564,8 +570,8 @@ fn mcp_tools_comments_mutations_cli_parity() {
     }
     let got = ok(
         &mut server,
-        "docx_comments",
-        json!({"file":"resolved.docx","action":"list"}),
+        "docx_comments_list",
+        json!({"file":"resolved.docx"}),
     );
     assert_eq!(
         got,
@@ -755,8 +761,8 @@ fn mcp_tools_comments_omitted_datetime_is_now() {
     );
     let comments = ok(
         &mut server,
-        "docx_comments",
-        json!({"file":"reply.docx","action":"list"}),
+        "docx_comments_list",
+        json!({"file":"reply.docx"}),
     );
     server.eof();
     let comments = comments.as_array().unwrap();
@@ -1134,5 +1140,283 @@ fn mcp_tools_invalid_options_write_nothing() {
     for out in ["refused.docx", "refused.pdf"] {
         assert!(!server._root.path().join(out).exists());
     }
+    server.eof();
+}
+
+#[test]
+fn mcp_tools_changes_author_cli_parity() {
+    let mut server = fixture();
+    for (input, output, author, find, replacement) in [
+        ("a.docx", "ann.docx", "Ann", "30", "45"),
+        ("ann.docx", "both.docx", "Bob", "Payment", "Invoice"),
+    ] {
+        let p = json!({"schema_version":1,"source_sha256":jubarte::inspect::source_sha256(&bytes(&server,input)),"author":author,"date":DATE,"existing_revisions":"keep","operations":[{"kind":"replace","paragraph":"p0","find":find,"replacement":replacement}]});
+        std::fs::write(server._root.path().join("authors.json"), p.to_string()).unwrap();
+        cli(
+            &server,
+            &["edit", input, "--plan", "authors.json", "-o", output],
+        );
+    }
+    let all = jsonl(&cli(&server, &["changes", "both.docx", "--json"]));
+    for author in ["Ann", "Bob"] {
+        assert!(
+            all.as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["author"] == author)
+        );
+    }
+    for authors in [
+        vec!["Ann"],
+        vec!["Bob"],
+        vec!["Ann", "Bob"],
+        vec!["Missing"],
+        vec!["ann"],
+        vec![],
+    ] {
+        let mut args = vec!["changes", "both.docx", "--json"];
+        for author in &authors {
+            args.extend(["--author", author]);
+        }
+        let expected = jsonl(&cli(&server, &args));
+        let got = ok(
+            &mut server,
+            "docx_changes",
+            json!({"file":"both.docx","author":authors}),
+        );
+        assert_eq!(got, expected, "{authors:?}");
+    }
+    assert_eq!(
+        ok(&mut server, "docx_changes", json!({"file":"both.docx"})),
+        all
+    );
+    let list = server.request(&modern("tools/list", "2026-07-28"));
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "docx_changes")
+        .unwrap();
+    let validator = jsonschema::validator_for(&tool["inputSchema"]).unwrap();
+    assert!(validator.is_valid(&json!({"file":"both.docx","author":["Ann","Bob"]})));
+    assert!(!validator.is_valid(&json!({"file":"both.docx","author":"Ann"})));
+    server.eof();
+}
+
+fn comment_thread(server: &Server) {
+    for (input, output, author, date, operation) in [
+        (
+            "a.docx",
+            "comment.docx",
+            "Ann",
+            DATE,
+            json!({"kind":"comment","paragraph":"p0","find":"30","text":"Review"}),
+        ),
+        (
+            "comment.docx",
+            "thread.docx",
+            "Bob",
+            "2026-01-02T00:00:00Z",
+            json!({"kind":"reply_comment","comment_id":"c0","text":"Agreed"}),
+        ),
+    ] {
+        let p = json!({"schema_version":1,"source_sha256":jubarte::inspect::source_sha256(&bytes(server,input)),"author":author,"date":date,"existing_revisions":"keep","operations":[operation]});
+        std::fs::write(server._root.path().join("thread.json"), p.to_string()).unwrap();
+        cli(
+            server,
+            &["edit", input, "--plan", "thread.json", "-o", output],
+        );
+    }
+}
+
+#[test]
+fn mcp_tools_comments_latest_cli_parity() {
+    let mut server = fixture();
+    comment_thread(&server);
+    let all = jsonl(&cli(&server, &["comments", "thread.docx", "--json"]));
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    for latest in [true, false] {
+        for author in [None, Some("Ann"), Some("Bob"), Some("Missing")] {
+            let mut args = vec!["comments", "thread.docx", "--json"];
+            if latest {
+                args.push("--latest");
+            }
+            if let Some(author) = author {
+                args.extend(["--author", author]);
+            }
+            let expected = jsonl(&cli(&server, &args));
+            if latest && author.is_none() {
+                assert_eq!(expected.as_array().unwrap().len(), 1);
+                assert_eq!(expected[0]["author"], "Bob");
+            }
+            let got = ok(
+                &mut server,
+                "docx_comments_list",
+                json!({"file":"thread.docx","latest":latest,"author":author}),
+            );
+            assert_eq!(got, expected, "latest={latest} author={author:?}");
+        }
+    }
+    assert_eq!(
+        ok(
+            &mut server,
+            "docx_comments_list",
+            json!({"file":"thread.docx"})
+        ),
+        all
+    );
+    server.eof();
+}
+
+#[test]
+fn mcp_tools_comment_ids_cli_parity() {
+    let mut server = fixture();
+    comment_thread(&server);
+    let listed = ok(
+        &mut server,
+        "docx_comments_list",
+        json!({"file":"thread.docx"}),
+    );
+    assert_eq!(
+        listed,
+        jsonl(&cli(&server, &["comments", "thread.docx", "--json"]))
+    );
+    for record in listed.as_array().unwrap() {
+        for (index, id) in [
+            record["id"].clone(),
+            json!(record["id"].to_string()),
+            record["ref"].clone(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for action in ["reply", "resolve"] {
+                let out = format!("{action}-{}-{index}.docx", record["id"]);
+                let oracle = format!("cli-{out}");
+                let mut operation =
+                    json!({"kind":format!("{action}_comment"),"comment_id":record["ref"]});
+                if action == "reply" {
+                    operation["text"] = json!("Agreed");
+                }
+                let p = json!({"schema_version":1,"source_sha256":jubarte::inspect::source_sha256(&bytes(&server,"thread.docx")),"author":"Legal","date":DATE,"existing_revisions":"keep","operations":[operation]});
+                std::fs::write(server._root.path().join("id-plan.json"), p.to_string()).unwrap();
+                cli(
+                    &server,
+                    &[
+                        "edit",
+                        "thread.docx",
+                        "--plan",
+                        "id-plan.json",
+                        "-o",
+                        &oracle,
+                    ],
+                );
+                let mut args = json!({"file":"thread.docx","out":out,"action":action,"author":"Legal","datetime":DATE,"comment_id":id});
+                if action == "reply" {
+                    args["text"] = json!("Agreed");
+                }
+                ok(&mut server, "docx_comments", args);
+                assert_eq!(bytes(&server, &out), bytes(&server, &oracle));
+            }
+        }
+    }
+    for id in [json!(-1), json!(4294967296_u64), json!(0.5), json!(true)] {
+        refused(
+            &mut server,
+            "docx_comments",
+            json!({"file":"thread.docx","action":"resolve","out":"invalid-id.docx","author":"Legal","comment_id":id}),
+            "INVALID_ARGUMENT",
+        );
+        assert!(!server._root.path().join("invalid-id.docx").exists());
+    }
+    server.eof();
+}
+
+#[test]
+fn mcp_tools_comment_list_schema_requires_ref() {
+    let mut server = fixture();
+    comment_thread(&server);
+    let result = call(
+        &mut server,
+        "docx_comments_list",
+        json!({"file":"thread.docx"}),
+    );
+    let list = server.request(&modern("tools/list", "2026-07-28"));
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "docx_comments_list")
+        .unwrap();
+    let mut missing_ref = result["structuredContent"].clone();
+    missing_ref["data"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("ref");
+    assert!(
+        !jsonschema::validator_for(&tool["outputSchema"])
+            .unwrap()
+            .is_valid(&missing_ref),
+        "comment records must require ref"
+    );
+    assert!(tool["description"].as_str().unwrap().contains("cN"));
+    server.eof();
+}
+
+#[test]
+fn mcp_tools_comments_list_is_read_only_cli_parity() {
+    let mut server = fixture();
+    comment_thread(&server);
+    let before = bytes(&server, "thread.docx");
+    let expected = jsonl(&cli(
+        &server,
+        &[
+            "comments",
+            "thread.docx",
+            "--json",
+            "--author",
+            "Ann",
+            "--latest",
+        ],
+    ));
+    for _ in 0..2 {
+        let result = call(
+            &mut server,
+            "docx_comments_list",
+            json!({"file":"thread.docx","author":"Ann","latest":true}),
+        );
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["structuredContent"]["outputs"], json!([]));
+        assert_eq!(result["structuredContent"]["data"], expected);
+        assert_eq!(bytes(&server, "thread.docx"), before);
+    }
+    let list = server.request(&modern("tools/list", "2026-07-28"));
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let reader = tools
+        .iter()
+        .find(|t| t["name"] == "docx_comments_list")
+        .unwrap();
+    let writer = tools.iter().find(|t| t["name"] == "docx_comments").unwrap();
+    assert_eq!(reader["annotations"]["readOnlyHint"], true);
+    assert_eq!(reader["annotations"]["idempotentHint"], true);
+    assert_eq!(writer["annotations"]["readOnlyHint"], false);
+    let reader_schema = jsonschema::validator_for(&reader["inputSchema"]).unwrap();
+    let writer_schema = jsonschema::validator_for(&writer["inputSchema"]).unwrap();
+    for args in [
+        json!({"file":"thread.docx","out":"no.docx"}),
+        json!({"file":"thread.docx","action":"add","text":"Review"}),
+    ] {
+        assert!(!reader_schema.is_valid(&args));
+        refused(&mut server, "docx_comments_list", args, "INVALID_ARGUMENT");
+    }
+    for args in [
+        json!({"file":"thread.docx"}),
+        json!({"file":"thread.docx","action":"list"}),
+        json!({"file":"thread.docx","action":"resolve","out":"no.docx","author":"Ann","comment_id":0,"latest":true}),
+    ] {
+        assert!(!writer_schema.is_valid(&args));
+        refused(&mut server, "docx_comments", args, "INVALID_ARGUMENT");
+    }
+    assert!(!server._root.path().join("no.docx").exists());
     server.eof();
 }
