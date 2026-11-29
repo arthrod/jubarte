@@ -10,6 +10,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+import consolePipe from "vite-plugin-console-pipe";
 import { viteSingleFile } from "vite-plugin-singlefile";
 import consolePipe from "vite-plugin-console-pipe";
 

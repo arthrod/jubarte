@@ -63,6 +63,22 @@ function wordList(data, context) {
   if (Number.isInteger(p.level) && p.level >= 0) out.depth = p.level + 1;
   return out;
 }
+// A break-only directive can precede a paragraph's own ID. Keep its change
+// metadata until the selected view decides whether that break survives (#134).
+function paragraphPageBreaks(data) {
+  const properties = (data.directives || [])
+    .filter((d) => d.type === "paragraph")
+    .map((d) => d.properties)
+    .filter((p) => p?.pageBreak);
+  return properties.length
+    ? properties
+    : data.paragraphProperties?.pageBreak
+      ? [data.paragraphProperties]
+      : [];
+}
+const breakVisible = (p, mode) =>
+  !(mode === "accepted" && p.pageBreakChange?.change === "del") &&
+  !(mode === "original" && p.pageBreakChange?.change === "ins");
 export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGeometry(result)) {
   const sections = resolveSections(result);
   // Section page setups are complete; an omitted setup refers to the first
@@ -216,6 +232,7 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
       let line = 0;
       let current = [];
       let anchor = pos + 1;
+      const pageBreaks = paragraphPageBreaks(data);
       const push = () => {
         const id = `block-${pos}-${line++}`;
         blocks.push({
@@ -225,10 +242,16 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
             manualPageBreakBefore:
               line === 1 &&
               !!(
-                data.paragraphProperties?.pageBreak ||
+                pageBreaks.some((p) => breakVisible(p, mode)) ||
                 data.pageBreakBefore ||
                 data.documentStyle?.pageBreakBefore
               ),
+            pageBreakChanges:
+              mode === "tracked"
+                ? pageBreaks.flatMap((p) =>
+                    (p.revisions || []).filter((r) => r.type === "page-break"),
+                  )
+                : [],
             keepWithNext: !!level || !!data.documentStyle?.keepNext,
             keepLines: !!data.documentStyle?.keepLines,
             spacing,
@@ -942,6 +965,34 @@ function inReadingOrder(...groups) {
     .sort((a, b) => a.el.props.style.top - b.el.props.style.top || a.i - b.i)
     .map((x) => x.el);
 }
+function renderPageBreakChanges(changes) {
+  if (!changes?.length) return null;
+  const label = changes
+    .map(
+      (change) =>
+        `Page break ${change.change === "ins" ? "inserted" : "deleted"} · ${change.tags.map((tag) => tag.raw).join("; ")}`,
+    )
+    .join(" / ");
+  return h(
+    "span",
+    {
+      className: "paged-page-break-change",
+      title: label,
+      style: {
+        position: "absolute",
+        top: -20,
+        maxWidth: "100%",
+        whiteSpace: "nowrap",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+        font: "12px var(--sans, sans-serif)",
+        lineHeight: "16px",
+        color: "var(--muted)",
+      },
+    },
+    label,
+  );
+}
 function PagedDocument({ result, composed, onSelect }) {
   const { layout, snapshot } = composed;
   const geom = getPageLayoutGeometry(layout),
@@ -1008,6 +1059,7 @@ function PagedDocument({ result, composed, onSelect }) {
               },
             },
             ...(first && b?.attrs.first ? aliasEls(data.aliases, anchorIds) : []),
+            first && b?.attrs.first ? renderPageBreakChanges(b.attrs.pageBreakChanges) : null,
             first && b?.attrs.first && context.list && context.marker
               ? h(
                   "span",

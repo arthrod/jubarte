@@ -11,6 +11,8 @@ export default defineConfig({
     include: ["src/**/*.test.js"],
     coverage: {
       provider: "v8",
+      include: ["src/**/*.js", "reader/*.{js,mjs}"],
+      exclude: ["**/*.test.*"],
       reportOnFailure: true,
       reportsDirectory: process.env.JUBARTE_COVERAGE_DIR || "../.scratch/mcp-ui-coverage",
       reporter: ["text", "json-summary"],

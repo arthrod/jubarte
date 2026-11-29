@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "test": "vitest run --coverage && node --test --experimental-test-coverage --test-coverage-exclude='**/*.test.mjs' --test-coverage-exclude='**/vendor/**' reader/*.test.mjs",
+    "test": "vitest run --coverage && node --experimental-test-coverage --test-coverage-include='reader/*' --test-coverage-exclude='**/*.test.mjs' --test-coverage-exclude='**/vendor/**' --test reader/*.test.mjs",
     "dev": "vite --host 127.0.0.1",
     "e2e": "node --test --experimental-test-coverage e2e/*.e2e.mjs",
     "e2e:line-box": "node --test --experimental-test-coverage e2e/line-box.e2e.mjs"
@@ -46,7 +46,7 @@
     "jsdom": "26.1.0",
     "playwright": "1.65.1",
     "vite": "7.3.5",
-    "vite-plugin-console-pipe": "^2.1.0",
+    "vite-plugin-console-pipe": "2.1.0",
     "vite-plugin-singlefile": "2.3.4",
     "vitest": "5.1.1"
   },
