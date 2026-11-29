@@ -268,9 +268,18 @@ the error is what you initially thought because we get this wrong routinely.
   name. In a batch, one document that hangs Word fails its neighbours too.
 - `word_pdf.py` answers Word's repair prompt with No, so a repairable file
   already fails there ("document loaded empty") and scores zero.
-- The ooxml validator is `tools/validate-docx` (OpenXmlValidator, Office
-  2019); run its build, `tools/validate-docx/bin/Release/net8.0/validate-docx
-  FILE`. Its silence is a pass only if it exits 0.
+- The ooxml validator is docx-validate (jandira-tech/docx-validate), checked
+  out beside this repository as `../docx-validate`: run `pnpm install` there
+  once, then `node ../docx-validate/dist/cli.mjs --strict FILE` (`--json` for
+  a machine report, `--verify-word` to have Word open the file too). It passes
+  only when it exits 0 and prints "All validations PASSED!". Always use it;
+  `tools/validate-docx` (the .NET OpenXmlValidator) stays only as the engine
+  behind the Ring-2 ratchet scripts (`scripts/redline-sweep.sh --validate`,
+  `scripts/lane_validity.py`, `tools/validity_baseline.tsv`), whose keys are
+  its error ids.
+- Validate the inputs too. A finding the inputs already carry (a missing
+  `TableNormal`, paragraphs without `w14:paraId`) is the source's, not the
+  redline's; compare the counts before calling it a regression.
 - `jubarte debug FILE` triages what the validator misses; `jubarte debug
   OLD NEW` prints only what changed between two builds, and `jubarte debug
   diff A B [C …]` compares packages element by element (styles by name,
