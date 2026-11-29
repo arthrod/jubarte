@@ -1,7 +1,7 @@
 # Release-chain security: minimum plan (SC1–SC4)
 
 Date: 2026-11-25. Basis: `main` at f4766d707, plus the live settings of jandira-tech/jubarte read with `gh api` today.
-Status: **local only**. Do not push and do not file public issues until Arthur decides on disclosure (see §6).
+Status: Arthur decided 2026-11-29: **public issues**, and **`'self-hosted'` stays the first-option fallback** (SC2 is an accepted, documented risk; no runner-default change).
 
 This plan is the smallest set of changes that closes the four release-chain findings. It replaces Tasks 2 and 3 of `PLAN.md` for these items. F11 and F12 (the updater decoy and its size cap) stay in Task 3 as hardening. They are not in the minimum: once signatures are enforced, a decoy or swapped archive fails the signature check anyway.
 
@@ -40,11 +40,11 @@ Today `jubarte self-update` installs whatever archive the latest GitHub release 
 ## 3. Order and why
 
 ```
-L1  sec/01-verifier-tests     SC5        (code only; no secrets)
-L2  sec/02-ci-hygiene         SC3, SC2   (must merge BEFORE the key exists)
-L3  sec/03-pin-build-inputs   SC4        (before the first signed release)
---  Arthur: key + environment (A1–A6)    SC6, SC1 prerequisites
-L4  sec/04-enforce-signatures SC1        (needs the public key from A4)
+L1  sec/01-verifier-tests     SC5  #2557       (code only; no secrets)
+L2  sec/02-ci-hygiene         SC3  #2558       (must merge BEFORE the key exists)
+L3  sec/03-pin-build-inputs   SC4  #2559       (before the first signed release)
+--  Arthur: key + environment (A1–A6)    SC6, SC1 prerequisites  #2560
+L4  sec/04-enforce-signatures SC1  #2561       (needs the public key from A4)
 --  Release 0.21.0, then verify          (the only CI wait)
 ```
 
@@ -92,7 +92,7 @@ There is no CI wait except after the release.
 - [ ] **AC2:** The fixtures come from the real CLI. Measure: `scripts/make_zipsign_fixtures.sh .scratch/zs && zipsign verify tar .scratch/zs/signed.tar.gz .scratch/zs/test.pub` exits 0, and the same command on `tampered.tar.gz` exits non-zero. This is an independent check that the fixtures mean what the tests claim.
 - [ ] **AC3:** The tests in AC1 must fail if verification is broken. Measure: temporarily make `verify_signature` return `Ok(())` and run AC1. At least 4 tests must fail. Revert the change afterwards; the reviewer runs this.
 
-### L2 · `sec/02-ci-hygiene`: keep the key away from untrusted code, and remove the self-hosted default (SC3, SC2)
+### L2 · `sec/02-ci-hygiene`: keep the key away from untrusted code (SC3)
 
 **Change.**
 - `release.yml` "Sign archives":
@@ -107,12 +107,13 @@ There is no CI wait except after the release.
   - the GitHub-release job then `needs: sign`.
 
   This lets the key be an environment secret on `signing` with a required reviewer (A2). The `release` job keeps its "no environment claim" property, and `signing`'s claim does not match any registry's trusted publisher (those are bound to `release`).
-- Replace every `vars.LINUX_RUNNER || 'self-hosted'` with `vars.LINUX_RUNNER || 'ubuntu-latest'`. This covers 27 places across ci, docs, security and release, including the mbx condition at `release.yml:511`. After this, self-hosted is an explicit opt-in by setting the variable, not the default a fork inherits.
+- The `vars.LINUX_RUNNER || 'self-hosted'` fallback stays as it is in all 27 places (Arthur, 2026-11-29). The new `sign` job runs on `ubuntu-latest`, hard-coded, like the existing GitHub-release job (`release.yml:316`): the job that holds the key is never on a persistent box.
+- Record SC2 as an accepted risk in `docs/maintainers/` (one paragraph): the fallback sends every job, fork PRs included, to a `self-hosted` label when `LINUX_RUNNER` is unset; what keeps fork code off such a runner is the fork-PR approval policy `all_external_contributors`, which must stay.
 
 **Acceptance criteria.**
 - [ ] **AC1:** No step that runs `cargo install` or `cargo build` can see a secret. Measure: `uv run --with pyyaml scripts/ci_policy.py secrets-in-build .github/workflows`. It exits 1 on `main`, naming `release.yml` "Sign archives", and 0 after the change. The script flags any step whose `env` references `secrets.*` and whose `run` contains `cargo install`, `cargo build`, `pip install`, `uv pip` or `pnpm install`.
 - [ ] **AC2:** `ZIPSIGN_PRIVATE_KEY` is referenced in exactly one job, and that job has `environment: signing`. Measure: `ci_policy.py secret-scope ZIPSIGN_PRIVATE_KEY signing` exits 0.
-- [ ] **AC3:** `rg -c "'self-hosted'" .github/workflows` totals 0 (27 on `main`).
+- [ ] **AC3:** The `sign` job never lands on a self-hosted runner. Measure: `ci_policy.py runs-on .github/workflows/release.yml sign` prints `ubuntu-latest`, and `rg -c "'self-hosted'" .github/workflows` still totals 27 (unchanged, by decision).
 - [ ] **AC4:** `actionlint` exits 0.
 - [ ] **AC5:** Signing works end to end without CI. Measure: `scripts/sign_archives.sh` with a throwaway key generated into `.scratch/sig/`, over a dummy tar.gz and zip, then `zipsign verify` on both, exits 0. Tamper with one byte and it must fail.
 
@@ -180,7 +181,7 @@ After L4 merges: cut 0.21.0 with `scripts/release.sh`, approve `signing` and `re
 
 ---
 
-## 6. Decision for Arthur: disclosure route
+## 6. Disclosure route (decided: public issues, 2026-11-29)
 
 - **Option A, public issues as usual** (your "issues are the method" rule). This is reasonable here because every finding is already readable in public code (C4). The cost is that it advertises the window until 0.21.0 ships.
 - **Option B, a private GitHub security advisory** (GHSA draft on jandira-tech/jubarte) for SC1, SC5 and SC6, with public issues for SC2–SC4. This follows the usual convention and lets you publish after 0.21.0. The cost is that it breaks the `@coderabbitai plan` flow for those three, because CodeRabbit does not see draft advisories.
@@ -195,7 +196,8 @@ My recommendation is **B for SC1/SC5/SC6 and A for the rest**, but the gain over
 - Digest pins for the smoke-test images: they never ship.
 - Moving off `cargo install zipsign` (for example, to a pinned release binary with a checksum): L2 already denies it the key, so the remaining risk is a broken signature, which L2 AC5 and L4 AC4 catch.
 - Sigstore/cosign, or a second signature over `SHA256SUMS`: worthwhile later, not needed to close SC1.
-- Raising the fork-PR approval policy on arthrod/jubarte (`first_time_contributors`): it has no runners and no secrets, and after L2 its jobs default to hosted runners.
+- Changing the `'self-hosted'` fallback (SC2): kept by decision; see L2's accepted-risk note.
+- Raising the fork-PR approval policy on arthrod/jubarte (`first_time_contributors`): it has no runners and no secrets.
 
 ## 8. Effort
 
