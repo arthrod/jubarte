@@ -192,7 +192,7 @@ fn unknown(legacy: bool) {
         for uri in [
             "skill://missing/SKILL.md",
             "skill://jubarte/missing.md",
-            "ui://jubarte/document.html",
+            "ui://jubarte/missing.html",
             "skill://jubarte/../SKILL.md",
             "skill://jubarte/%2e%2e/SKILL.md",
             "file:///etc/passwd",
@@ -205,6 +205,8 @@ fn unknown(legacy: bool) {
     }
     for (method, uri) in [
         ("resources/read", ROOT),
+        ("skills/get", "ui://jubarte/document.html"),
+        ("resources/directory/read", "ui://jubarte/document.html"),
         ("resources/directory/read", SKILL),
         ("skills/get", "skill://jubarte/references/commands.md"),
     ] {

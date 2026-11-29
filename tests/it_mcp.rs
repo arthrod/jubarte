@@ -152,7 +152,7 @@ fn mcp_protocol_discover_and_direct_requests() {
         if key == "tools" {
             assert_eq!(response["result"][key].as_array().unwrap().len(), 13);
         } else {
-            assert_eq!(response["result"][key], json!([]));
+            assert_eq!(response["result"][key].as_array().unwrap().len(), 1);
         }
     }
     server.eof();
@@ -397,3 +397,6 @@ mod tools;
 
 #[path = "mcp/skills.rs"]
 mod skills;
+
+#[path = "mcp/ui.rs"]
+mod ui;

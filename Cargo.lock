@@ -1846,6 +1846,8 @@ dependencies = [
 name = "jubarte-mcp"
 version = "0.20.0"
 dependencies = [
+ "base64 0.23.1",
+ "flate2",
  "jubarte-doc",
  "jubarte-edit",
  "jubarte-render",

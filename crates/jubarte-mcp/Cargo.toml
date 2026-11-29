@@ -16,7 +16,7 @@ description = "The jubarte engine's stdio Model Context Protocol adapter"
 readme = "README.md"
 keywords = ["docx", "mcp", "word"]
 categories = ["text-processing"]
-include = ["/src/**", "/build.rs", "/skill/jubarte/**", "/README.md", "/LICENSE", "/NOTICE"]
+include = ["/src/**", "/assets/**", "/build.rs", "/skill/jubarte/**", "/README.md", "/LICENSE", "/NOTICE", "/THIRD_PARTY_NOTICES.md"]
 
 [lib]
 name = "jubarte_mcp"
@@ -25,6 +25,8 @@ name = "jubarte_mcp"
 workspace = true
 
 [dependencies]
+flate2 = { workspace = true }
+base64 = { workspace = true }
 rmcp = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros"] }
 jubarte-edit = { workspace = true, features = ["render"] }

@@ -34,6 +34,16 @@ struct Server {
 }
 
 impl ServerHandler for Server {
+    async fn list_resources(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        Ok(rmcp::model::ListResourcesResult::with_all_items(vec![
+            ui::resource(),
+        ]))
+    }
+
     async fn list_skills(
         &self,
         _: Option<rmcp::model::PaginatedRequestParams>,
@@ -55,7 +65,11 @@ impl ServerHandler for Server {
         request: rmcp::model::ReadResourceRequestParams,
         _: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
-        skills::read(&request.uri).map(Into::into)
+        if request.uri == ui::URI {
+            ui::read().map(Into::into)
+        } else {
+            skills::read(&request.uri).map(Into::into)
+        }
     }
 
     async fn read_resource_directory(
@@ -101,6 +115,10 @@ impl ServerHandler for Server {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
+                .enable_extensions_with(std::collections::BTreeMap::from([(
+                    "io.modelcontextprotocol/ui".into(),
+                    serde_json::json!({"mimeTypes":["text/html;profile=mcp-app"]}).as_object().unwrap().clone(),
+                )]))
                 .enable_skills_with_directory_read()
                 .build(),
         )
@@ -178,3 +196,5 @@ pub mod confinement;
 mod tools;
 
 mod skills;
+
+mod ui;
