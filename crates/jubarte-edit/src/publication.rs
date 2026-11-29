@@ -418,6 +418,16 @@ fn validate_relative(path: &Path) -> io::Result<()> {
     validate_relative_policy(path, true)
 }
 
+// Windows and APFS limit components in UTF-16 units; Unix byte-oriented
+// filesystems use bytes. Export names retain the stricter portable byte bound.
+fn component_units(part: &str, export: bool) -> usize {
+    if !export && cfg!(any(windows, target_os = "macos")) {
+        part.encode_utf16().count()
+    } else {
+        part.len()
+    }
+}
+
 fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
     let bad = || {
         io::Error::new(
@@ -439,11 +449,11 @@ fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
         if part.is_empty()
             || part == "."
             || part == ".."
-            || part.len() > 255
+            || component_units(part, export) > 255
             || ((export || cfg!(windows)) && part.ends_with(['.', ' ']))
             || part.chars().any(|c| {
                 c.is_control()
-                    || c == '\\'
+                    || ((export || cfg!(windows)) && c == '\\')
                     || ((export || cfg!(windows))
                         && matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
                     || (export
@@ -459,7 +469,7 @@ fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
             .unwrap_or("")
             .trim_end()
             .to_ascii_uppercase();
-        if matches!(
+        if (export || cfg!(windows)) && (matches!(
             stem.as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
         ) || ["COM", "LPT"].iter().any(|prefix| {
@@ -469,7 +479,7 @@ fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
                     "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
                 )
             })
-        }) {
+        })) {
             return Err(bad());
         }
     }
@@ -962,6 +972,18 @@ fn staging_suffix() -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn read_names_follow_host_units_and_device_policy() {
+        for name in ["aux.docx", "nul.txt", "com1", "CON", "a\\b"] {
+            assert_eq!(OutputRoot::validate_read_path(Path::new(name)).is_ok(), !cfg!(windows), "{name}");
+            assert!(OutputRoot::validate_path(Path::new(name)).is_err());
+        }
+        let unicode = "漢".repeat(120);
+        assert_eq!(OutputRoot::validate_read_path(Path::new(&unicode)).is_ok(), cfg!(any(windows, target_os = "macos")));
+        assert!(OutputRoot::validate_read_path(Path::new(&"a".repeat(256))).is_err());
+        assert!(OutputRoot::validate_read_path(Path::new(&"😀".repeat(128))).is_err());
+    }
 
     #[test]
     fn staging_suffixes_are_unique_and_hex() {
