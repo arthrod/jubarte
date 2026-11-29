@@ -28,7 +28,7 @@ use crate::xmllinq::{Dom, NodeId, XName};
 /// A run qualifies only inside a replaced region: the paragraph before it
 /// holds a deletion, the deleted blocks after it reach the story's last
 /// paragraph, that last paragraph is the original's closing one (see
-/// [`pairs_the_final_marks`]), and at least one deleted table or deleted
+/// `pairs_the_final_marks`), and at least one deleted table or deleted
 /// paragraph sits between the run and it. Empty, the closing paragraph goes
 /// away as it is. Holding only what the revision deletes, those deletions
 /// open the moved run's last paragraph, ahead of its insertion, where
@@ -357,7 +357,7 @@ pub fn windows_replaced_region_tail(
 /// `¶. `). The whole-replacement shortcut's Windows order
 /// (`whole_replacement_deletions_first`) writes the same atoms that way;
 /// the full LCS leaves the deleted paragraph at the end, where
-/// [`splice_trailing_short_pure_dels_midstream`] lifts it mid-stream, and
+/// `splice_trailing_short_pure_dels_midstream` lifts it mid-stream, and
 /// with it the revision's closing paragraph once the redline is accepted.
 ///
 /// Narrow: the body's last block is a paragraph deleted in full on an
