@@ -24,7 +24,7 @@ Read, edit, compare and render Word documents
 | `-d, --datetime` |  | <ISO8601> |  |  | hidden | Revision timestamp (ISO 8601) [default: now, UTC]; pin it for reproducible output |
 | `--force` |  |  | false |  | hidden | Overwrite the output file if it already exists |
 | `--detail-threshold` |  | <RATIO> |  |  | hidden | Word-match detail, from 0 to 1 [default: 0.02; powertools: 0.15] |
-| `--mode` |  | <MODE> | word | word, powertools | hidden | Compare like Microsoft Word or Open-Xml-PowerTools |
+| `--mode` |  | <MODE> | word | word, word-windows, powertools | hidden | Compare like Microsoft Word or Open-Xml-PowerTools |
 | `--powertools-faithful` |  |  | false |  | hidden | Same as --mode powertools |
 | `--no-paragraph-merge` |  |  | false |  | hidden | DEBUG: zero WmlComparerSettings::merge_replaced_paragraphs — the word-visual UMBRELLA gate — which disables the WHOLE word-visual pass family (merge, flatten, reorder, margins, …), not just the paragraph merge (pagination experiments; hidden). Redundant with --powertools-faithful, which sets the same preset |
 | `--reference-doc` |  | <FILE> |  |  | hidden; under "Markdown inputs" | Two Markdown documents written as Word take styles, page setup, headers and footers from this .docx |
@@ -292,7 +292,7 @@ Compare documents: print the redline as the agent view, or write it with -o
 | `-d, --datetime` |  | <ISO8601> |  |  |  | Revision timestamp (ISO 8601) [default: now, UTC]; pin it for reproducible output |
 | `--force` |  |  | false |  |  | Overwrite the output file if it already exists |
 | `--detail-threshold` |  | <RATIO> |  |  |  | Word-match detail, from 0 to 1 [default: 0.02; powertools: 0.15] |
-| `--mode` |  | <MODE> | word | word, powertools |  | Compare like Microsoft Word or Open-Xml-PowerTools |
+| `--mode` |  | <MODE> | word | word, word-windows, powertools |  | Compare like Microsoft Word or Open-Xml-PowerTools |
 | `--powertools-faithful` |  |  | false |  | hidden | Same as --mode powertools |
 | `--no-paragraph-merge` |  |  | false |  | hidden | DEBUG: zero WmlComparerSettings::merge_replaced_paragraphs — the word-visual UMBRELLA gate — which disables the WHOLE word-visual pass family (merge, flatten, reorder, margins, …), not just the paragraph merge (pagination experiments; hidden). Redundant with --powertools-faithful, which sets the same preset |
 | `--reference-doc` |  | <FILE> |  |  | under "Markdown inputs" | Two Markdown documents written as Word take styles, page setup, headers and footers from this .docx |
@@ -785,7 +785,7 @@ A long name whose short, value, default or possible values differ between tasks 
 | `--location` | edit, add | `-p <WHERE> default= values=` |
 | `--matrix` | capabilities | `default=false values=` |
 | `--max-chars` | (shorthand), compare, read | `<N> default= values=` |
-| `--mode` | (shorthand), compare | `<MODE> default=word values=word, powertools` |
+| `--mode` | (shorthand), compare | `<MODE> default=word values=word, word-windows, powertools` |
 | `--modified` | (shorthand), compare | `-m <FILE> default= values=` |
 | `--move-comments` | (shorthand), compare, accept, reject, convert, append, scrub | `default=false values=` |
 | `--no-critic` | convert | `default=false values=` |

@@ -58,7 +58,7 @@ binary when retention is needed.
 
 ```text
 $ jubarte --help
-jubarte 0.19.0
+jubarte 0.20.0
 Read, edit, compare and render Word documents
 
 Usage: jubarte [OPTIONS]
@@ -158,10 +158,12 @@ Options:
           Compare like Microsoft Word or Open-Xml-PowerTools
 
           Possible values:
-          - word:       Microsoft Word Compare's layout: word-level detail, replaced
+          - word:         Microsoft Word Compare's layout: word-level detail, replaced
             paragraphs merged, Word's alignment passes
-          - powertools: Open-Xml-PowerTools: coarse paragraph fallback (threshold 0.15),
-            no Word alignment passes
+          - word-windows: Windows Word 2024 Compare's layout: word mode plus the places
+            where Windows Word's redline differs from Mac Word's
+          - powertools:   Open-Xml-PowerTools: coarse paragraph fallback (threshold
+            0.15), no Word alignment passes
 
           [default: word]
 
@@ -1765,7 +1767,7 @@ incomplete scan. Comparer settings continue to supply their own limits.
 
 <!-- ANCHOR: python-api (docs/rtd books include this block) -->
 <!-- gen:python-api:start -->
-Reflects the `jubarte` package built from this source tree (`__version__` reports `0.19.0`).
+Reflects the `jubarte` package built from this source tree (`__version__` reports `0.20.0`).
 
 ### `JubarteError`
 
@@ -1774,7 +1776,7 @@ Raised when the jubarte engine cannot process a document.
 
 ### `__version__`
 
-`'0.19.0'`
+`'0.20.0'`
 
 ### `accept_revisions`
 
