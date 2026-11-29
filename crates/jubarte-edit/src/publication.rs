@@ -54,6 +54,9 @@ pub struct PublishError {
 
 impl std::fmt::Display for PublishError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.source.kind() == io::ErrorKind::CrossesDevices {
+            f.write_str("CROSS_DEVICE: staging and target must share a filesystem; ")?;
+        }
         write!(
             f,
             "{}; committed outputs: {:?}{}",
@@ -174,8 +177,17 @@ fn transaction<B: Backend>(
 /// A caller-granted directory held open across all operations. Relative path
 /// resolution cannot follow a symlink outside this capability, even if a
 /// pathname checked earlier is concurrently replaced.
+/// Cleanup is a startup operation, unavailable to consumers with arbitrary cutoffs.
+/// ```compile_fail
+/// use jubarte_edit::publication::OutputRoot;
+/// fn sweep_live(root: &OutputRoot) {
+///     root.sweep_stale_staging(std::time::SystemTime::now()).unwrap();
+/// }
+/// ```
 pub struct OutputRoot {
     dir: cap_std::fs::Dir,
+    server: bool,
+    staging: Option<std::sync::Arc<PrivateStaging>>,
 }
 
 impl OutputRoot {
@@ -183,21 +195,34 @@ impl OutputRoot {
     pub fn open(root: &Path) -> io::Result<Self> {
         Ok(Self {
             dir: cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?,
+            server: false,
+            staging: None,
         })
     }
 
-    /// Remove abandoned private staging older than this server's startup.
-    /// Walk through held handles and refuse symlinks at every directory open.
-    /// Unknown contents and non-staging directories are never removed.
-    pub fn sweep_stale_staging(&self, before: std::time::SystemTime) -> io::Result<()> {
-        sweep_staging(&self.dir, before)
+    /// Open a server root and recover staging before accepting requests.
+    pub fn open_confined(root: &Path) -> io::Result<Self> {
+        let mut output = Self::open(root)?;
+        output.server = true;
+        match PrivateStaging::open(&output.dir) {
+            Ok(staging) => output.staging = Some(std::sync::Arc::new(staging)),
+            Err(error) => eprintln!("jubarte: staging unavailable: {error}"),
+        }
+        Ok(output)
     }
 
     /// Read a confined file without reopening the root by pathname.
     pub fn read(&self, relative: &Path) -> io::Result<Vec<u8>> {
         // Input names are literal local names. The directory capability itself
         // confines resolution; export portability rules apply only to writes.
-        self.dir.read(relative)
+        if self.server {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            self.open_regular(relative)?.read_to_end(&mut bytes)?;
+            Ok(bytes)
+        } else {
+            self.dir.read(relative)
+        }
     }
 
     /// Validate a portable relative input/output name without touching disk.
@@ -226,7 +251,23 @@ impl OutputRoot {
                 ))
             }
         };
-        regular(self.dir.metadata(relative)?.is_file())?;
+        let mut dir = self.dir.try_clone()?;
+        let leaf = if self.server {
+            for component in relative.parent().into_iter().flat_map(Path::components) {
+                if let std::path::Component::Normal(name) = component {
+                    dir = open_dir_nofollow(&dir, Path::new(name))?;
+                }
+            }
+            Path::new(relative.file_name().expect("validated relative filename"))
+        } else {
+            relative
+        };
+        let metadata = if self.server {
+            dir.symlink_metadata(leaf)?
+        } else {
+            dir.metadata(leaf)?
+        };
+        regular(metadata.is_file())?;
         let mut options = cap_std::fs::OpenOptions::new();
         options.read(true);
         #[cfg(unix)]
@@ -234,7 +275,10 @@ impl OutputRoot {
             use cap_std::fs::OpenOptionsExt;
             options.custom_flags(libc::O_NONBLOCK);
         }
-        let file = self.dir.open_with(relative, &options)?;
+        if self.server {
+            options._cap_fs_ext_follow(cap_primitives::fs::FollowSymlinks::No);
+        }
+        let file = dir.open_with(leaf, &options)?;
         regular(file.metadata()?.is_file())?;
         Ok(file.into_std())
     }
@@ -244,8 +288,15 @@ impl OutputRoot {
     /// (including hard links) are never opened for writing or replaced.
     pub fn prepare_new(&self, relative: &Path, bytes: &[u8]) -> io::Result<StagedFile> {
         validate_relative(relative)?;
+        if self.server && self.staging.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "private staging unavailable",
+            ));
+        }
         let mut backend = FsBackend {
             root: Some(&self.dir),
+            staging: self.staging.clone(),
             overwrite: false,
             #[cfg(test)]
             fail: None,
@@ -271,6 +322,17 @@ impl OutputRoot {
         files: &[(PathBuf, &[u8])],
         overwrite: bool,
     ) -> Result<PublishReport, PublishError> {
+        if self.server && self.staging.is_none() {
+            return Err(PublishError {
+                committed: vec![],
+                durability_uncertain: false,
+                warnings: vec![],
+                source: io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "private staging unavailable",
+                ),
+            });
+        }
         // Validate all names before even creating output directories.
         for (path, _) in files {
             validate_relative(path).map_err(|source| PublishError {
@@ -283,6 +345,7 @@ impl OutputRoot {
         transaction(
             &mut FsBackend {
                 root: Some(&self.dir),
+                staging: self.staging.clone(),
                 overwrite,
                 #[cfg(test)]
                 fail: None,
@@ -309,6 +372,7 @@ pub fn publish_paths(
     transaction(
         &mut FsBackend {
             root: None,
+            staging: None,
             overwrite,
             #[cfg(test)]
             fail: None,
@@ -321,13 +385,15 @@ pub fn publish_paths(
 
 /// The exact reserved staging namespace (not a broad `.jubarte-*` glob).
 pub fn is_staging_name(name: &str) -> bool {
-    name.strip_prefix(".jubarte-")
-        .and_then(|s| s.strip_suffix(".partial"))
-        .is_some_and(|s| {
-            s.len() == 32
-                && s.bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        })
+    name.eq_ignore_ascii_case(STAGING_CONTAINER)
+        || name
+            .strip_prefix(".jubarte-")
+            .and_then(|s| s.strip_suffix(".partial"))
+            .is_some_and(|s| {
+                s.len() == 32
+                    && s.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            })
 }
 
 fn open_dir_nofollow(parent: &cap_std::fs::Dir, name: &Path) -> io::Result<cap_std::fs::Dir> {
@@ -350,72 +416,247 @@ fn remove_empty_owned(dir: cap_std::fs::Dir) -> io::Result<()> {
     }
 }
 
-fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::Result<()> {
-    // Inaccessible, vanished or virtual directories cannot contain staging we
-    // can safely inspect. Refuse to traverse them, rather than opening aliases.
-    let entries = match dir.entries() {
-        Ok(entries) => entries,
-        Err(e)
-            if matches!(
-                e.kind(),
-                io::ErrorKind::NotADirectory
-                    | io::ErrorKind::NotFound
-                    | io::ErrorKind::PermissionDenied
-            ) =>
+const STAGING_CONTAINER: &str = ".jubarte-staging";
+
+struct PrivateStaging {
+    dir: cap_std::fs::Dir,
+    _lock: std::fs::File,
+}
+
+impl PrivateStaging {
+    fn open(root: &cap_std::fs::Dir) -> io::Result<Self> {
+        let builder = private_dir_builder();
+        match root.create_dir_with(STAGING_CONTAINER, &builder) {
+            Ok(()) => (),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+            Err(e) => return Err(e),
+        }
+        let dir = open_dir_nofollow(root, Path::new(STAGING_CONTAINER))?;
+        #[cfg(unix)]
         {
-            return Ok(());
+            use cap_std::fs::PermissionsExt;
+            if dir.dir_metadata()?.permissions().mode() & 0o777 != 0o700 {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "staging container must have mode 0700",
+                ));
+            }
         }
-        Err(e) => return Err(e),
+        let cleanup_error = sweep_owners(&dir).err();
+        let name = staging_suffix();
+        dir.create_dir_with(&name, &builder)?;
+        let owner = open_dir_nofollow(&dir, Path::new(&name))?;
+        let mut options = private_file_options();
+        options.read(true).write(true).create_new(true);
+        let lock = owner.open_with("lock", &options)?.into_std();
+        lock.try_lock()?;
+        // Publish ownership only after locking. A concurrent startup ignores
+        // partially initialized owner directories and can never steal them.
+        {
+            use std::io::Write;
+            owner
+                .open_with(STAGING_MARKER, &options)?
+                .write_all(STAGING_MAGIC)?;
+        }
+        if let Some(error) = cleanup_error {
+            eprintln!("jubarte: staging cleanup incomplete: {error}");
+        }
+        Ok(Self {
+            dir: owner,
+            _lock: lock,
+        })
+    }
+}
+
+fn private_file_options() -> cap_std::fs::OpenOptions {
+    let mut options = cap_std::fs::OpenOptions::new();
+    options._cap_fs_ext_follow(cap_primitives::fs::FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NONBLOCK);
+    }
+    options
+}
+
+// Only startup can invoke recovery. One total budget covers all dead owners;
+// lock errors and cleanup errors are best effort and reported once by the caller.
+fn sweep_owners(container: &cap_std::fs::Dir) -> io::Result<()> {
+    let mut remaining = 4096;
+    let mut first_error = None;
+    for entry in container.entries()? {
+        if let Err(error) = sweep_entry(&mut remaining) {
+            first_error.get_or_insert(error);
+            break;
+        }
+        let result = (|| {
+            let entry = entry?;
+            let Ok(owner) = open_dir_nofollow(container, Path::new(&entry.file_name())) else {
+                return Ok(());
+            };
+            if !marked_staging(&owner) {
+                return Ok(());
+            }
+            let mut options = private_file_options();
+            options.read(true).write(true);
+            let lock = owner.open_with("lock", &options)?.into_std();
+            if !lock.metadata()?.is_file() {
+                return Ok(());
+            }
+            match lock.try_lock() {
+                Ok(()) => (),
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+                Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            }
+            if !marked_staging(&owner) {
+                return Ok(());
+            }
+            sweep_staging(&owner, &mut remaining)?;
+            // Preserve unfamiliar entries and retain the marker for later recovery.
+            for entry in owner.entries()? {
+                sweep_entry(&mut remaining)?;
+                let name = entry?.file_name();
+                if name != "lock" && name != STAGING_MARKER {
+                    return Ok(());
+                }
+            }
+            owner.remove_file(STAGING_MARKER)?;
+            owner.remove_file("lock")?;
+            drop(lock);
+            remove_empty_owned(owner)
+        })();
+        if let Err(error) = result {
+            first_error.get_or_insert(error);
+        }
+    }
+    first_error.map_or(Ok(()), Err)
+}
+
+fn private_dir_builder() -> cap_std::fs::DirBuilder {
+    let builder = cap_std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = {
+        use cap_std::fs::DirBuilderExt;
+        let mut builder = builder;
+        builder.mode(0o700);
+        builder
     };
-    for entry in entries {
-        let entry = entry?;
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        if !metadata.is_dir() || metadata.is_symlink() {
-            continue;
-        }
-        let name = entry.file_name();
-        let Ok(child) = open_dir_nofollow(dir, Path::new(&name)) else {
-            continue;
-        };
-        if name.to_str().is_some_and(is_staging_name) {
-            if child.dir_metadata()?.modified()?.into_std() >= before {
+    builder
+}
+
+const STAGING_MARKER: &str = ".jubarte-owner-v1";
+const STAGING_MAGIC: &[u8] = b"jubarte private staging v1\n";
+
+fn marked_staging(dir: &cap_std::fs::Dir) -> bool {
+    use std::io::Read;
+    let mut options = private_file_options();
+    options.read(true);
+    let Ok(file) = dir.open_with(STAGING_MARKER, &options) else {
+        return false;
+    };
+    if !file
+        .metadata()
+        .is_ok_and(|m| m.is_file() && m.len() == STAGING_MAGIC.len() as u64)
+    {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    file.take(STAGING_MAGIC.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && bytes == STAGING_MAGIC
+}
+
+fn sweep_staging(dir: &cap_std::fs::Dir, remaining: &mut usize) -> io::Result<()> {
+    let mut work = vec![(dir.try_clone()?, 0usize)];
+    while let Some((dir, depth)) = work.pop() {
+        // Inaccessible, vanished or virtual directories cannot contain staging we
+        // can safely inspect. Refuse to traverse them, rather than opening aliases.
+        let entries = match dir.entries() {
+            Ok(entries) => entries,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotADirectory
+                        | io::ErrorKind::NotFound
+                        | io::ErrorKind::PermissionDenied
+                ) =>
+            {
                 continue;
             }
-            for item in child.entries()? {
-                let item = item?;
-                let metadata = item.metadata()?;
-                if metadata.is_symlink() || metadata.modified()?.into_std() >= before {
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            sweep_entry(remaining)?;
+            let entry = entry?;
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            if !metadata.is_dir() || metadata.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Ok(child) = open_dir_nofollow(&dir, Path::new(&name)) else {
+                continue;
+            };
+            if name.to_str().is_some_and(is_staging_name) {
+                if !marked_staging(&child) {
                     continue;
                 }
-                if item.file_name() == "bytes" && metadata.is_file() {
-                    item.remove_file()?;
-                } else if item.file_name() == "names" && metadata.is_dir() {
-                    let names = open_dir_nofollow(&child, Path::new("names"))?;
-                    for claim in names.entries()? {
-                        let claim = claim?;
-                        let metadata = claim.metadata()?;
-                        if metadata.is_file()
-                            && !metadata.is_symlink()
-                            && metadata.modified()?.into_std() < before
-                        {
-                            claim.remove_file()?;
-                        }
+                for item in child.entries()? {
+                    sweep_entry(remaining)?;
+                    let item = item?;
+                    let metadata = item.metadata()?;
+                    if metadata.is_symlink() {
+                        continue;
                     }
-                    remove_empty_owned(names)?;
+                    if item.file_name() == "bytes" && metadata.is_file() {
+                        item.remove_file()?;
+                    } else if item.file_name() == "names" && metadata.is_dir() {
+                        let names = open_dir_nofollow(&child, Path::new("names"))?;
+                        for claim in names.entries()? {
+                            sweep_entry(remaining)?;
+                            let claim = claim?;
+                            let metadata = claim.metadata()?;
+                            if metadata.is_file() && !metadata.is_symlink() {
+                                claim.remove_file()?;
+                            }
+                        }
+                        remove_empty_owned(names)?;
+                    }
                 }
+                child.remove_file(STAGING_MARKER)?;
+                remove_empty_owned(child)?;
+            } else {
+                if depth >= 32 {
+                    return Err(io::Error::other("staging sweep depth budget exhausted"));
+                }
+                work.push((child, depth + 1));
             }
-            remove_empty_owned(child)?;
-        } else {
-            sweep_staging(&child, before)?;
         }
     }
     Ok(())
 }
 
+fn sweep_entry(remaining: &mut usize) -> io::Result<()> {
+    *remaining = remaining
+        .checked_sub(1)
+        .ok_or_else(|| io::Error::other("staging sweep entry budget exhausted"))?;
+    Ok(())
+}
+
 fn validate_relative(path: &Path) -> io::Result<()> {
     validate_relative_policy(path, true)
+}
+
+// Windows and APFS limit components in UTF-16 units; Unix byte-oriented
+// filesystems use bytes. Export names retain the stricter portable byte bound.
+fn component_units(part: &str, export: bool) -> usize {
+    if !export && cfg!(any(windows, target_os = "macos")) {
+        part.encode_utf16().count()
+    } else {
+        part.len()
+    }
 }
 
 fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
@@ -439,11 +680,12 @@ fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
         if part.is_empty()
             || part == "."
             || part == ".."
-            || part.len() > 255
+            || part.eq_ignore_ascii_case(STAGING_CONTAINER)
+            || component_units(part, export) > 255
             || ((export || cfg!(windows)) && part.ends_with(['.', ' ']))
             || part.chars().any(|c| {
                 c.is_control()
-                    || c == '\\'
+                    || ((export || cfg!(windows)) && c == '\\')
                     || ((export || cfg!(windows))
                         && matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
                     || (export
@@ -459,17 +701,19 @@ fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
             .unwrap_or("")
             .trim_end()
             .to_ascii_uppercase();
-        if matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || ["COM", "LPT"].iter().any(|prefix| {
-            stem.strip_prefix(prefix).is_some_and(|n| {
-                matches!(
-                    n,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            })
-        }) {
+        if (export || cfg!(windows))
+            && (matches!(
+                stem.as_str(),
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            ) || ["COM", "LPT"].iter().any(|prefix| {
+                stem.strip_prefix(prefix).is_some_and(|n| {
+                    matches!(
+                        n,
+                        "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+            }))
+        {
             return Err(bad());
         }
     }
@@ -478,6 +722,7 @@ fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
 
 struct FsBackend<'a> {
     root: Option<&'a cap_std::fs::Dir>,
+    staging: Option<std::sync::Arc<PrivateStaging>>,
     overwrite: bool,
     #[cfg(test)]
     fail: Option<Phase>,
@@ -506,6 +751,8 @@ pub struct StagedFile {
     path: PathBuf,
     parent: cap_std::fs::Dir,
     scratch: Option<cap_std::fs::Dir>,
+    scratch_parent: cap_std::fs::Dir,
+    _owner: Option<std::sync::Arc<PrivateStaging>>,
     scratch_name: Option<String>,
     names: std::sync::OnceLock<cap_std::fs::Dir>,
     file: Option<cap_std::fs::File>,
@@ -521,6 +768,7 @@ impl StagedFile {
     pub fn prepare(path: &Path, bytes: &[u8], overwrite: bool) -> io::Result<Self> {
         let mut backend = FsBackend {
             root: None,
+            staging: None,
             overwrite,
             #[cfg(test)]
             fail: None,
@@ -539,6 +787,7 @@ impl StagedFile {
     pub fn commit(mut self) -> Result<PublishReport, PublishError> {
         let mut backend = FsBackend {
             root: None,
+            staging: None,
             overwrite: self.overwrite,
             #[cfg(test)]
             fail: None,
@@ -584,7 +833,7 @@ impl StagedFile {
             return Err(io::Error::other("injected cleanup"));
         }
         let substituted_symlink = self
-            .parent
+            .scratch_parent
             .symlink_metadata(name)
             .is_ok_and(|metadata| metadata.is_symlink());
         // Remove only our staging entries through the held directory. Never
@@ -601,6 +850,13 @@ impl StagedFile {
                 names.remove_file(entry?.file_name())?;
             }
             names.remove_open_dir()?;
+        }
+        if let Some(scratch) = self.scratch.as_ref() {
+            match scratch.remove_file(STAGING_MARKER) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
         }
         // cap-std removes the held directory, locating its identity on Unix and
         // its handle-derived path on Windows, never a replacement at the old name.
@@ -734,7 +990,11 @@ impl Backend for FsBackend<'_> {
                         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
                         Err(e) => return Err(e),
                     };
-                    let child = dir.open_dir(name)?;
+                    let child = if self.staging.is_some() {
+                        open_dir_nofollow(&dir, Path::new(name))?
+                    } else {
+                        dir.open_dir(name)?
+                    };
                     if made {
                         created.0.push(child.try_clone()?);
                         sync_directory_handle(&dir)?;
@@ -789,13 +1049,20 @@ impl Backend for FsBackend<'_> {
         };
         let name = format!(".jubarte-{}.partial", staging_suffix());
         // Exclusive mkdir: a collision is an error, never an existing staging area.
-        parent.create_dir_with(&name, &builder)?;
+        let scratch_parent = self
+            .staging
+            .as_ref()
+            .map_or(&parent, |s| &s.dir)
+            .try_clone()?;
+        scratch_parent.create_dir_with(&name, &builder)?;
         // On open failure we cannot prove which directory now occupies the name.
-        let scratch = parent.open_dir(&name)?;
+        let scratch = open_dir_nofollow(&scratch_parent, Path::new(&name))?;
         let mut staged = StagedFile {
             path: path.to_path_buf(),
             parent,
             scratch: Some(scratch),
+            scratch_parent,
+            _owner: self.staging.clone(),
             scratch_name: Some(name),
             names: std::sync::OnceLock::new(),
             file: None,
@@ -811,6 +1078,15 @@ impl Backend for FsBackend<'_> {
         {
             use cap_std::fs::OpenOptionsExt;
             options.mode(0o600);
+        }
+        {
+            use std::io::Write;
+            staged
+                .scratch
+                .as_ref()
+                .expect("open staging directory")
+                .open_with(STAGING_MARKER, &options)?
+                .write_all(STAGING_MAGIC)?;
         }
         staged.file = Some(
             staged
@@ -835,16 +1111,10 @@ impl Backend for FsBackend<'_> {
         staged.cleanup()
     }
     fn same_parent(&mut self, a: &StagedFile, b: &StagedFile) -> io::Result<bool> {
-        // `a`'s staging directory has a unique name; `b`'s parent handle sees
-        // it exactly when both handles are one directory.
-        let Some(name) = a.scratch_name.as_deref() else {
-            return Ok(false);
-        };
-        match b.parent.symlink_metadata(name) {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
+        Ok(
+            same_file::Handle::from_file(a.parent.try_clone()?.into_std_file())?
+                == same_file::Handle::from_file(b.parent.try_clone()?.into_std_file())?,
+        )
     }
     fn claim_name(&mut self, holder: &StagedFile, staged: &StagedFile) -> io::Result<bool> {
         // The names live in a private directory inside `holder`'s staging, on
@@ -963,6 +1233,227 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "requires JUBARTE_TEST_MOUNT_ROOT with a mounted child filesystem"]
+    fn cross_volume_publication_refuses_without_partial_state() {
+        use std::os::unix::fs::MetadataExt;
+        let path =
+            PathBuf::from(std::env::var_os("JUBARTE_TEST_MOUNT_ROOT").expect("mount fixture root"));
+        assert_ne!(
+            std::fs::metadata(&path).unwrap().dev(),
+            std::fs::metadata(path.join("mounted")).unwrap().dev()
+        );
+        let root = OutputRoot::open_confined(&path).unwrap();
+        let pending = root
+            .prepare_new(Path::new("mounted/new/child/output"), b"must not publish")
+            .unwrap();
+        let error = pending.commit().unwrap_err();
+        assert_eq!(error.source.kind(), io::ErrorKind::CrossesDevices);
+        assert!(error.committed.is_empty());
+        assert!(
+            !path.join("mounted/new").exists(),
+            "created target chain must roll back"
+        );
+        assert!(error.to_string().starts_with("CROSS_DEVICE:"), "{error}");
+    }
+
+    #[test]
+    fn unavailable_private_staging_cannot_fall_back_to_user_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join(STAGING_CONTAINER), b"user file").unwrap();
+        let root = OutputRoot::open_confined(temp.path()).unwrap();
+        assert!(root.prepare_new(Path::new("out"), b"bytes").is_err());
+        assert!(root.publish(&[("out".into(), b"bytes")], false).is_err());
+        assert!(!temp.path().join("out").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn server_private_container_refuses_case_and_symlink_aliases() {
+        use std::os::unix::fs::symlink;
+        let temp = tempfile::tempdir().unwrap();
+        let root = OutputRoot::open_confined(temp.path()).unwrap();
+        std::fs::write(
+            temp.path().join(STAGING_CONTAINER).join("secret"),
+            b"private",
+        )
+        .unwrap();
+        symlink(STAGING_CONTAINER, temp.path().join("alias")).unwrap();
+        for path in [
+            ".jubarte-staging/secret",
+            ".JUBARTE-STAGING/secret",
+            "alias/secret",
+        ] {
+            assert!(root.open_regular(Path::new(path)).is_err(), "read {path}");
+            assert!(root.read(Path::new(path)).is_err(), "raw read {path}");
+        }
+        for path in [".JUBARTE-STAGING/out", "alias/out"] {
+            assert!(
+                root.prepare_new(Path::new(path), b"x").is_err(),
+                "write {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn dead_owner_is_recovered_but_live_and_unmarked_owners_survive() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = OutputRoot::open_confined(temp.path()).unwrap();
+        let owner = &first.staging.as_ref().unwrap().dir;
+        let name = ".jubarte-0123456789abcdef0123456789abcdef.partial";
+        owner.create_dir(name).unwrap();
+        let abandoned = owner.open_dir(name).unwrap();
+        abandoned.write(STAGING_MARKER, STAGING_MAGIC).unwrap();
+        abandoned.write("bytes", b"abandoned").unwrap();
+        let foreign = temp.path().join(STAGING_CONTAINER).join("foreign");
+        std::fs::create_dir(&foreign).unwrap();
+        std::fs::write(foreign.join("bytes"), b"keep").unwrap();
+        let second = OutputRoot::open_confined(temp.path()).unwrap();
+        assert_eq!(abandoned.read("bytes").unwrap(), b"abandoned");
+        drop(abandoned);
+        let owned_name = std::fs::read_dir(temp.path().join(STAGING_CONTAINER))
+            .unwrap()
+            .map(Result::unwrap)
+            .find(|e| e.path().join(name).exists())
+            .unwrap()
+            .path();
+        drop(first);
+        let _third = OutputRoot::open_confined(temp.path()).unwrap();
+        assert!(!owned_name.exists(), "dead owner survived recovery");
+        assert_eq!(std::fs::read(foreign.join("bytes")).unwrap(), b"keep");
+        assert!(
+            second
+                .staging
+                .as_ref()
+                .unwrap()
+                .dir
+                .read(STAGING_MARKER)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn second_server_preserves_live_staging_even_after_root_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = OutputRoot::open_confined(temp.path()).unwrap();
+        let pending = first.prepare_new(Path::new("out"), b"live").unwrap();
+        drop(first);
+        let second = OutputRoot::open_confined(temp.path()).unwrap();
+        pending.commit().unwrap();
+        assert_eq!(second.read(Path::new("out")).unwrap(), b"live");
+    }
+
+    #[test]
+    fn server_staging_is_central_and_never_walks_user_tree() {
+        let temp = tempfile::tempdir().unwrap();
+        let legacy = temp
+            .path()
+            .join("user/.jubarte-0123456789abcdef0123456789abcdef.partial");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(legacy.join(STAGING_MARKER), STAGING_MAGIC).unwrap();
+        std::fs::write(legacy.join("bytes"), b"user data").unwrap();
+        let root = OutputRoot::open_confined(temp.path()).unwrap();
+        assert!(legacy.join("bytes").exists(), "must not walk user tree");
+        assert!(temp.path().join(".jubarte-staging").is_dir());
+        let pending = root
+            .prepare_new(Path::new("deep/nested/output"), b"new bytes")
+            .unwrap();
+        assert_eq!(
+            std::fs::read_dir(temp.path().join("deep/nested"))
+                .unwrap()
+                .count(),
+            0
+        );
+        pending.commit().unwrap();
+        assert_eq!(
+            root.read(Path::new("deep/nested/output")).unwrap(),
+            b"new bytes"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_failure_does_not_prevent_reading_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let container = temp.path().join(STAGING_CONTAINER);
+        std::fs::create_dir(&container).unwrap();
+        std::fs::set_permissions(&container, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let owner = container.join("dead");
+        std::fs::create_dir(&owner).unwrap();
+        std::fs::write(owner.join(STAGING_MARKER), STAGING_MAGIC).unwrap();
+        std::fs::write(owner.join("lock"), b"").unwrap();
+        let stale = owner.join(".jubarte-0123456789abcdef0123456789abcdef.partial");
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join(STAGING_MARKER), STAGING_MAGIC).unwrap();
+        std::fs::write(stale.join("bytes"), b"stale").unwrap();
+        std::fs::write(temp.path().join("input"), b"readable").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = OutputRoot::open_confined(temp.path());
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(
+            result.unwrap().read(Path::new("input")).unwrap(),
+            b"readable"
+        );
+    }
+
+    #[test]
+    fn sweep_has_depth_and_entry_budgets() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = OutputRoot::open(temp.path()).unwrap();
+        let mut path = temp.path().to_path_buf();
+        for _ in 0..34 {
+            path.push("d");
+            std::fs::create_dir(&path).unwrap();
+        }
+        assert!(
+            sweep_staging(&root.dir, &mut 4096).is_err(),
+            "depth limit missing"
+        );
+        let wide = tempfile::tempdir().unwrap();
+        for n in 0..4097 {
+            std::fs::write(wide.path().join(n.to_string()), b"").unwrap();
+        }
+        let root = OutputRoot::open(wide.path()).unwrap();
+        assert!(
+            sweep_staging(&root.dir, &mut 4096).is_err(),
+            "entry limit missing"
+        );
+    }
+
+    // Filesystem integration: ownership markers gate crash recovery.
+    #[test]
+    fn sweep_preserves_unmarked_lookalikes() {
+        let temp = tempfile::tempdir().unwrap();
+        let name = ".jubarte-0123456789abcdef0123456789abcdef.partial";
+        let fake = temp.path().join(name);
+        std::fs::create_dir(&fake).unwrap();
+        std::fs::write(fake.join("bytes"), b"user data").unwrap();
+        let root = OutputRoot::open(temp.path()).unwrap();
+        sweep_staging(&root.dir, &mut 4096).unwrap();
+        assert_eq!(std::fs::read(fake.join("bytes")).unwrap(), b"user data");
+    }
+
+    #[test]
+    fn read_names_follow_host_units_and_device_policy() {
+        for name in ["aux.docx", "nul.txt", "com1", "CON", "a\\b"] {
+            assert_eq!(
+                OutputRoot::validate_read_path(Path::new(name)).is_ok(),
+                !cfg!(windows),
+                "{name}"
+            );
+            assert!(OutputRoot::validate_path(Path::new(name)).is_err());
+        }
+        let unicode = "漢".repeat(120);
+        assert_eq!(
+            OutputRoot::validate_read_path(Path::new(&unicode)).is_ok(),
+            cfg!(any(windows, target_os = "macos"))
+        );
+        assert!(OutputRoot::validate_read_path(Path::new(&"a".repeat(256))).is_err());
+        assert!(OutputRoot::validate_read_path(Path::new(&"😀".repeat(128))).is_err());
+    }
+
     #[test]
     fn staging_suffixes_are_unique_and_hex() {
         let suffixes: Vec<String> = (0..10_000).map(|_| staging_suffix()).collect();
@@ -992,6 +1483,7 @@ mod tests {
             let root = OutputRoot::open(temp.path()).unwrap();
             let mut backend = FsBackend {
                 root: Some(&root.dir),
+                staging: None,
                 overwrite: false,
                 fail: phase,
                 fail_cleanup: true,
@@ -1076,6 +1568,7 @@ mod tests {
         ] {
             let mut backend = FsBackend {
                 root: None,
+                staging: None,
                 overwrite: true,
                 fail: Some(phase),
                 fail_cleanup: false,
@@ -1315,6 +1808,7 @@ mod tests {
         let root = OutputRoot::open(temp.path()).unwrap();
         let mut backend = FsBackend {
             root: Some(&root.dir),
+            staging: None,
             overwrite: true,
             fail: Some(phase),
             fail_cleanup: false,

@@ -112,12 +112,16 @@ installation also refuses a destination created after staging. Publication
 errors retain committed paths, durability uncertainty and cleanup warnings.
 Cancellation arriving after the final checkpoint cannot undo a commit.
 
-At root open, the server sweeps directories matching
-`.jubarte-<32 lowercase hex digits>.partial` whose modification time precedes
-startup. It uses no-follow directory opens, removes only recognized staging
-contents, and preserves newer, unfamiliar or inaccessible entries. Staging
-names are reserved from MCP reads and writes. Unix staging directories and
-bytes are created with modes `0700` and `0600` respectively.
+At root open, the server creates one private `.jubarte-staging/` container.
+Each server holds an exclusive advisory lock in a random owner directory for
+its lifetime; pending outputs retain that owner too. Startup inspects only
+this container, locks dead owners, and removes marked staging through held
+no-follow handles. Cleanup is iterative, capped at 32 levels and 4096 entries
+across all owners, and best effort with one stderr diagnostic. Legacy staging
+outside this container is left alone because it has no trustworthy owner lock.
+The container is refused by MCP reads and writes. Unix container, owner and
+staging directories use `0700`; lock, marker and byte files use `0600`.
+If private staging is unavailable, reads remain available and writes refuse.
 
 All heavy tool handlers must share `Root::jobs()`: acquire a `JobPermit`
 before starting computation, then move it, the request token and an
@@ -127,7 +131,8 @@ finished publication. One job runs and four wait; the fifth waiter receives
 losing an async request does not release a permit owned by its running worker.
 Synchronous engine work has no cooperative cancellation hook: cancelling its
 request token does not stop the worker or free its permit. While that cancelled
-worker remains alive, queued and newly arriving jobs receive `BUSY` immediately.
+worker remains alive, queued and newly arriving jobs receive `STALLED` immediately. `BUSY` means only queue saturation; do not retry a
+`STALLED` worker in a tight loop.
 The gate recovers when the worker exits. If it never exits, the client must
 restart the server; timing out a `spawn_blocking` join cannot kill its thread.
 The async handler must pass the request token unchanged and move its permit

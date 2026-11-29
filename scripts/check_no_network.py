@@ -106,7 +106,7 @@ API = re.compile(
 # `/* … */` block is one. Raw strings (`r"…"`, `r#"…"#`) are matched whole.
 TOKEN = re.compile(
     r'(?P<raw>r(?P<hashes>#*)"(?:.|\n)*?"(?P=hashes))'
-    r'|(?P<string>"(?:\\.|[^"\\])*")'
+    r'|(?P<string>"(?:\\[\s\S]|[^"\\])*")'
     r"|(?P<char>'(?:\\.|[^'\\])')"
     r"|(?P<line>//[^\n]*)"
     r"|(?P<block>/\*(?:.|\n)*?\*/)"
@@ -159,7 +159,11 @@ def network_uses(src: Path) -> list[str]:
         # Rust permits whitespace (including newlines) around path separators.
         # Keep original offsets so diagnostics still name the source line.
         offsets = list(range(len(code)))
+        literals = [m.span() for m in TOKEN.finditer(code)
+                    if m.group("raw") or m.group("string") or m.group("char")]
         for match in reversed(list(re.finditer(r"\s*::\s*", code))):
+            if any(start <= match.start() < end for start, end in literals):
+                continue
             start, end = match.span()
             code = code[:start] + "::" + code[end:]
             offsets[start:end] = [start, start]

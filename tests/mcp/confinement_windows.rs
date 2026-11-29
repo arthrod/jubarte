@@ -140,12 +140,7 @@ fn mcp_confinement_windows_staging_substitution_is_preserved_or_refused() {
         let root = Root::open(&sandbox.root).unwrap();
         let permit = permit(&root);
         let pending = root.prepare_new(&permit, "out", b"bytes").unwrap();
-        let scratch = fs::read_dir(&sandbox.root)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path();
+        let scratch = super::staging_path(&sandbox.root);
         match fs::rename(&scratch, sandbox.root.join("held")) {
             Ok(()) => {
                 fs::create_dir(&scratch).unwrap();
