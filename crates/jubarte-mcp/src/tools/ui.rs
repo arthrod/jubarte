@@ -36,6 +36,9 @@ pub(super) fn metadata(mut tool: Tool) -> Tool {
         meta["ui"]["visibility"] = json!([if app { "app" } else { "model" }]);
     }
     if name == "docx_view" {
+        let input = Arc::make_mut(&mut tool.input_schema);
+        input.insert("not".into(), json!({"required":["path","paths"]}));
+        input.insert("dependentRequired".into(), json!({"dpi":["pages"]}));
         meta["com.google.antigravity/ui"] =
             json!({"entrypoints":["aux_pane","global"],"title":"Jubarte"});
     }
@@ -148,6 +151,30 @@ fn counts_and_kinds(changes: &[changes::Change]) -> (Value, Value) {
     )
 }
 
+fn render_pages(bytes: &[u8], pages: &[usize], dpi: u32) -> Result<convert::Rendered> {
+    convert::render(
+        bytes,
+        convert::PdfOptions {
+            revisions: convert::RevisionStyle::Word,
+            ..Default::default()
+        },
+        convert::RenderRequest {
+            pdf: false,
+            png_dpi: Some(dpi as f32),
+            pages: Some(pages.iter().map(|page| page - 1).collect()),
+        },
+    )
+    .map_err(|error| match error {
+        convert::ConvertError::FontUnavailable { .. } => {
+            Failure::new("FONT_UNAVAILABLE", error.to_string())
+        }
+        convert::ConvertError::PageOutOfRange { .. }
+        | convert::ConvertError::PageNotKept { .. } => invalid(error),
+        convert::ConvertError::Raster(_) => Failure::new("TOO_LARGE", error.to_string()),
+        _ => engine(error),
+    })
+}
+
 pub(super) fn compute(
     root: &Root,
     permit: &JobPermit,
@@ -157,7 +184,37 @@ pub(super) fn compute(
     match name {
         "docx_view" => {
             let p: UiOpen = decode(args)?;
-            let Some(path) = p.path.filter(|s| !s.is_empty()) else {
+            if p.path.is_some() && p.paths.is_some() {
+                return Err(invalid("use path or paths, not both"));
+            }
+            if p.dpi.is_some() && p.pages.is_none() {
+                return Err(invalid("dpi requires pages"));
+            }
+            let dpi = p.dpi.unwrap_or(96);
+            if !(1..=150).contains(&dpi) {
+                return Err(invalid("dpi must be in 1..=150"));
+            }
+            if p.pages
+                .as_ref()
+                .is_some_and(|pages| pages.is_empty() || pages.len() > 3 || pages.contains(&0))
+            {
+                return Err(invalid(
+                    "pages must contain one to three 1-based page numbers",
+                ));
+            }
+            let multiple = p.paths.is_some();
+            let paths = if let Some(paths) = p.paths {
+                if paths.is_empty() || paths.len() > 3 || paths.iter().any(|s| s.is_empty()) {
+                    return Err(invalid("paths must contain one to three nonempty paths"));
+                }
+                paths
+            } else {
+                p.path.filter(|s| !s.is_empty()).into_iter().collect()
+            };
+            if paths.is_empty() {
+                if p.pages.is_some() {
+                    return Err(invalid("pages requires path or paths"));
+                }
                 let (files, truncated) = root.list_documents(permit)?;
                 let message = format!(
                     "{} .docx files under the root{}",
@@ -173,11 +230,75 @@ pub(super) fn compute(
                     message,
                 ));
             };
-            let bytes = root.read(permit, &path)?;
-            let changes = changes::list_logical_changes(&bytes).map_err(engine)?;
-            let (counts, _) = counts_and_kinds(&changes);
-            let message = format!("Showing {path}: {}.", summary(&counts));
-            Ok(response(&json!({"path":path,"counts":counts}), message))
+            let mut documents = Vec::new();
+            let mut content = Vec::new();
+            let mut markup_bytes = 0;
+            for path in &paths {
+                let bytes = root.read(permit, path)?;
+                let changes = changes::list_logical_changes(&bytes).map_err(engine)?;
+                let (counts, _) = counts_and_kinds(&changes);
+                let view = read_view(&bytes, path, markdown::TrackChanges::All, None, false)?;
+                markup_bytes += view.markdown.len();
+                if markup_bytes > PREVIEW_LIMIT {
+                    return Err(Failure::new(
+                        "TOO_LARGE",
+                        "shown markup exceeds 2 MiB; use docx_read with a range",
+                    ));
+                }
+                content.push(ContentBlock::text(format!(
+                    "Showing {path}: {}.\n\n{}",
+                    summary(&counts),
+                    view.markdown
+                )));
+                let mut document = json!({"path":path,"counts":counts,"warnings":view.warnings});
+                if let Some(pages) = &p.pages {
+                    match render_pages(&bytes, pages, dpi) {
+                        Ok(rendered) => {
+                            document["rendered_pages"] = json!(
+                                rendered
+                                    .report
+                                    .pages
+                                    .iter()
+                                    .map(|page| page.number)
+                                    .collect::<Vec<_>>()
+                            );
+                            for (page, png) in rendered.report.pages.iter().zip(rendered.pngs) {
+                                // A text label makes images attributable even in clients ignoring metadata.
+                                content.push(ContentBlock::text(format!(
+                                    "{path}, page {} ({dpi} DPI, Word revisions)",
+                                    page.number
+                                )));
+                                content.push(ContentBlock::image(
+                                    base64::engine::general_purpose::STANDARD.encode(png),
+                                    "image/png",
+                                ));
+                            }
+                        }
+                        Err(error) if error.code == "FONT_UNAVAILABLE" => {
+                            document["rendered_pages"] = json!([]);
+                            document["render_error"] =
+                                json!({"code":error.code,"message":error.message});
+                            content.push(ContentBlock::text(format!("{path}: {}", error.message)));
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                documents.push(document);
+            }
+            let data = if multiple {
+                json!({"paths":paths,"documents":documents})
+            } else {
+                documents.remove(0)
+            };
+            let mut result = CallToolResult::structured(data);
+            result.content = content;
+            if serde_json::to_vec(&result).map_err(engine)?.len() > IMAGE_LIMIT {
+                return Err(Failure::new(
+                    "TOO_LARGE",
+                    "shown result exceeds 8 MiB; request fewer pages or a lower dpi",
+                ));
+            }
+            Ok(result)
         }
         "docx_preview" => {
             let p: UiPreview = decode(args)?;

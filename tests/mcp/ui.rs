@@ -630,3 +630,285 @@ fn mcp_ui_revision_counts_and_projections() {
     }
     server.eof();
 }
+
+#[test]
+fn mcp_ui_view_carries_read_markup_both_protocols() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        letter(&server);
+        let read = call(
+            &mut server,
+            legacy,
+            "docx_read",
+            json!({"file":"letter.docx"}),
+        );
+        let shown = call(
+            &mut server,
+            legacy,
+            "docx_view",
+            json!({"path":"letter.docx"}),
+        );
+        assert_eq!(shown["isError"], false, "{shown}");
+        let markup = read["structuredContent"]["data"]["markdown"]
+            .as_str()
+            .or_else(|| read["structuredContent"]["markdown"].as_str())
+            .expect("docx_read markup");
+        assert!(
+            shown["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["text"].as_str().is_some_and(|s| s.contains(markup))),
+            "docx_view must carry docx_read markup"
+        );
+        assert!(
+            shown["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["type"] == "text"),
+            "rendering is opt-in"
+        );
+        server.eof();
+    }
+}
+
+#[test]
+fn mcp_ui_view_multiple_documents_both_protocols() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        for (path, text) in [
+            ("a.docx", "First document"),
+            ("b.docx", "Second document"),
+            ("c.docx", "Third document"),
+        ] {
+            let bytes = jubarte::markdown::markdown_to_docx(text, &Default::default())
+                .unwrap()
+                .docx;
+            std::fs::write(server._root.path().join(path), bytes).unwrap();
+        }
+        let shown = call(
+            &mut server,
+            legacy,
+            "docx_view",
+            json!({"paths":["a.docx","b.docx","c.docx"]}),
+        );
+        assert_eq!(shown["isError"], false, "{shown}");
+        assert_eq!(
+            shown["structuredContent"]["paths"],
+            json!(["a.docx", "b.docx", "c.docx"])
+        );
+        for path in ["a.docx", "b.docx", "c.docx"] {
+            let read = call(&mut server, legacy, "docx_read", json!({"file":path}));
+            let markup = read["structuredContent"]["data"]["markdown"]
+                .as_str()
+                .unwrap();
+            assert!(
+                shown["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|c| c["text"].as_str().is_some_and(|s| s.contains(markup)))
+            );
+        }
+        for args in [
+            json!({"paths":[]}),
+            json!({"paths":["a.docx","b.docx","c.docx","a.docx"]}),
+            json!({"paths":["a.docx"],"path":"b.docx"}),
+            json!({"paths":[""]}),
+        ] {
+            let result = call(&mut server, legacy, "docx_view", args);
+            assert_eq!(
+                result["structuredContent"]["code"], "INVALID_ARGUMENT",
+                "{result}"
+            );
+        }
+        let refused = call(
+            &mut server,
+            legacy,
+            "docx_view",
+            json!({"paths":["a.docx","../secret.docx"]}),
+        );
+        assert_eq!(refused["structuredContent"]["code"], "PATH_REFUSED");
+        assert!(!refused.to_string().contains("First document"));
+        server.eof();
+    }
+}
+
+#[cfg(feature = "embedded-fonts")]
+#[test]
+fn mcp_ui_view_png_is_word_render_both_protocols() {
+    use base64::Engine;
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        let bytes = jubarte::markdown::markdown_to_docx(
+            "{--Old--}{++New++} agreement",
+            &Default::default(),
+        )
+        .unwrap()
+        .docx;
+        std::fs::write(server._root.path().join("changes.docx"), &bytes).unwrap();
+        let result = call(
+            &mut server,
+            legacy,
+            "docx_view",
+            json!({"path":"changes.docx","pages":[1],"dpi":72}),
+        );
+        assert_eq!(result["isError"], false, "{result}");
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("agreement")
+        );
+        let image = result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["type"] == "image")
+            .expect("requested PNG");
+        assert_eq!(image["mimeType"], "image/png");
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(image["data"].as_str().unwrap())
+            .unwrap();
+        let expected = jubarte::convert::render(
+            &bytes,
+            jubarte::convert::PdfOptions {
+                revisions: jubarte::convert::RevisionStyle::Word,
+                ..Default::default()
+            },
+            jubarte::convert::RenderRequest {
+                pdf: false,
+                png_dpi: Some(72.0),
+                pages: Some(vec![0]),
+            },
+        )
+        .unwrap();
+        assert_eq!(png, expected.pngs[0], "the image must use Word revisions");
+        assert_eq!(result["structuredContent"]["rendered_pages"], json!([1]));
+        server.eof();
+    }
+}
+
+#[test]
+fn mcp_ui_view_render_arguments_are_bounded() {
+    let mut server = start(false);
+    letter(&server);
+    request(&mut server, false, "tools/list", json!({})); // startup creates its private staging directory
+    let before: Vec<_> = std::fs::read_dir(server._root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    for args in [
+        json!({"path":"letter.docx","pages":[]}),
+        json!({"path":"letter.docx","pages":[0]}),
+        json!({"path":"letter.docx","pages":[1,2,3,4]}),
+        json!({"path":"letter.docx","pages":[1],"dpi":0}),
+        json!({"path":"letter.docx","pages":[1],"dpi":151}),
+        json!({"path":"letter.docx","dpi":72}),
+        json!({"pages":[1]}),
+    ] {
+        let result = call(&mut server, false, "docx_view", args);
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(result["structuredContent"]["code"], "INVALID_ARGUMENT");
+    }
+    let result = call(
+        &mut server,
+        false,
+        "docx_view",
+        json!({"path":"letter.docx","pages":[999]}),
+    );
+    assert_eq!(
+        result["structuredContent"]["code"], "INVALID_ARGUMENT",
+        "{result}"
+    );
+    let after: Vec<_> = std::fs::read_dir(server._root.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(after, before, "view never writes files");
+    server.eof();
+}
+
+#[test]
+fn mcp_ui_view_markup_budget() {
+    let mut server = start(false);
+    server.response_timeout = std::time::Duration::from_secs(60);
+    let bytes =
+        jubarte::markdown::markdown_to_docx(&"x".repeat(2 * 1024 * 1024), &Default::default())
+            .unwrap()
+            .docx;
+    std::fs::write(server._root.path().join("large.docx"), bytes).unwrap();
+    let result = call(
+        &mut server,
+        false,
+        "docx_view",
+        json!({"path":"large.docx"}),
+    );
+    assert_eq!(result["structuredContent"]["code"], "TOO_LARGE");
+    server.eof();
+}
+
+#[cfg(not(feature = "embedded-fonts"))]
+#[test]
+fn mcp_ui_view_font_unavailable_preserves_markup() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        letter(&server);
+        let result = call(
+            &mut server,
+            legacy,
+            "docx_view",
+            json!({"path":"letter.docx","pages":[1]}),
+        );
+        assert_eq!(result["isError"], false, "{result}");
+        assert_eq!(
+            result["structuredContent"]["render_error"]["code"],
+            "FONT_UNAVAILABLE"
+        );
+        assert_eq!(result["structuredContent"]["rendered_pages"], json!([]));
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("<!-- p")
+        );
+        assert!(
+            result["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["type"] == "text")
+        );
+        server.eof();
+    }
+}
+
+#[test]
+fn mcp_ui_view_schema_describes_path_choice() {
+    let mut server = start(false);
+    let result = request(&mut server, false, "tools/list", json!({}));
+    let tool = result["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "docx_view")
+        .unwrap();
+    let schema = jsonschema::validator_for(&tool["inputSchema"]).unwrap();
+    for args in [
+        json!({}),
+        json!({"path":"a.docx"}),
+        json!({"paths":["a.docx","b.docx","c.docx"]}),
+    ] {
+        assert!(schema.is_valid(&args), "{args}");
+    }
+    for args in [
+        json!({"path":"a.docx","paths":["b.docx"]}),
+        json!({"paths":[]}),
+        json!({"paths":["a","b","c","d"]}),
+        json!({"path":"a.docx","dpi":96}),
+    ] {
+        assert!(!schema.is_valid(&args), "schema should refuse {args}");
+    }
+    server.eof();
+}
