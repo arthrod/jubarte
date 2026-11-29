@@ -108,13 +108,20 @@ first signed one. `X.Y.Z` below is that release.
    Keep the private key offline or in a password manager. Anyone holding
    it can sign releases that every signed-era binary will install.
 
-3. Store the private key as the repository secret `ZIPSIGN_PRIVATE_KEY`,
-   base64 on one line:
+3. Store the private key as the secret `ZIPSIGN_PRIVATE_KEY` of the
+   `signing` environment, base64 on one line. Not a repository secret:
+   every workflow on every branch can read those, pull requests included.
+   Give `signing` (and `release`) a required reviewer and a deployment
+   policy of tags `v*` first, so no tag signs or ships without a click:
 
    ```bash
    base64 < ~/secure/jubarte-release-signing.key | tr -d '\n' \
-     | gh secret set ZIPSIGN_PRIVATE_KEY --repo jandira-tech/jubarte
+     | gh secret set ZIPSIGN_PRIVATE_KEY --env signing --repo jandira-tech/jubarte
    ```
+
+   Only `release.yml`'s `sign` job reads it: a fresh GitHub-hosted runner
+   that builds nothing. zipsign is built by the `zipsign` job, on another
+   machine, so no dependency's build script runs where the key is.
 
    From now on `release.yml` signs every archive. A release with the
    secret set but no key committed yet is signed but not checked by

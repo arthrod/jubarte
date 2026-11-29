@@ -389,11 +389,108 @@ class Provenance(unittest.TestCase):
         self.assertEqual(self.steps[i]["with"], {"subject-checksums": "dist/SHA256SUMS.txt"})
 
     def test_attests_the_signed_bytes_before_anything_is_published(self) -> None:
-        # Signing rewrites the archives, so the attestation follows it.
+        # Signing rewrites the archives, so the checksums and the attestation
+        # are taken over the sign job's output, never the unsigned builds.
+        self.assertIn("sign", self.job["needs"])
         i = step_index(self.job, lambda s: s.get("uses", "").startswith("actions/attest@"))
-        self.assertLess(self.named("Sign archives"), self.named("Checksums"))
+        signed = step_index(self.job, lambda s: (s.get("with") or {}).get("name") == SIGNED_ARTIFACT)
+        self.assertLess(signed, self.named("Checksums"))
         self.assertLess(self.named("Checksums"), i)
         self.assertLess(i, self.named("Publish release"))
+
+
+SIGNED_ARTIFACT = "signed-archives"
+SIGNING_KEY = "secrets.ZIPSIGN_PRIVATE_KEY"
+# Commands that run code from a package registry: a build script, an install
+# hook or a proc macro. Any of them can leave a process behind that reads a
+# later step's environment (`/proc/<pid>/environ`): the runner reaps
+# processes when the job ends, not between steps.
+BUILDS = re.compile(
+    r"\b(cargo\s+(install|build|run|test|nextest|publish)|pip\s+install|uv\s+(pip|sync|run|tool)"
+    r"|pnpm\s+(install|i|add)|npm\s+(install|ci|i)|maturin)\b"
+)
+GITHUB_OWN_ACTIONS = ("actions/checkout@", "actions/download-artifact@", "actions/upload-artifact@")
+
+
+def reads_a_secret(job: dict) -> bool:
+    """A job that can see any secret but the per-run GITHUB_TOKEN."""
+    text = yaml.safe_dump(job)
+    return re.search(r"secrets\.(?!GITHUB_TOKEN\b)\w+", text) is not None
+
+
+class Signing(unittest.TestCase):
+    """The release signing key (docs/SELF_UPDATE.md, "Signed releases").
+
+    It lives in the `signing` environment, which a maintainer approves and
+    which no registry trusts, and reaches one job: `sign`, on a fresh
+    GitHub-hosted runner that builds nothing. zipsign is built by the
+    `zipsign` job on another machine and handed over as an artifact.
+    """
+
+    def setUp(self) -> None:
+        self.jobs = load()["jobs"]
+
+    def test_the_key_reaches_the_sign_job_alone(self) -> None:
+        holders = [n for n, j in self.jobs.items() if SIGNING_KEY in yaml.safe_dump(j)]
+        self.assertEqual(holders, ["sign"])
+
+    def test_the_sign_job_runs_in_the_signing_environment(self) -> None:
+        env = self.jobs["sign"].get("environment")
+        env = env.get("name") if isinstance(env, dict) else env
+        # Not `release`: a token minted there is one the registries accept.
+        self.assertEqual(env, "signing")
+
+    def test_the_sign_job_runs_on_a_fresh_github_hosted_runner(self) -> None:
+        # Never the LINUX_RUNNER fallback: a persistent runner outlives the
+        # job that held the key.
+        self.assertEqual(self.jobs["sign"]["runs-on"], "ubuntu-latest")
+
+    def test_the_sign_job_reads_the_repository_and_nothing_more(self) -> None:
+        self.assertEqual(self.jobs["sign"].get("permissions"), {"contents": "read"})
+
+    def test_the_sign_job_runs_only_github_own_actions(self) -> None:
+        for s in self.jobs["sign"]["steps"]:
+            uses = s.get("uses")
+            if uses:
+                self.assertTrue(uses.startswith(GITHUB_OWN_ACTIONS), uses)
+
+    def test_no_job_that_can_see_a_secret_builds_anything(self) -> None:
+        # Job, not step: steps share the machine and its processes.
+        for name, job in self.jobs.items():
+            if reads_a_secret(job):
+                with self.subTest(job=name):
+                    self.assertIsNone(BUILDS.search(runs(job)), name)
+                    for s in job["steps"]:
+                        self.assertNotIn("maturin-action", s.get("uses", ""), name)
+
+    def test_the_build_guard_sees_the_old_in_step_install(self) -> None:
+        # The layout this replaced: the key in the env of the step that ran
+        # `cargo install zipsign`. The guard must catch it.
+        old = {"steps": [{"env": {"K": "${{ " + SIGNING_KEY + " }}"},
+                          "run": 'cargo install zipsign --locked --version "$V"'}]}
+        self.assertTrue(reads_a_secret(old))
+        self.assertIsNotNone(BUILDS.search(runs(old)))
+
+    def test_zipsign_is_built_by_a_job_that_holds_no_secret(self) -> None:
+        job = self.jobs["zipsign"]
+        self.assertFalse(reads_a_secret(job))
+        self.assertIn("cargo install zipsign --locked --version", runs(job))
+        self.assertNotIn("environment", job)
+        self.assertIn("zipsign", self.jobs["sign"]["needs"])
+
+    def test_the_release_ships_the_sign_job_output_only(self) -> None:
+        # The unsigned `jubarte-*` build artifacts must not reach dist/ of
+        # the GitHub release, where they would overwrite or sit beside the
+        # signed ones.
+        release = self.jobs["release"]
+        patterns = [(s.get("with") or {}).get("pattern") for s in release["steps"]]
+        self.assertNotIn("jubarte-*", patterns)
+        names = [(s.get("with") or {}).get("name") for s in release["steps"]]
+        self.assertIn(SIGNED_ARTIFACT, names)
+        sign = self.jobs["sign"]
+        uploads = [s for s in sign["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+        self.assertEqual([s["with"]["name"] for s in uploads], [SIGNED_ARTIFACT])
+        self.assertIn("scripts/sign_archives.sh", runs(sign))
 
 
 LINUX_RUNNER = "${{ vars.LINUX_RUNNER || 'self-hosted' }}"

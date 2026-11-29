@@ -85,6 +85,23 @@ archives and their checksums only over HTTPS; a checksum fetched over HTTP
 without signature verification is not acceptable. The engine does not provide
 user authentication, password storage, encryption or key agreement.
 
+### CI runners
+
+Linux CI jobs run on `${{ vars.LINUX_RUNNER || 'self-hosted' }}`: the
+self-hosted runners first, or the GitHub-hosted runner the repository
+variable `LINUX_RUNNER` names. This is an accepted risk. With the variable
+unset, every such job, pull requests from forks included, is offered to a
+runner labelled `self-hosted`, and a persistent runner keeps what one job
+leaves behind for the next. What keeps a fork's code off such a runner is
+the repository setting that requires approval before workflows run for
+pull requests from outside collaborators (`all_external_contributors`);
+keep it. The release signing job does not take the fallback: it runs on
+`ubuntu-latest` (`release.yml`, `sign`). The crates.io and PyPI publish jobs
+do. They hold no stored secret, but each mints an OIDC token its registry
+trades for a short-lived upload token (#1642), so on a self-hosted runner
+that token is within reach of whatever an earlier job left there. That is
+part of the accepted risk.
+
 ### Temporary dependency exceptions
 
 `rdocx-opc` 0.2 requires patched quick-xml 0.41, fixing RUSTSEC-2026-0194
