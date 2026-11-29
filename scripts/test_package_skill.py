@@ -143,21 +143,26 @@ def native_header(target):
     return bytes(data)
 
 
-@pytest.mark.parametrize("target", [
-    "macos-aarch64", "macos-x86_64", "linux-musl-x86_64",
-    "linux-musl-aarch64", "windows-x86_64",
-])
+@pytest.mark.parametrize(
+    "target",
+    [
+        "macos-aarch64",
+        "macos-x86_64",
+        "linux-musl-x86_64",
+        "linux-musl-aarch64",
+        "windows-x86_64",
+    ],
+)
 def test_integration_binary_format_and_cpu_must_match_target(tmp_path, target):
     from pathlib import Path
     from package_skill import package
 
     root = Path(__file__).resolve().parents[1]
     binary = tmp_path / "binary"
-    for wrong in ["macos-aarch64", "macos-x86_64", "linux-musl-x86_64",
-                  "linux-musl-aarch64", "windows-x86_64"]:
+    for wrong in ["macos-aarch64", "macos-x86_64", "linux-musl-x86_64", "linux-musl-aarch64", "windows-x86_64"]:
         if wrong != target:
             binary.write_bytes(native_header(wrong))
-            with pytest.raises(ValueError, match="binary.*target"):
+            with pytest.raises(ValueError, match=r"binary.*target"):
                 package(root, "slim", target, binary, tmp_path / "out")
             assert not (tmp_path / "out").exists()
     binary.write_bytes(native_header(target))
@@ -171,7 +176,7 @@ def test_integration_truncated_or_unknown_binary_is_refused(tmp_path, data):
 
     binary = tmp_path / "binary"
     binary.write_bytes(data)
-    with pytest.raises(ValueError, match="binary.*target"):
+    with pytest.raises(ValueError, match=r"binary.*target"):
         package(Path(__file__).resolve().parents[1], "slim", "macos-aarch64", binary, tmp_path / "out")
 
 
@@ -183,9 +188,25 @@ def test_integration_mcpb_stage_contains_only_desktop_payload_and_user_readme(tm
     binary.write_bytes(native_header("macos-aarch64"))
     market = tmp_path / "market"
     desktop = tmp_path / "desktop"
-    assert main(["--variant", "slim", "--target", "macos-aarch64", "--binary", str(binary),
-                 "--output", str(tmp_path / "out"), "--market-dir", str(market),
-                 "--mcpb-dir", str(desktop)]) == 0
+    assert (
+        main(
+            [
+                "--variant",
+                "slim",
+                "--target",
+                "macos-aarch64",
+                "--binary",
+                str(binary),
+                "--output",
+                str(tmp_path / "out"),
+                "--market-dir",
+                str(market),
+                "--mcpb-dir",
+                str(desktop),
+            ]
+        )
+        == 0
+    )
     assert {p.name for p in desktop.iterdir()} == {"README.md", "manifest.json", "skills"}
     assert (desktop / "skills/jubarte/bin/jubarte").read_bytes() == binary.read_bytes()
     user_readme = (market / "README.md").read_text()
@@ -198,8 +219,47 @@ def test_integration_mcpb_stage_contains_only_desktop_payload_and_user_readme(tm
 
 def test_integration_git_attributes_pin_skill_text_to_lf():
     import subprocess
-    result = subprocess.run(["git", "check-attr", "eol", "--",
-                             "skills/jubarte/SKILL.md", "skills/jubarte/references/commands.md", "skills/jubarte/references/example.txt"],
-                            capture_output=True, text=True, check=True)
+
+    result = subprocess.run(
+        [
+            "git",
+            "check-attr",
+            "eol",
+            "--",
+            "skills/jubarte/SKILL.md",
+            "skills/jubarte/references/commands.md",
+            "skills/jubarte/references/example.txt",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     assert all(line.endswith(": eol: lf") for line in result.stdout.splitlines())
     assert len(result.stdout.splitlines()) == 3
+
+
+@pytest.mark.parametrize("desktop", [False, True])
+def test_integration_failed_stage_is_removed_and_retry_reports_original_error(tmp_path, desktop):
+    from package_skill import stage_wrapper, zip_bytes
+
+    # Real post-write failures: missing Gemini context, or a missing required
+    # package file in Desktop's extracted-tree verification.
+    files = {
+        "SKILL.md": b"skill\n",
+        "bin/jubarte": native_header("macos-aarch64"),
+        "LICENSE": b"license",
+        "NOTICE": b"notice",
+        "THIRD_PARTY_NOTICES.md": b"notices",
+    }
+    if desktop:
+        del files["LICENSE"]
+    archive = tmp_path / "input.zip"
+    archive.write_bytes(zip_bytes(files))
+    folder = tmp_path / "stage"
+    for _ in range(2):
+        error = ValueError if desktop else FileNotFoundError
+        message = "required" if desktop else "GEMINI"
+        with pytest.raises(error, match=message):
+            stage_wrapper(tmp_path, folder, files, "1.2.3", "macos-aarch64", "slim", archive, desktop)
+        assert not folder.exists()
+    assert not list(tmp_path.glob("stage.partial*"))

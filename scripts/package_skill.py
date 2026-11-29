@@ -12,12 +12,12 @@ import re
 import stat
 import struct
 import sys
+import tempfile
 import zipfile
 
 from check_skill_package import Entry, check_entries, check_tree, tree_entries
 from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, slug, version_at
 from sync_license_files import bundle
-
 
 
 def check_binary(data: bytes, target: str) -> None:
@@ -36,13 +36,14 @@ def check_binary(data: bytes, target: str) -> None:
             identity = ("linux", {62: "x64", 183: "arm64"}.get(cpu))
     elif len(data) >= 64 and data[:2] == b"MZ":
         offset = struct.unpack_from("<I", data, 60)[0]
-        if offset >= 64 and len(data) >= offset + 264 and data[offset:offset + 4] == b"PE\0\0":
+        if offset >= 64 and len(data) >= offset + 264 and data[offset : offset + 4] == b"PE\0\0":
             cpu = struct.unpack_from("<H", data, offset + 4)[0]
             magic = struct.unpack_from("<H", data, offset + 24)[0]
             if magic == 0x20B:
                 identity = ("win32", {0x8664: "x64"}.get(cpu))
     if identity != (row["platform"], row["arch"]):
         raise ValueError(f"binary format/CPU does not match target {target} ({row['rust']})")
+
 
 def zip_bytes(files: dict[str, bytes]) -> bytes:
     check_entries([Entry(name, len(data), content=data) for name, data in files.items()], "full")
@@ -57,14 +58,12 @@ def zip_bytes(files: dict[str, bytes]) -> bytes:
     return output.getvalue()
 
 
-
 def user_readme(variant: str, target: str, desktop: bool) -> bytes:
     executable = TARGETS[target]["exe"]
     install = (
-        "Open the .mcpb file in Claude Desktop and select an existing absolute "
-        "Document folder when prompted."
-        if desktop else
-        f"Install in Claude Code after this release is published:\n\n"
+        "Open the .mcpb file in Claude Desktop and select an existing absolute Document folder when prompted."
+        if desktop
+        else f"Install in Claude Code after this release is published:\n\n"
         f"/plugin install {slug(variant, target)} --marketplace jandira-tech/jubarte\n\n"
         "Choose an existing absolute Document folder when prompted."
     )
@@ -74,33 +73,58 @@ def user_readme(variant: str, target: str, desktop: bool) -> bytes:
         f"skills/jubarte/bin/{executable} mcp --root /absolute/documents\n\n"
         "Jubarte reads and writes documents within that folder. "
         "Use new output paths to preserve your originals.\n\n"
-        + ("Slim uses installed fonts for PDF/PNG rendering; run the bundled executable "
-           "with doctor --json to inspect available fonts.\n" if variant == "slim" else "")
+        + (
+            "Slim uses installed fonts for PDF/PNG rendering; run the bundled executable "
+            "with doctor --json to inspect available fonts.\n"
+            if variant == "slim"
+            else ""
+        )
     ).encode()
 
 
-def stage_wrapper(root: Path, folder: Path, files: dict[str, bytes], version: str,
-                  target: str, variant: str, archive: Path, desktop: bool) -> None:
-    if folder.exists():
+def stage_wrapper(
+    root: Path,
+    folder: Path,
+    files: dict[str, bytes],
+    version: str,
+    target: str,
+    variant: str,
+    archive: Path,
+    desktop: bool,
+) -> None:
+    if folder.exists() or folder.is_symlink():
         raise ValueError("market directory must be new (refusing stale files)")
-    staged = folder / "skills/jubarte"
-    for name, data in files.items():
-        path = staged / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-        path.chmod(0o755 if name.startswith("bin/") else 0o644)
-    for name, data in manifests(version, target, variant).items():
-        if desktop and name != "manifest.json":
-            continue
-        path = folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    if not desktop:
-        (folder / "GEMINI.md").write_bytes((root / "GEMINI.md").read_bytes())
-    (folder / "README.md").write_bytes(user_readme(variant, target, desktop))
-    check_tree(staged, variant, archive)
+    folder.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=folder.name + ".partial-", dir=folder.parent) as temporary:
+        staging = Path(temporary) / "payload"
+        staged = staging / "skills/jubarte"
+        for name, data in files.items():
+            path = staged / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o755 if name.startswith("bin/") else 0o644)
+        for name, data in manifests(version, target, variant).items():
+            if desktop and name != "manifest.json":
+                continue
+            path = staging / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        if not desktop:
+            (staging / "GEMINI.md").write_bytes((root / "GEMINI.md").read_bytes())
+        (staging / "README.md").write_bytes(user_readme(variant, target, desktop))
+        check_tree(staged, variant, archive)
+        staging.rename(folder)
 
-def package(root: Path, variant: str, target: str, binary: Path, output: Path, market_dir: Path | None = None, mcpb_dir: Path | None = None) -> Path:
+
+def package(
+    root: Path,
+    variant: str,
+    target: str,
+    binary: Path,
+    output: Path,
+    market_dir: Path | None = None,
+    mcpb_dir: Path | None = None,
+) -> Path:
     version = version_at(root)
     if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
         raise ValueError("unsafe version")
