@@ -536,3 +536,20 @@ test('a style line names a double underline and a double strike apart from its f
   assert.equal(styles.Emph.dstrike, true);
   assert.deepEqual(styles.Emph.unknown, []);
 });
+
+test('a tracked page tail records the old page and its change (gitar on arthrod/jubarte#135)', () => {
+  const {metadata} = parseDocumentMetadata(
+    '---\nview: 1\npage: "A4 portrait, margins 1in; was: Letter landscape; fmt r1 @A 2026-10-01T09:00Z"\n---\nx',
+  );
+  assert.equal(metadata.page.size, 'A4');
+  assert.equal(metadata.page.was, 'Letter landscape');
+  assert.equal(metadata.page.change, 'r1 @A 2026-10-01T09:00Z');
+  assert.deepEqual(metadata.page.unknown, []);
+});
+
+test('an unknown page tail is kept raw, as unknown clauses are, with a warning', () => {
+  const {metadata, warnings} = parseDocumentMetadata('---\nview: 1\npage: "A4 portrait; bogus-tail"\n---\nx');
+  assert.equal(metadata.page.size, 'A4');
+  assert.deepEqual(metadata.page.unknown.map((clause) => clause.trim()), ['bogus-tail']);
+  assert.ok(warnings.some((w) => w.code === 'unknown-page-clause'));
+});

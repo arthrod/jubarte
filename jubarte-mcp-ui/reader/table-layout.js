@@ -576,7 +576,8 @@ export function composeWithTables(snapshot, runtime, input) {
     let result = [],
       at = 0,
       prev = null;
-    // A spacer ends a paragraph (footnotes; the body and cells have none). It takes the gap Word sets
+    // A spacer ends a paragraph. The snapshot gives the body and cells spacers as well, but
+    // only the footnote path lays them out here; the body and cell paths skip them. It takes the gap Word sets
     // to the next paragraph, or the last paragraph's own space after, as Word ends a footnote, and
     // stands for that gap, as the footnote band stacks lines by their advance (006_input: a 29px line).
     const spacerAdvance = (block) => {

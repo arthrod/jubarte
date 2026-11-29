@@ -1730,6 +1730,11 @@ describe("table rows and footnotes take Word's line heights (#102)", () => {
       ),
     ).toEqual(["FIRST", "SECOND"]);
     expect(lines[1].y - lines[0].y).toBeCloseTo(NORMAL + 8 * PX, 2);
+    // The band holds the gap between the paragraphs too, as their drawn
+    // lines do (gitar on arthrod/jubarte#117: an allocator that stacks
+    // by advance alone would drop it).
+    const [band] = two.composed.footnoteFragments;
+    expect(band.height - band.lines[0].y).toBeCloseTo(2 * (NORMAL + 8 * PX), 2);
     two.done();
   });
 });
