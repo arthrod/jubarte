@@ -158,6 +158,7 @@ fn resources(legacy: bool) {
 
 fn directories(legacy: bool) {
     let mut server = start(legacy);
+    let skill = call(&mut server, legacy, "skills/get", json!({"uri":SKILL}));
     for suffix in ["", "/"] {
         let read = call(
             &mut server,
@@ -168,7 +169,7 @@ fn directories(legacy: bool) {
         assert_eq!(
             read["result"]["resources"],
             json!([
-                {"uri":SKILL,"name":"SKILL.md","mimeType":"text/markdown","size":source_files()["SKILL.md"].len()},
+                {"uri":SKILL,"name":"jubarte","description":skill["result"]["skill"]["frontmatter"]["description"],"mimeType":"text/markdown","size":source_files()["SKILL.md"].len()},
                 {"uri":"skill://jubarte/references","name":"references","mimeType":"inode/directory"}
             ])
         );

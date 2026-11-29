@@ -9,7 +9,7 @@ use rmcp::{
     ErrorData,
     model::{
         CacheScope, GetSkillResult, ListSkillsResult, ReadResourceDirectoryResult,
-        ReadResourceResult, Resource, ResourceContents, Skill, SkillResource, SkillResources,
+        ReadResourceResult, Resource, ResourceContents, Skill, SkillFrontmatter, SkillResource, SkillResources,
     },
 };
 
@@ -24,6 +24,8 @@ struct Catalog {
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+    let frontmatter: SkillFrontmatter =
+        serde_json::from_str(FRONTMATTER).expect("build verified frontmatter");
     let mut contents = BTreeMap::new();
     let mut directories: BTreeMap<String, BTreeMap<String, Resource>> = BTreeMap::new();
     let mut manifest = Vec::new();
@@ -38,7 +40,11 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             )
             .with_mime_type("text/markdown"),
         );
-        let mut child = Resource::new(&uri, name.rsplit('/').next().unwrap())
+        let mut child = if name == "SKILL.md" {
+            Resource::new(&uri, &frontmatter.name).with_description(&frontmatter.description)
+        } else {
+            Resource::new(&uri, name.rsplit('/').next().unwrap())
+        }
             .with_mime_type("text/markdown")
             .with_size(bytes.len() as u64);
         let mut path = name;
@@ -64,7 +70,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     Catalog {
         skill: Skill::new(
             format!("{ROOT}/SKILL.md"),
-            serde_json::from_str(FRONTMATTER).expect("build verified frontmatter"),
+            frontmatter,
             SkillResources::Files(manifest),
         ),
         contents,
