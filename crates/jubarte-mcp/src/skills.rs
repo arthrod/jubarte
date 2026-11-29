@@ -8,8 +8,9 @@ use std::{collections::BTreeMap, sync::LazyLock};
 use rmcp::{
     ErrorData,
     model::{
-        CacheScope, GetSkillResult, ListSkillsResult, ReadResourceDirectoryResult,
-        ReadResourceResult, Resource, ResourceContents, Skill, SkillResource, SkillResources,
+        CacheScope, GetSkillResult, ListResourcesResult, ListSkillsResult,
+        ReadResourceDirectoryResult, ReadResourceResult, Resource, ResourceContents, Skill,
+        SkillFrontmatter, SkillResource, SkillResources,
     },
 };
 
@@ -24,6 +25,8 @@ struct Catalog {
 }
 
 static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
+    let frontmatter: SkillFrontmatter =
+        serde_json::from_str(FRONTMATTER).expect("build verified frontmatter");
     let mut contents = BTreeMap::new();
     let mut directories: BTreeMap<String, BTreeMap<String, Resource>> = BTreeMap::new();
     let mut manifest = Vec::new();
@@ -38,9 +41,13 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
             )
             .with_mime_type("text/markdown"),
         );
-        let mut child = Resource::new(&uri, name.rsplit('/').next().unwrap())
-            .with_mime_type("text/markdown")
-            .with_size(bytes.len() as u64);
+        let mut child = if name == "SKILL.md" {
+            Resource::new(&uri, &frontmatter.name).with_description(&frontmatter.description)
+        } else {
+            Resource::new(&uri, name.rsplit('/').next().unwrap())
+        }
+        .with_mime_type("text/markdown")
+        .with_size(bytes.len() as u64);
         let mut path = name;
         loop {
             let parent = path.rsplit_once('/').map_or("", |(parent, _)| parent);
@@ -64,7 +71,7 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
     Catalog {
         skill: Skill::new(
             format!("{ROOT}/SKILL.md"),
-            serde_json::from_str(FRONTMATTER).expect("build verified frontmatter"),
+            frontmatter,
             SkillResources::Files(manifest),
         ),
         contents,
@@ -77,6 +84,17 @@ static CATALOG: LazyLock<Catalog> = LazyLock::new(|| {
 
 pub(crate) fn list() -> ListSkillsResult {
     ListSkillsResult::with_all_items(vec![CATALOG.skill.clone()])
+        .with_ttl_ms(TTL_MS)
+        .with_cache_scope(CacheScope::Public)
+}
+
+pub(crate) fn resources() -> ListResourcesResult {
+    let manifests = CATALOG.directories[ROOT]
+        .iter()
+        .filter(|resource| resource.uri == CATALOG.skill.uri)
+        .cloned()
+        .collect();
+    ListResourcesResult::with_all_items(manifests)
         .with_ttl_ms(TTL_MS)
         .with_cache_scope(CacheScope::Public)
 }
@@ -98,7 +116,6 @@ pub(crate) fn read(uri: &str) -> Result<ReadResourceResult, ErrorData> {
 }
 
 pub(crate) fn directory(uri: &str) -> Result<ReadResourceDirectoryResult, ErrorData> {
-    let uri = uri.strip_suffix('/').unwrap_or(uri);
     let children = CATALOG.directories.get(uri).ok_or_else(unknown)?;
     Ok(
         ReadResourceDirectoryResult::with_all_items(children.clone())

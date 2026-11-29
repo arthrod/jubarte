@@ -49,8 +49,9 @@ commit. Cancelling synchronous engine work does not stop its thread.
 | `docx_compare` | `original`, `revised`, `out`, `author`, `datetime`, `mode` (`word`, `word-windows`) | New tracked DOCX path |
 | `docx_accept` | `file`, `out`, `ids` or `all` (all by default) | New accepted DOCX path |
 | `docx_reject` | `file`, `out`, `ids` or `all` (all by default) | New rejected DOCX path |
-| `docx_changes` | `file` | Logical change records, as CLI JSONL records in an array |
-| `docx_comments` | `file`, `action` (`list`, `add`, `reply`, `resolve`); mutations require `out`, `author`; optional `datetime`; add takes `paragraph`, `find`, `text`; reply takes `comment_id`, `text`; resolve takes `comment_id`, `done` | Comment records for list; new DOCX path for mutation |
+| `docx_changes` | `file`, optional `author` array of exact names (repeatable CLI `--author`; empty selects all) | Logical change records, as CLI JSONL records in an array |
+| `docx_comments_list` | `file`, optional `author` and `latest` (last matching comment per thread, like CLI `--latest`) | Comment records including required `ref` (`cN`) and numeric `id` |
+| `docx_comments` | `file`, required `action` (`add`, `reply`, `resolve`), `out`, `author`; optional `datetime`; add takes `paragraph`, `find`, `text`; reply takes `comment_id`, `text`; resolve takes `comment_id`, `done`; `comment_id` accepts listing `ref` (`cN`), numeric `id` or its string, normalized to `cN` | New DOCX path |
 | `docx_validate` | `file` | Ring-1 findings; findings make the result an error |
 | `docx_convert` | `file`, `out`, `to` (`pdf`, `png`, `md`, `docx`), `track_changes` (`all`, `accept`, `reject`), `author`, `datetime`; render options `revisions`, `revision_palette`, `dpi` | Render report or new output path |
 | `docx_diff` | `old`, `new`, `author`, `datetime`, `columns` | CLI paragraph patch text |
@@ -68,9 +69,9 @@ Unknown tools or malformed protocol envelopes use JSON-RPC errors.
 Publication failures retain committed paths, cleanup warnings, and durability
 uncertainty; never retry assuming an error means nothing was committed.
 
-Read, changes, validate, diff, capabilities and doctor advertise read-only.
-Comment listing is read-only, but the combined `docx_comments` descriptor must
-advertise `readOnlyHint: false` because its other actions publish files. All
+Read, changes, comments-list, validate, diff, capabilities and doctor advertise
+`readOnlyHint: true`. `docx_comments` adds, replies or resolves and advertises
+`readOnlyHint: false`; use `docx_comments_list` to list comments. All
 tools advertise `destructiveHint: false`, `openWorldHint: false`, and
 `idempotentHint: true`: repeated writes cannot overwrite an existing output.
 
@@ -108,8 +109,9 @@ other frontmatter fields come from the packaged `SKILL.md`.
 The complete manifest contains `SKILL.md` and every Markdown reference, with
 SHA-256 digests (`sha256:` plus lowercase hex) and byte sizes. `resources/read`
 returns their original UTF-8 text with MIME type `text/markdown`.
+`resources/list` lists the skill manifest with its frontmatter name and description.
 `resources/directory/read` lists direct children of `skill://jubarte` and
-`skill://jubarte/references` (a trailing slash is accepted). Directory entries
+`skill://jubarte/references` (without trailing slashes). Directory entries
 use `inode/directory`; file entries include sizes. Unknown skills, resource
 URIs, and non-directory URIs passed to directory read return `-32602`.
 
@@ -117,6 +119,10 @@ On protocol `2026-07-28` all four responses have `resultType: "complete"`,
 `ttlMs: 300000`, and `cacheScope: "public"`. The same methods work after legacy
 `2025-11-25` initialization; rmcp omits the modern result and cache fields for
 those peers. The manifest contains no executable or `ui://` entry.
+
+Malformed parameters for `skills/get`, `resources/read`, and
+`resources/directory/read` return `-32602` (Invalid params). Unknown methods
+retain `-32601` (Method not found).
 
 The canonical instructions live in `skills/jubarte/` at the repository root.
 Run `python3 scripts/sync_skill.py` after editing them, then
@@ -153,12 +159,16 @@ installation also refuses a destination created after staging. Publication
 errors retain committed paths, durability uncertainty and cleanup warnings.
 Cancellation arriving after the final checkpoint cannot undo a commit.
 
-At root open, the server sweeps directories matching
-`.jubarte-<32 lowercase hex digits>.partial` whose modification time precedes
-startup. It uses no-follow directory opens, removes only recognized staging
-contents, and preserves newer, unfamiliar or inaccessible entries. Staging
-names are reserved from MCP reads and writes. Unix staging directories and
-bytes are created with modes `0700` and `0600` respectively.
+At root open, the server creates one private `.jubarte-staging/` container.
+Each server holds an exclusive advisory lock in a random owner directory for
+its lifetime; pending outputs retain that owner too. Startup inspects only
+this container, locks dead owners, and removes marked staging through held
+no-follow handles. Cleanup is iterative, capped at 32 levels and 4096 entries
+across all owners, and best effort with one stderr diagnostic. Legacy staging
+outside this container is left alone because it has no trustworthy owner lock.
+The container is refused by MCP reads and writes. Unix container, owner and
+staging directories use `0700`; lock, marker and byte files use `0600`.
+If private staging is unavailable, reads remain available and writes refuse.
 
 All heavy tool handlers must share `Root::jobs()`: acquire a `JobPermit`
 before starting computation, then move it, the request token and an
@@ -168,7 +178,8 @@ finished publication. One job runs and four wait; the fifth waiter receives
 losing an async request does not release a permit owned by its running worker.
 Synchronous engine work has no cooperative cancellation hook: cancelling its
 request token does not stop the worker or free its permit. While that cancelled
-worker remains alive, queued and newly arriving jobs receive `BUSY` immediately.
+worker remains alive, queued and newly arriving jobs receive `STALLED` immediately. `BUSY` means only queue saturation; do not retry a
+`STALLED` worker in a tight loop.
 The gate recovers when the worker exits. If it never exits, the client must
 restart the server; timing out a `spawn_blocking` join cannot kill its thread.
 The async handler must pass the request token unchanged and move its permit
@@ -213,46 +224,3 @@ NEXTEST_TEST_THREADS=4 cargo nextest run --offline --features mcp --test it_mcp 
 - Repository: [github.com/jandira-tech/jubarte](https://github.com/jandira-tech/jubarte) ([this crate](https://github.com/jandira-tech/jubarte/tree/v0.20.0/crates/jubarte-mcp))
 - Command line: the [CLI reference](https://github.com/jandira-tech/jubarte/blob/v0.20.0/README.md#cli-reference) of the root README
 - Changes: [CHANGELOG.md](https://github.com/jandira-tech/jubarte/blob/v0.20.0/CHANGELOG.md)
-
-## MCP Apps document card (Layer 6)
-
-`resources/list` includes `ui://jubarte/document.html`, served with
-`text/html;profile=mcp-app`. Discovery advertises `io.modelcontextprotocol/ui`.
-The embedded card is the unchanged Python package's built HTML, pinned to
-SHA-256 `1962218428215a16eaf1ca874c1d930a2e53f47a2cd3884d6aa17dfcd879b8b0`.
-`scripts/sync_ui_card.py` produces gzip level 9 with no filename or timestamp;
-`--check` verifies it and refuses any source with a different digest. Cargo
-packages the gzip asset. Resource reads decode at request time, cap expansion,
-and check the digest before serving text; corruption returns internal error.
-The card is excluded from the Skills manifest.
-
-| Tool | Arguments | Result |
-|---|---|---|
-| `docx_view` | optional `path` | A document's change counts, or a sorted DOCX listing with `files` and `truncated` |
-| `docx_preview` | `path`, `view` (`tracked`, `accepted`, `original`) | `path`, `name`, engine source `sha256`, `view`, `markdown`, `warnings`, `revision_kinds`, `counts` |
-| `docx_image` | `path`, `id`, optional `view` and `sha256` | MCP image content; stale hashes return `STALE_SOURCE`, unknown ids `NOT_FOUND` |
-
-App success responses expose the Python-compatible payload directly at the
-root of `structuredContent`; errors retain the Layer 4 error envelope. Preview
-limits apply to the serialized UTF-8 payload: at most 2 MiB. Images are limited to 8 MiB decoded; refusals use `TOO_LARGE`.
-Previews disable engine page markers and replace image reference definitions
-outside fenced code with MIME, byte-size and available raster-dimension stand-ins.
-The card composes pages locally and fetches image bytes separately. Accepted and
-original previews use the engine's accept/reject projections; all views retain
-source change counts, and only tracked previews include move-kind metadata.
-
-`docx_view`, `docx_read`, `docx_compare`, and `docx_edit_plan` link the card.
-Read results expose `path`; successful compare/edit publications expose `out`
-so the card can open them without translating their Layer 4 input names.
-Write tools are model-only; preview/image are app-only. `docx_view` also declares
-Antigravity `aux_pane` and `global` entrypoints. All UI tools use the shared job
-gate, cancellation checkpoints and root capability; no tool launches a process
-or reaches the network.
-
-Document discovery uses an iterative walk through no-follow directory handles.
-It returns at most 200 files, visits at most 5,000 entries plus one exhaustion
-probe, and descends at most six levels. Hidden names, Word lock files,
-`node_modules`, `target`, `__pycache__`, symlinks and nonregular files are skipped.
-An exhausted file/entry/depth budget sets `truncated`, including an empty result.
-Unreadable entries/folders are skipped. Names are root-relative; file entries
-include byte size and modification time when available.

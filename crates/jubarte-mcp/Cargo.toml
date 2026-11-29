@@ -16,7 +16,7 @@ description = "The jubarte engine's stdio Model Context Protocol adapter"
 readme = "README.md"
 keywords = ["docx", "mcp", "word"]
 categories = ["text-processing"]
-include = ["/src/**", "/assets/**", "/build.rs", "/skill/jubarte/**", "/README.md", "/LICENSE", "/NOTICE", "/THIRD_PARTY_NOTICES.md"]
+include = ["/src/**", "/assets/**", "/build.rs", "/build_support.rs", "/skill/jubarte/**", "/README.md", "/LICENSE", "/NOTICE", "/THIRD_PARTY_NOTICES.md"]
 
 [lib]
 name = "jubarte_mcp"
@@ -43,3 +43,6 @@ serde_json = { workspace = true }
 # Already resolved workspace packages; YAML parsing stays out of the server.
 saphyr = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+saphyr = { workspace = true }

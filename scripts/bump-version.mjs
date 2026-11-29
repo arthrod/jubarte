@@ -89,6 +89,18 @@ export function bumpReadmePins(readme, prev, next) {
     );
 }
 
+/** Bump the canonical skill's metadata, leaving its Markdown body untouched. */
+export function bumpSkillVersion(skill, next) {
+  const block = skill.match(/^---\r?\n([\s\S]*?)^---[ \t]*\r?$/m);
+  if (!block || block.index !== 0) throw new Error("missing skill frontmatter");
+  const metadata = block[1].match(/^metadata:\r?\n(?:[ \t]+.*\r?\n)*/m);
+  if (!metadata || !/^  version: "\d+\.\d+\.\d+"[ \t]*\r?$/m.test(metadata[0])) {
+    throw new Error("missing skill metadata.version");
+  }
+  const updated = metadata[0].replace(/^(  version: ")\d+\.\d+\.\d+("[ \t]*\r?$)/m, `$1${next}$2`);
+  return skill.replace(block[0], block[0].replace(metadata[0], updated));
+}
+
 function main() {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -132,6 +144,11 @@ function main() {
 
   const cargoNext = bumpCargoVersions(cargo, next);
   writeFileSync(cargoPath, cargoNext);
+
+  for (const directory of ["skills/jubarte", "crates/jubarte-mcp/skill/jubarte"]) {
+    const skillPath = join(root, directory, "SKILL.md");
+    writeFileSync(skillPath, bumpSkillVersion(readFileSync(skillPath, "utf8"), next));
+  }
 
   // Optional: README badge / install line if present
   const readmePath = join(root, "README.md");

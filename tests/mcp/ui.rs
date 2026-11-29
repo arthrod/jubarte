@@ -248,6 +248,82 @@ fn mcp_ui_listing_budgets_and_confinement_both_protocols() {
         server.eof();
     }
 }
+
+#[test]
+fn mcp_ui_listing_breadth_first_cap_both_protocols() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        let mut expected = Vec::new();
+        for folder in 0..30 {
+            let parent = format!("folder{folder:02}");
+            std::fs::create_dir_all(server._root.path().join(format!("{parent}/nested"))).unwrap();
+            let shallow = format!("{parent}/shallow.docx");
+            std::fs::write(server._root.path().join(&shallow), b"doc").unwrap();
+            expected.push(shallow);
+            for file in 0..10 {
+                let deep = format!("{parent}/nested/file{file:02}.docx");
+                std::fs::write(server._root.path().join(&deep), b"doc").unwrap();
+                // All 30 shallow files precede the first 17 batches of 10.
+                if folder < 17 {
+                    expected.push(deep);
+                }
+            }
+        }
+        expected.sort();
+        let result = call(&mut server, legacy, "docx_view", json!({}));
+        let data = &result["structuredContent"];
+        let paths: Vec<_> = data["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths.len(), 200);
+        assert_eq!(
+            paths, expected,
+            "breadth-first selection, sorted for display"
+        );
+        assert_eq!(data["truncated"], true);
+        server.eof();
+    }
+}
+
+#[test]
+fn mcp_ui_listing_exact_cap_stops_before_unvisited_folders() {
+    for legacy in [false, true] {
+        for folder in [None, Some("a-empty"), Some("z-empty")] {
+            let mut server = start(legacy);
+            for file in 0..200 {
+                std::fs::write(
+                    server._root.path().join(format!("file{file:03}.docx")),
+                    b"doc",
+                )
+                .unwrap();
+            }
+            // Neither irrelevant files nor skipped folders imply truncation.
+            std::fs::write(server._root.path().join("z-not-a-document.txt"), b"").unwrap();
+            std::fs::create_dir(server._root.path().join(".hidden")).unwrap();
+            if let Some(folder) = folder {
+                std::fs::create_dir(server._root.path().join(folder)).unwrap();
+            }
+            let result = call(&mut server, legacy, "docx_view", json!({}));
+            assert_eq!(
+                result["structuredContent"]["files"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                200
+            );
+            assert_eq!(
+                result["structuredContent"]["truncated"],
+                folder.is_some(),
+                "the cap must leave {folder:?} unvisited"
+            );
+            server.eof();
+        }
+    }
+}
+
 #[test]
 fn mcp_ui_image_round_trip_and_stale_both_protocols() {
     use base64::Engine;
@@ -316,6 +392,100 @@ fn mcp_ui_image_round_trip_and_stale_both_protocols() {
         }
         server.eof();
     }
+}
+
+#[cfg(unix)]
+fn assert_external_document_symlink_refused(tool: &str) {
+    use base64::Engine;
+    const SECRET: &str = "OUTSIDE-DOCX-SECRET-251";
+    const PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6xkAAAAASUVORK5CYII=";
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(PNG)
+        .unwrap();
+    let loader = |_: &str| Some(png.clone());
+    let bytes = jubarte::markdown::markdown_to_docx(
+        &format!("{SECRET}\n\n![secret](secret.png)"),
+        &jubarte::markdown::DocxOptions {
+            images: Some(&loader),
+            ..Default::default()
+        },
+    )
+    .unwrap()
+    .docx;
+    for legacy in [false, true] {
+        let outside = tempfile::tempdir().unwrap();
+        let secret = outside.path().join("secret.docx");
+        std::fs::write(&secret, &bytes).unwrap();
+        let mut server = start(legacy);
+        std::fs::write(server._root.path().join("control.docx"), &bytes).unwrap();
+        std::os::unix::fs::symlink(&secret, server._root.path().join("link.docx")).unwrap();
+        let preview = call(
+            &mut server,
+            legacy,
+            "docx_preview",
+            json!({"path":"control.docx"}),
+        );
+        assert_eq!(preview["isError"], false, "{preview}");
+        let markdown = preview["structuredContent"]["markdown"].as_str().unwrap();
+        assert!(markdown.contains(SECRET));
+        let id = markdown
+            .lines()
+            .find_map(|line| line.split_once("]: <image/png,"))
+            .unwrap()
+            .0
+            .trim_start_matches('[');
+        let mut args = match tool {
+            "docx_read" => json!({"file":"control.docx"}),
+            "docx_image" => json!({"path":"control.docx","id":id}),
+            "docx_preview" => json!({"path":"control.docx"}),
+            _ => panic!("unexpected tool"),
+        };
+        // A valid in-root control proves the refusal is about the path, not
+        // invalid input bytes, the image id, or a malformed tool request.
+        let control = call(&mut server, legacy, tool, args.clone());
+        assert_eq!(control["isError"], false, "{tool}: {control}");
+        if tool == "docx_image" {
+            assert_eq!(control["content"][0]["data"], PNG);
+        } else {
+            assert!(control.to_string().contains(SECRET));
+        }
+        args[if tool == "docx_read" { "file" } else { "path" }] = json!("link.docx");
+        let result = call(&mut server, legacy, tool, args);
+        assert_eq!(result["isError"], true, "{tool}: {result}");
+        assert_eq!(
+            result["structuredContent"]["code"], "PATH_REFUSED",
+            "{result}"
+        );
+        let wire = result.to_string();
+        assert!(!wire.contains(SECRET), "outside document text leaked");
+        assert!(!wire.contains(PNG), "outside image bytes leaked");
+        assert!(
+            result["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|c| c["type"] == "text")
+        );
+        server.eof();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_ui_external_symlink_preview_refused() {
+    assert_external_document_symlink_refused("docx_preview");
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_ui_external_symlink_image_refused() {
+    assert_external_document_symlink_refused("docx_image");
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_ui_external_symlink_read_refused() {
+    assert_external_document_symlink_refused("docx_read");
 }
 
 #[test]

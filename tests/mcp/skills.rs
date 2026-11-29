@@ -22,7 +22,9 @@ fn digest(bytes: &[u8]) -> String {
 fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(root: &Path, dir: &Path, result: &mut BTreeMap<String, Vec<u8>>) {
         for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
+            let entry = entry.unwrap();
+            assert!(!entry.file_type().unwrap().is_symlink(), "skill symlink");
+            let path = entry.path();
             if path.is_dir() {
                 walk(root, &path, result);
             } else {
@@ -96,7 +98,23 @@ fn manifests(legacy: bool) {
     cache(&listed["result"], legacy);
     let skill = &skills[0];
     assert_eq!(skill["uri"], SKILL);
+    assert_eq!(
+        skill["frontmatter"]["metadata"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
     assert_eq!(skill["frontmatter"]["name"], "jubarte");
+    let resources = call(&mut server, legacy, "resources/list", json!({}));
+    let entries = resources["result"]["resources"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["uri"], SKILL);
+    assert_eq!(entries[0]["name"], skill["frontmatter"]["name"]);
+    assert_eq!(
+        entries[0]["description"],
+        skill["frontmatter"]["description"]
+    );
+    assert_eq!(entries[0]["mimeType"], "text/markdown");
+    assert_eq!(entries[0]["size"], source_files()["SKILL.md"].len());
+    cache(&resources["result"], legacy);
     let disk = source_files();
     let description = std::str::from_utf8(&disk["SKILL.md"])
         .unwrap()
@@ -156,17 +174,18 @@ fn resources(legacy: bool) {
 
 fn directories(legacy: bool) {
     let mut server = start(legacy);
-    for suffix in ["", "/"] {
+    let skill = call(&mut server, legacy, "skills/get", json!({"uri":SKILL}));
+    {
         let read = call(
             &mut server,
             legacy,
             "resources/directory/read",
-            json!({"uri":format!("{ROOT}{suffix}")}),
+            json!({"uri":ROOT}),
         );
         assert_eq!(
             read["result"]["resources"],
             json!([
-                {"uri":SKILL,"name":"SKILL.md","mimeType":"text/markdown","size":source_files()["SKILL.md"].len()},
+                {"uri":SKILL,"name":"jubarte","description":skill["result"]["skill"]["frontmatter"]["description"],"mimeType":"text/markdown","size":source_files()["SKILL.md"].len()},
                 {"uri":"skill://jubarte/references","name":"references","mimeType":"inode/directory"}
             ])
         );
@@ -175,7 +194,7 @@ fn directories(legacy: bool) {
             &mut server,
             legacy,
             "resources/directory/read",
-            json!({"uri":format!("{ROOT}/references{suffix}")}),
+            json!({"uri":format!("{ROOT}/references")}),
         );
         let expected: Vec<_> = source_files().iter().filter(|(p,_)| p.starts_with("references/")).map(|(path, bytes)| {
             json!({"uri":format!("{ROOT}/{path}"),"name":path.strip_prefix("references/").unwrap(),"mimeType":"text/markdown","size":bytes.len()})
@@ -190,6 +209,8 @@ fn unknown(legacy: bool) {
     let mut server = start(legacy);
     for method in ["skills/get", "resources/read", "resources/directory/read"] {
         for uri in [
+            "skill://jubarte/",
+            "skill://jubarte/references/",
             "skill://missing/SKILL.md",
             "skill://jubarte/missing.md",
             "ui://jubarte/missing.html",
@@ -287,4 +308,20 @@ fn mcp_skills_modern_capabilities() {
 #[test]
 fn mcp_skills_legacy_capabilities() {
     capabilities(true);
+}
+
+#[test]
+fn mcp_skills_malformed_params_are_invalid_params() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        for method in ["skills/get", "resources/read", "resources/directory/read"] {
+            for params in [json!({}), json!({"uri":5}), json!({"uri":null})] {
+                let response = call(&mut server, legacy, method, params);
+                assert_eq!(response["error"]["code"], -32602, "{method}: {response}");
+            }
+        }
+        let response = call(&mut server, legacy, "unknown/method", json!({}));
+        assert_eq!(response["error"]["code"], -32601);
+        server.eof();
+    }
 }
