@@ -1599,23 +1599,12 @@ impl<'a> Face<'a> {
 /// or `None` when it has no face for the slot.
 pub(crate) type SlotLoader = fn(FaceId) -> Option<Face<'static>>;
 
-/// One catalogue slot: its face, or that no source provides one (a build
-/// without `embedded-fonts` on a machine without the face).
-enum Slot {
-    Face(Box<Face<'static>>),
-    Missing,
-}
-
 /// Process-lifetime catalogue (one slot per `FaceId::all()` member).
-/// Faces load on first `get` so a conversion that uses three families
-/// does not parse the other forty-four (plan Step 2e). A slot no source
-/// fills is remembered as missing: the sources are read once, like a
-/// found face.
-///
-/// `OnceLock<Slot>` so the array is pointer-sized. `[OnceLock<Face>; 47]`
-/// overflowed the Windows CLI stack (`jubarte convert` in convert_docx_to_pdf).
+/// Found faces stay stable for borrowed layouts. Missing slots are retried:
+/// a long-lived host can render again after the user installs fonts.
+/// Boxed faces keep the catalogue small enough for the Windows CLI stack.
 pub(crate) struct Catalogue {
-    faces: [OnceLock<Slot>; 47],
+    faces: [OnceLock<Box<Face<'static>>>; 47],
     loader: SlotLoader,
 }
 
@@ -1630,12 +1619,13 @@ impl Catalogue {
 
     /// The slot's face; `None` when no source provides one.
     pub(crate) fn get(&self, id: FaceId) -> Option<&Face<'static>> {
-        match self.faces[id.index()].get_or_init(|| {
-            (self.loader)(id).map_or(Slot::Missing, |face| Slot::Face(Box::new(face)))
-        }) {
-            Slot::Face(face) => Some(face.as_ref()),
-            Slot::Missing => None,
+        let slot = &self.faces[id.index()];
+        if let Some(face) = slot.get() {
+            return Some(face.as_ref());
         }
+        let face = (self.loader)(id)?;
+        // A racing successful probe may win; return the stored face either way.
+        Some(slot.get_or_init(|| Box::new(face)).as_ref())
     }
 }
 
@@ -1658,7 +1648,7 @@ fn active_catalogue() -> &'static Catalogue {
 }
 
 /// The face in force for `id`, or `None` when no source provides one.
-/// Asking loads the slot; a missing answer is remembered, not a failure
+/// Asking loads the slot; a missing answer is retried, not a failure
 /// of its own ([`Fonts::get`] reports one).
 pub(crate) fn catalogue_face(id: FaceId) -> Option<&'static Face<'static>> {
     active_catalogue().get(id)
@@ -2498,13 +2488,18 @@ impl Fonts<'_> {
 /// resolution asks for every run, and each ask was up to eight `stat`s
 /// (a fifth of a conversion's samples).
 fn system_override(id: FaceId) -> Option<PathBuf> {
+    if !font_scope().has_system() {
+        return None;
+    }
     static CACHE: LazyLock<Mutex<HashMap<FaceId, Option<PathBuf>>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
     if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(&id).cloned()) {
         return hit;
     }
     let found = system_override_uncached(id);
-    if let Ok(mut cache) = CACHE.lock() {
+    if found.is_some()
+        && let Ok(mut cache) = CACHE.lock()
+    {
         cache.insert(id, found.clone());
     }
     found
@@ -2628,12 +2623,34 @@ fn cloud_font_dir(home: &Path, family: &str) -> Option<PathBuf> {
     }
 }
 
-/// A font folder's entries, sorted, listed once per process: every
+/// Cached folder records, keyed by their observed modification time.
+struct DirectoryCache<T> {
+    entries: HashMap<PathBuf, (Option<u128>, T)>,
+}
+
+impl<T: Clone> DirectoryCache<T> {
+    fn get(&self, path: &Path, stamp: Option<u128>) -> Option<T> {
+        self.entries
+            .get(path)
+            .filter(|(saved, _)| stamp.is_some() && *saved == stamp)
+            .map(|(_, value)| value.clone())
+    }
+
+    fn insert(&mut self, path: PathBuf, stamp: Option<u128>, value: T) {
+        self.entries.insert(path, (stamp, value));
+    }
+}
+
+/// A font folder's entries, sorted, refreshed when its mtime changes: every
 /// family lookup walks the same system folders (hundreds of entries).
 fn sorted_dir_listing(dir: &Path) -> Arc<Vec<PathBuf>> {
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, Arc<Vec<PathBuf>>>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(dir).cloned()) {
+    static CACHE: LazyLock<Mutex<DirectoryCache<Arc<Vec<PathBuf>>>>> = LazyLock::new(|| {
+        Mutex::new(DirectoryCache {
+            entries: HashMap::new(),
+        })
+    });
+    let stamp = mtime_of(dir);
+    if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(dir, stamp)) {
         return hit;
     }
     let read = fs::read_dir(dir);
@@ -2649,7 +2666,7 @@ fn sorted_dir_listing(dir: &Path) -> Arc<Vec<PathBuf>> {
     paths.sort();
     let paths = Arc::new(paths);
     if let Ok(mut cache) = CACHE.lock() {
-        cache.insert(dir.to_path_buf(), Arc::clone(&paths));
+        cache.insert(dir.to_path_buf(), stamp, Arc::clone(&paths));
     }
     paths
 }
@@ -3040,11 +3057,15 @@ fn family_faces_in_with(
 type FontNameIndex = Arc<Vec<(PathBuf, Vec<String>)>>;
 
 /// Each `.ttf`/`.otf` in `dir` with its normalised family names (name IDs
-/// 1 and 16), read once per process.
+/// 1 and 16), refreshed when the directory mtime changes.
 fn font_name_index(dir: &Path) -> FontNameIndex {
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, FontNameIndex>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(dir).cloned()) {
+    static CACHE: LazyLock<Mutex<DirectoryCache<FontNameIndex>>> = LazyLock::new(|| {
+        Mutex::new(DirectoryCache {
+            entries: HashMap::new(),
+        })
+    });
+    let stamp = mtime_of(dir);
+    if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(dir, stamp)) {
         return hit;
     }
     let norm = |s: &str| -> String {
@@ -3076,7 +3097,7 @@ fn font_name_index(dir: &Path) -> FontNameIndex {
     }
     let out = Arc::new(out);
     if let Ok(mut cache) = CACHE.lock() {
-        cache.insert(dir.to_path_buf(), Arc::clone(&out));
+        cache.insert(dir.to_path_buf(), stamp, Arc::clone(&out));
     }
     out
 }
@@ -3613,7 +3634,7 @@ fn cached_faces(key: &str, load: impl FnOnce() -> Vec<((bool, bool), Vec<u8>)>) 
         .map(|(style, bytes)| (style, Arc::from(bytes)))
         .collect();
     let add = shared_payload(&faces);
-    if add > MAX_FACE_CACHE_BYTES {
+    if faces.is_empty() || add > MAX_FACE_CACHE_BYTES {
         return faces;
     }
     if let Ok(mut cache) = face_cache().lock() {
@@ -4647,6 +4668,36 @@ mod tests {
             index.lock().expect("index").entries.contains_key("cloud"),
             "a readable folder's miss is a real answer and is recorded"
         );
+    }
+
+    #[test]
+    fn font_directory_cache_reloads_after_a_folder_changes() {
+        let path = Path::new("/memory/fonts");
+        let mut cache = DirectoryCache {
+            entries: HashMap::new(),
+        };
+        cache.insert(path.to_path_buf(), Some(10), Vec::<PathBuf>::new());
+        assert_eq!(cache.get(path, Some(10)), Some(Vec::new()));
+        assert!(
+            cache.get(path, Some(11)).is_none(),
+            "newly installed faces must be scanned"
+        );
+        assert!(
+            cache.get(path, None).is_none(),
+            "removed directory must not stay cached"
+        );
+        cache.insert(path.to_path_buf(), Some(11), vec![path.join("font.ttf")]);
+        assert_eq!(cache.get(path, Some(11)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_missing_font_byte_cache_reprobes_after_installation() {
+        let key = "@test-install-after-miss";
+        assert!(cached_faces(key, Vec::new).is_empty());
+        let faces = cached_faces(key, || {
+            vec![((false, false), FaceId::SansRegular.bytes().to_vec())]
+        });
+        assert_eq!(faces.len(), 1);
     }
 
     #[test]

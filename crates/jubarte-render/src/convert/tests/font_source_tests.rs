@@ -94,14 +94,14 @@ fn an_injected_catalogue_ends_with_its_scope() {
 }
 
 #[test]
-fn the_catalogue_remembers_what_its_loader_answered() {
+fn the_catalogue_keeps_faces_but_reprobes_missing_slots() {
     let catalogue = font::Catalogue::new(counting_loader);
     for _ in 0..3 {
         assert!(catalogue.get(FaceId::MonoBold).is_some());
         assert!(catalogue.get(FaceId::MonoItalic).is_none());
     }
-    // Once per slot, answer or absence alike: the sources are read once.
-    assert_eq!(ASKED.with(|asked| asked.get()), 2);
+    // Found faces stay stable; absence is retried so installation can recover.
+    assert_eq!(ASKED.with(|asked| asked.get()), 4);
 }
 
 thread_local! {
@@ -618,5 +618,18 @@ fn the_renderer_enables_embedded_fonts_by_default() {
     assert!(
         defaults.is_some_and(|line| line.contains("\"embedded-fonts\"")),
         "direct renderer consumers retain embedded fonts by default"
+    );
+}
+
+#[test]
+fn a_missing_font_slot_recovers_in_the_same_catalogue_after_installation() {
+    thread_local! { static INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    let catalogue =
+        font::Catalogue::new(|id| INSTALLED.with(|v| v.get()).then(|| Face::bundled(id)));
+    assert!(catalogue.get(FaceId::SansRegular).is_none());
+    INSTALLED.with(|v| v.set(true));
+    assert_eq!(
+        catalogue.get(FaceId::SansRegular).map(|f| f.pdf_name()),
+        Some("LiberationSans")
     );
 }
