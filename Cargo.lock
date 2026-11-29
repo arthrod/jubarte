@@ -1850,6 +1850,7 @@ dependencies = [
  "jubarte-edit",
  "jubarte-render",
  "rmcp",
+ "saphyr",
  "serde",
  "serde_json",
  "tokio",

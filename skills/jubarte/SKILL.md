@@ -7,6 +7,12 @@ metadata:
   version: "0.20.0"
 ---
 
+<!--
+SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # DOCX with jubarte: read, edit as tracked changes, verify
 
 `jubarte` reads a `.docx` into addressable paragraphs, applies exact edits

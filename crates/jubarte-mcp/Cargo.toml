@@ -16,7 +16,7 @@ description = "The jubarte engine's stdio Model Context Protocol adapter"
 readme = "README.md"
 keywords = ["docx", "mcp", "word"]
 categories = ["text-processing"]
-include = ["/src/**", "/README.md", "/LICENSE", "/NOTICE"]
+include = ["/src/**", "/build.rs", "/skill/jubarte/**", "/README.md", "/LICENSE", "/NOTICE"]
 
 [lib]
 name = "jubarte_mcp"
@@ -35,4 +35,9 @@ tokio-util = { workspace = true }
 
 # Already locked workspace serializers; no new third-party packages.
 serde = { workspace = true }
+serde_json = { workspace = true }
+
+[build-dependencies]
+# Already resolved workspace packages; YAML parsing stays out of the server.
+saphyr = { workspace = true }
 serde_json = { workspace = true }

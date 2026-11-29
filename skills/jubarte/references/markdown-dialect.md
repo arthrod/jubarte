@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Markdown dialect and the agent view
 
 `read` prints a YAML header (revision and comment counts, authors with

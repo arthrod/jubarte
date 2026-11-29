@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+#
+# SPDX-License-Identifier: Apache-2.0
+"""Sync the canonical skill into the published MCP crate; --check never writes."""
+
+import argparse
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SOURCE = ROOT / "skills/jubarte"
+DESTINATION = ROOT / "crates/jubarte-mcp/skill/jubarte"
+
+
+def snapshot(directory: Path) -> dict[str, bytes]:
+    result = {}
+    for path in sorted(directory.rglob("*")):
+        if path.is_symlink():
+            raise ValueError(f"skill symlink is forbidden: {path}")
+        if path.is_dir():
+            continue
+        name = path.relative_to(directory).as_posix()
+        if path.suffix != ".md" or not path.is_file():
+            raise ValueError(f"skill must contain only Markdown files: {path}")
+        content = path.read_bytes()
+        content.decode("utf-8")
+        result[name] = content
+    return result
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+    source = snapshot(SOURCE)
+    if "SKILL.md" not in source:
+        raise ValueError("canonical skill is missing SKILL.md")
+    copy = snapshot(DESTINATION)
+    changed = [name for name in sorted(source.keys() | copy.keys())
+               if source.get(name) != copy.get(name)]
+    if args.check:
+        for name in changed:
+            print(f"skill copy differs: {name}")
+        if not changed:
+            print(f"skill copy is byte-identical ({len(source)} files)")
+        return int(bool(changed))
+    for name in changed:
+        target = DESTINATION / name
+        if name in source:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(source[name])
+        else:
+            target.unlink()
+    print(f"synced {len(source)} skill files ({len(changed)} changed)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

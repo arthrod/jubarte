@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Command flags (jubarte 0.20.0)
 
 Verified against `jubarte <command> --help` on 0.20.0. Global: `-q/--quiet`

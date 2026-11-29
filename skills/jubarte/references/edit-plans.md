@@ -1,3 +1,9 @@
+<!--
+SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+
+SPDX-License-Identifier: Apache-2.0
+-->
+
 # Edit plans
 
 A plan is JSON: `schema_version`, `source_sha256` (the `sha256:` line of
