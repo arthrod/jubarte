@@ -23,16 +23,32 @@ LOREM = (
 
 
 def run(text, rpr=""):
+    """One `w:r` of `text`, its run properties `rpr` (raw XML) when given.
+
+    Text with leading or trailing space keeps it (`xml:space="preserve"`).
+    """
     space = ' xml:space="preserve"' if text != text.strip() else ""
     return f"<w:r>{'<w:rPr>' + rpr + '</w:rPr>' if rpr else ''}<w:t{space}>{text}</w:t></w:r>"
 
 
 def para(label, ppr="", text="", rpr="", runs=None):
+    """One `w:p`: its paragraph properties `ppr` (raw XML), then its body.
+
+    The body is one run of `label` and `text`, with run properties `rpr`.
+    When `runs` (raw XML) is given it is the whole body, and `label`,
+    `text` and `rpr` are ignored.
+    """
     body = runs if runs is not None else run(f"{label} {text}".strip(), rpr)
     return f"<w:p>{'<w:pPr>' + ppr + '</w:pPr>' if ppr else ''}{body}</w:p>"
 
 
 def sp(before=None, after=None, line=None, rule=None, extra=""):
+    """A `w:spacing` element; an argument left `None` writes no attribute.
+
+    `before` and `after` are twips (twentieths of a point). `line` follows
+    `rule`: 240ths of single spacing under `auto` (or no rule), twips under
+    `exact` and `atLeast`. `extra` is raw attribute text appended as is.
+    """
     attrs = "".join(
         f' w:{k}="{v}"'
         for k, v in (("before", before), ("after", after), ("line", line), ("lineRule", rule))
@@ -50,6 +66,7 @@ FONTS = {
 
 
 def fonts(name):
+    """A `w:rFonts` naming `name` for the ASCII, high-ANSI and complex scripts."""
     return f'<w:rFonts w:ascii="{name}" w:hAnsi="{name}" w:cs="{name}"/>'
 
 
