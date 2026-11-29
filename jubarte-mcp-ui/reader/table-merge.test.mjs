@@ -178,3 +178,13 @@ test('a line with no space to break at breaks after its last hyphen, as Word doe
   assert.deepEqual(texts(constrainLines([line(['ab cd-efgh', 0])], 70, 29, () => 10)), ['ab cd-', 'efgh']);
   assert.deepEqual(texts(constrainLines([line(['-abcdefgh', 0])], 50, 29, () => 10)), ['-abcd', 'efgh']);
 });
+
+test('closing punctuation never starts the line after a hyphen or space break (CodeRabbit on #105)', async () => {
+  const { constrainLines } = await import('./table-layout.js');
+  // "ab-)" stays together, as it did before hyphen breaks: the break after "-"
+  // would start the next line with ")", which Word never does.
+  assert.deepEqual(texts(constrainLines([line(['ab-)cdefgh', 0])], 40, 29, () => 10)), ['ab-)', 'cdef', 'gh']);
+  assert.deepEqual(texts(constrainLines([line(['ab )cdefghij', 0])], 40, 29, () => 10)), ['ab )', 'cdef', 'ghij']);
+  // An ordinary hyphen still breaks after itself.
+  assert.deepEqual(texts(constrainLines([line(['ab-cdefgh', 0])], 40, 29, () => 10)), ['ab-', 'cdef', 'gh']);
+});

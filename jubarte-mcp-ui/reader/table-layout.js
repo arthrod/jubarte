@@ -1591,7 +1591,11 @@ export function constrainLines(lines, w, lh, glyphWidth, indent = { first: 0, re
         if (!space(c.ch) && end > start && used + c.cw > room + 0.01) break;
         used += c.cw;
         end++;
-        if (space(c.ch) || (HYPHEN.test(c.ch) && end - 1 > start && !space(chars[end - 2].ch)))
+        // A break is no break where the next character may not start a line (#82).
+        if (
+          (space(c.ch) || (HYPHEN.test(c.ch) && end - 1 > start && !space(chars[end - 2].ch))) &&
+          !(end < chars.length && NO_LINE_START.test(chars[end].ch))
+        )
           lastBreak = end;
       }
       if (end < chars.length && lastBreak > start) end = lastBreak;
