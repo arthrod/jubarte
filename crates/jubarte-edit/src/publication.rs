@@ -442,20 +442,8 @@ impl StagedFile {
         if self.fail_cleanup {
             return Err(io::Error::other("injected cleanup"));
         }
-        match self.parent.symlink_metadata(name) {
-            Ok(metadata) if metadata.is_symlink() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "refusing staging cleanup through a symlink",
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.scratch_name = None;
-                return Ok(());
-            }
-            Err(error) => return Err(error),
-            Ok(_) => (),
-        }
+        let substituted_symlink = self.parent.symlink_metadata(name)
+            .is_ok_and(|metadata| metadata.is_symlink());
         // Remove only our staging entries through the held directory. Never
         // recurse through `name`: a different real directory may occupy it.
         if let Some(scratch) = self.scratch.as_ref() {
@@ -476,11 +464,16 @@ impl StagedFile {
                 Err(error) => return Err(error),
             }
         }
-        // Windows directory handles deny FILE_SHARE_DELETE. Close only after
-        // deleting owned children; the last operation removes an empty directory.
-        drop(self.scratch.take());
-        self.parent.remove_dir(name)?;
+        // cap-std removes the held directory, locating its identity on Unix and
+        // its handle-derived path on Windows, never a replacement at the old name.
+        if let Some(scratch) = self.scratch.take() {
+            scratch.remove_open_dir()?;
+        }
         self.scratch_name = None;
+        if substituted_symlink {
+            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
+                "preserved substituted staging symlink"));
+        }
         Ok(())
     }
 }
@@ -651,9 +644,8 @@ impl Backend for FsBackend<'_> {
         let name = format!(".jubarte-{}.partial", staging_suffix());
         // Exclusive mkdir: a collision is an error, never an existing staging area.
         parent.create_dir_with(&name, &builder)?;
-        let scratch = parent.open_dir(&name).inspect_err(|_| {
-            let _ = parent.remove_dir(&name);
-        })?;
+        // On open failure we cannot prove which directory now occupies the name.
+        let scratch = parent.open_dir(&name)?;
         let mut staged = StagedFile {
             path: path.to_path_buf(),
             parent,

@@ -311,6 +311,19 @@ fn mcp_confinement_cleanup_never_deletes_a_substituted_directory() {
 
 #[cfg(unix)]
 #[test]
+fn mcp_confinement_cleanup_preserves_foreign_empty_directory() {
+    let sandbox = Sandbox::new();
+    let root = Root::open(&sandbox.root).unwrap();
+    let pending = root.prepare_new("new", b"bytes").unwrap();
+    let scratch = fs::read_dir(&sandbox.root).unwrap().next().unwrap().unwrap().path();
+    fs::rename(&scratch, sandbox.root.join("owned-staging")).unwrap();
+    fs::create_dir(&scratch).unwrap();
+    drop(pending);
+    assert!(scratch.is_dir(), "cleanup removed a foreign empty directory");
+}
+
+#[cfg(unix)]
+#[test]
 fn mcp_confinement_input_symlink_swap_never_reads_outside_bytes() {
     use std::{os::unix::fs::symlink, sync::Barrier};
     let sandbox = Sandbox::new();
