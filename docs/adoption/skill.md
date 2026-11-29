@@ -33,21 +33,22 @@ Git Bash and substitute `jubarte.exe` for `jubarte`.
 VERSION=0.20.0 # replace with a tagged release containing these assets
 TARGET=macos-aarch64
 VARIANT=slim
+PLATFORM=$(printf %s "$TARGET" | tr '-' '.') # asset names avoid updater tokens
 REPO=jandira-tech/jubarte
 SUFFIX=
 if [ "$VARIANT" = slim ]; then SUFFIX=-slim; fi
 mkdir -p jubarte-download
 cd jubarte-download
 gh release download "v$VERSION" --repo "$REPO" \
-  --pattern "jubarte-skill$SUFFIX-$VERSION-$TARGET.zip" \
-  --pattern "jubarte-plugin-$VARIANT-$VERSION-$TARGET.zip" \
-  --pattern "jubarte-$VARIANT-$VERSION-$TARGET.mcpb" \
+  --pattern "jubarte-skill$SUFFIX-$VERSION-$PLATFORM.zip" \
+  --pattern "jubarte-plugin-$VARIANT-$VERSION-$PLATFORM.zip" \
+  --pattern "jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb" \
   --pattern marketplace.json --pattern SHA256SUMS.txt
 for file in *.zip *.mcpb; do
   gh attestation verify "$file" --repo "$REPO"
 done
-unzip "jubarte-skill$SUFFIX-$VERSION-$TARGET.zip" -d skill
-unzip "jubarte-plugin-$VARIANT-$VERSION-$TARGET.zip" -d plugin
+unzip "jubarte-skill$SUFFIX-$VERSION-$PLATFORM.zip" -d skill
+unzip "jubarte-plugin-$VARIANT-$VERSION-$PLATFORM.zip" -d plugin
 chmod +x skill/jubarte/bin/jubarte plugin/skills/jubarte/bin/jubarte
 ```
 
@@ -77,7 +78,7 @@ and launches its bundled MCP server.
 On macOS, open the selected bundle in Claude Desktop:
 
 ```sh
-open "jubarte-$VARIANT-$VERSION-$TARGET.mcpb"
+open "jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb"
 ```
 
 On Windows, double-click the `.mcpb` or select it through Claude Desktop's
@@ -127,7 +128,7 @@ binary that is absent from the repository.
 
 ## MCP Registry and direct stdio
 
-The release attaches ten `server-VARIANT-TARGET.json` records and a default
+The release attaches ten `server-VARIANT-PLATFORM.json` records and a default
 `server.json` for full macOS arm64. Each record's MCPB URL and `fileSha256`
 refer to the exact uploaded bundle. A Registry-aware client can discover the
 appropriate `io.github.jandira-tech/jubarte-VARIANT-TARGET` record once it is
@@ -136,7 +137,7 @@ release-time check. To obtain the record directly:
 
 ```sh
 gh release download "v$VERSION" --repo "$REPO" \
-  --pattern "server-$VARIANT-$TARGET.json"
+  --pattern "server-$VARIANT-$PLATFORM.json"
 ```
 
 Install its referenced MCPB through an MCPB-capable client, or configure any

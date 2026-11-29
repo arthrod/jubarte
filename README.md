@@ -364,14 +364,14 @@ returns `FONT_UNAVAILABLE`. Read, edit, compare and validate need no fonts.
 Full exceeds the 16 MiB skill ceiling; choose slim for hosts with that limit.
 
 Use a tagged release containing the skill artifacts. `VERSION`, `TARGET`,
-`VARIANT`, extraction and verification are explained in the
+`VARIANT`, `PLATFORM`, extraction and verification are explained in the
 [installation guide](docs/adoption/skill.md); the source checkout contains no
 bundled executable. Generated manifests do not prove directory acceptance.
 
 | Market | Install after download and extraction |
 | --- | --- |
 | Claude Code plugin marketplace | `claude plugin marketplace add "https://github.com/jandira-tech/jubarte/releases/download/v$VERSION/marketplace.json"`, then `claude plugin install jubarte-slim-macos-aarch64@jubarte` (choose your CPU/variant) |
-| Claude Desktop | `open "jubarte-$VARIANT-$VERSION-$TARGET.mcpb"` on macOS, or open the bundle through Desktop's extension UI |
+| Claude Desktop | `open "jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb"` on macOS, or open the bundle through Desktop's extension UI |
 | Gemini CLI extension | `gemini extensions install "$(pwd)/plugin"` |
 | Codex | `codex mcp add jubarte -- "$(pwd)/skill/jubarte/bin/jubarte" mcp --root /absolute/documents` |
 | MCP Registry | `gh release download "v$VERSION" --repo jandira-tech/jubarte --pattern "server-$VARIANT-$TARGET.json"`; install its referenced MCPB in a compatible client |

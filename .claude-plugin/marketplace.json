@@ -14,7 +14,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-macos-aarch64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-macos.aarch64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
@@ -24,7 +24,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-macos-x86_64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-macos.x86_64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
@@ -34,7 +34,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-linux-musl-x86_64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-linux.musl.x86_64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
@@ -44,7 +44,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-linux-musl-aarch64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-linux.musl.aarch64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
@@ -54,7 +54,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-windows-x86_64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-full-0.20.0-windows.x86_64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
@@ -64,7 +64,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-macos-aarch64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-macos.aarch64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
@@ -74,7 +74,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-macos-x86_64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-macos.x86_64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
@@ -84,7 +84,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-linux-musl-x86_64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-linux.musl.x86_64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
@@ -94,7 +94,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-linux-musl-aarch64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-linux.musl.aarch64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     },
@@ -104,7 +104,7 @@
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
       "source": {
         "source": "archive",
-        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-windows-x86_64.zip",
+        "url": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-plugin-slim-0.20.0-windows.x86_64.zip",
         "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
       }
     }

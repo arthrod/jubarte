@@ -10,7 +10,7 @@
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-slim-0.20.0-macos-aarch64.mcpb",
+      "identifier": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-slim-0.20.0-macos.aarch64.mcpb",
       "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "transport": {
         "type": "stdio"

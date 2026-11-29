@@ -49,8 +49,8 @@ def dist(tmp_path):
             market = tmp_path / f"market-{variant}-{target}"
             desktop = tmp_path / f"desktop-{variant}-{target}"
             package(ROOT, variant, target, binary, output, market, desktop)
-            (output / f"jubarte-plugin-{variant}-{VERSION}-{target}.zip").write_bytes(bundle(market))
-            (output / f"jubarte-{variant}-{VERSION}-{target}.mcpb").write_bytes(bundle(desktop))
+            (output / f"jubarte-plugin-{variant}-{VERSION}-{target.replace(chr(45), chr(46))}.zip").write_bytes(bundle(market))
+            (output / f"jubarte-{variant}-{VERSION}-{target.replace(chr(45), chr(46))}.mcpb").write_bytes(bundle(desktop))
     return output
 
 
@@ -67,7 +67,7 @@ def test_integration_prepare_hashes_and_gate_then_stage(dist, tmp_path):
 @pytest.mark.parametrize("kind", ["server", "marketplace"])
 def test_integration_wrong_hash_is_refused(dist, kind):
     prepare(dist, VERSION)
-    path = dist / ("server-full-macos-aarch64.json" if kind == "server" else "marketplace.json")
+    path = dist / ("server-full-macos.aarch64.json" if kind == "server" else "marketplace.json")
     data = json.loads(path.read_text())
     if kind == "server":
         data['packages'][0]['fileSha256'] = '0' * 64
@@ -81,13 +81,13 @@ def test_integration_wrong_hash_is_refused(dist, kind):
 
 def rewrite_skill(dist, variant, transform):
     suffix = VARIANTS[variant]['suffix']
-    path = dist / f"jubarte-skill{suffix}-{VERSION}-macos-aarch64.zip"
+    path = dist / f"jubarte-skill{suffix}-{VERSION}-macos.aarch64.zip"
     with zipfile.ZipFile(path) as z:
         files = {n.removeprefix('jubarte/'): z.read(n) for n in z.namelist()}
     transform(files)
     path.write_bytes(zip_bytes(files))
     # Keep both wrappers identical to the changed skill.
-    for name in [f"jubarte-plugin-{variant}-{VERSION}-macos-aarch64.zip", f"jubarte-{variant}-{VERSION}-macos-aarch64.mcpb"]:
+    for name in [f"jubarte-plugin-{variant}-{VERSION}-macos.aarch64.zip", f"jubarte-{variant}-{VERSION}-macos.aarch64.mcpb"]:
         p = dist / name
         with zipfile.ZipFile(p) as z:
             entries = {n: z.read(n) for n in z.namelist() if not n.startswith('skills/jubarte/')}
@@ -115,7 +115,7 @@ def test_integration_wrong_architecture_is_refused_even_with_correct_name(dist):
 
 
 def test_integration_duplicate_zip_entry_refused_before_extraction(dist):
-    path = dist / f"jubarte-skill-slim-{VERSION}-macos-aarch64.zip"
+    path = dist / f"jubarte-skill-slim-{VERSION}-macos.aarch64.zip"
     with zipfile.ZipFile(path, 'a') as z, pytest.warns(UserWarning):
         z.writestr('jubarte/SKILL.md', 'duplicate')
     with pytest.raises(ValueError, match="duplicate"):
@@ -123,8 +123,32 @@ def test_integration_duplicate_zip_entry_refused_before_extraction(dist):
 
 
 def test_integration_mcpb_payload_must_match_skill(dist):
-    path = dist / f"jubarte-slim-{VERSION}-macos-aarch64.mcpb"
+    path = dist / f"jubarte-slim-{VERSION}-macos.aarch64.mcpb"
     with zipfile.ZipFile(path, 'w') as z:
         z.writestr('manifest.json', manifests(VERSION, 'macos-aarch64', 'slim')['manifest.json'])
     with pytest.raises(ValueError, match="payload"):
         prepare(dist, VERSION)
+
+
+def test_integration_only_cli_archives_match_every_self_update_token():
+    import re
+    import yaml
+    from check_skill_release import metadata
+    source = (ROOT / "crates/jubarte-cli/src/update.rs").read_text()
+    body = source.split("fn asset_target_for(", 1)[1].split("\n}", 1)[0]
+    tokens = re.findall(r'=> "([^" ]+)"', body)
+    assert tokens
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+    cli = {f"jubarte-{VERSION}-{row['artifact']}" +
+           (".zip" if row['artifact'].startswith("windows") else ".tar.gz")
+           for row in jobs["binaries"]["strategy"]["matrix"]["include"]}
+    # metadata only needs read_bytes; no disk/network in the hash calculation.
+    class Bytes:
+        def read_bytes(self):
+            return b"artifact"
+    assets = artifact_names(VERSION)
+    records = metadata({name: Bytes() for name in assets}, {}, VERSION)
+    names = cli | assets | set(records) | {"SHA256SUMS.txt"}
+    for token in tokens:
+        matching = {name for name in names if token in name}
+        assert len(matching) == 1 and matching <= cli, (token, matching)

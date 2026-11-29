@@ -42,3 +42,9 @@ def test_crate_bootstrap_is_explicit_and_drafts_stay_drafts():
         assert 'draft only' in text
     assert '[DECIDE]' in (folder / 'LAUNCH_CHECKLIST.md').read_text()
     assert '14,360,646' in (folder / 'SOURCES.md').read_text()
+
+
+def test_readme_mcpb_download_uses_the_asset_platform_label():
+    readme = (ROOT / 'README.md').read_text()
+    assert '"jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb"' in readme
+    assert '"jubarte-$VARIANT-$VERSION-$TARGET.mcpb"' not in readme

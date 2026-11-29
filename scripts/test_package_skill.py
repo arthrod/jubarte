@@ -57,7 +57,7 @@ def test_integration_packages_canonical_bytes_and_stages_native_wrapper(tmp_path
     import tomllib
 
     version = tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"]
-    assert archive.name == f"jubarte-skill-slim-{version}-macos-aarch64.zip"
+    assert archive.name == f"jubarte-skill-slim-{version}-macos.aarch64.zip"
     assert archive.read_bytes() == second.read_bytes()
     extracted = stage / "skills/jubarte"
     for source in (root / "skills/jubarte").rglob("*"):

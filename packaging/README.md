@@ -21,12 +21,12 @@ python3 scripts/package_skill.py --variant slim --target macos-aarch64 \
   --binary target/skill/jubarte --output .scratch/l7/dist \
   --market-dir .scratch/l7/market-slim \
   --mcpb-dir .scratch/l7/desktop-slim
-unzip .scratch/l7/dist/jubarte-skill-slim-0.20.0-macos-aarch64.zip -d .scratch/l7/clean
+unzip .scratch/l7/dist/jubarte-skill-slim-0.20.0-macos.aarch64.zip -d .scratch/l7/clean
 python3 scripts/check_skill_package.py .scratch/l7/clean/jubarte --variant slim \
-  --archive .scratch/l7/dist/jubarte-skill-slim-0.20.0-macos-aarch64.zip
+  --archive .scratch/l7/dist/jubarte-skill-slim-0.20.0-macos.aarch64.zip
 claude plugin validate --strict .scratch/l7/market-slim
 mcpb validate .scratch/l7/desktop-slim/manifest.json
-mcpb pack .scratch/l7/desktop-slim .scratch/l7/dist/jubarte-slim-0.20.0-macos-aarch64.mcpb
+mcpb pack .scratch/l7/desktop-slim .scratch/l7/dist/jubarte-slim-0.20.0-macos.aarch64.mcpb
 ```
 
 For full, build with `cargo build --locked --profile skill --features mcp`
@@ -55,11 +55,11 @@ contain no bundled executable and are not installable binary releases.
 
 | Consumer | File / layout | Launch and scope |
 | --- | --- | --- |
-| Agent Skills | `jubarte-skill[-slim]-VERSION-TARGET.zip`, root `jubarte/` | Skill invokes `bin/jubarte[.exe]` directly. |
+| Agent Skills | `jubarte-skill[-slim]-VERSION-PLATFORM.zip`, root `jubarte/` | Skill invokes `bin/jubarte[.exe]` directly. |
 | stdio MCP | The extracted executable | `bin/jubarte mcp --root /absolute/documents`; newline JSON-RPC. |
 | Claude Code | Staged wrapper root `.claude-plugin/plugin.json` and `skills/jubarte/` | `${CLAUDE_PLUGIN_ROOT}/skills/jubarte/bin/jubarte[.exe] mcp --root ${user_config.root}`. |
-| Claude marketplace | `.claude-plugin/marketplace.json` | Ten explicit archive sources, `jubarte-plugin-VARIANT-VERSION-TARGET.zip`; release supplies archives and SHA-256 values. |
-| Claude Desktop / MCPB | `jubarte-VARIANT-VERSION-TARGET.mcpb` | Schema 0.4, `server.type=binary`, OS override, required directory `user_config.root`. |
+| Claude marketplace | `.claude-plugin/marketplace.json` | Ten explicit archive sources, `jubarte-plugin-VARIANT-VERSION-PLATFORM.zip`; release supplies archives and SHA-256 values. |
+| Claude Desktop / MCPB | `jubarte-VARIANT-VERSION-PLATFORM.mcpb` | Schema 0.4, `server.type=binary`, OS override, required directory `user_config.root`. |
 | Gemini CLI | Wrapper `gemini-extension.json`, `GEMINI.md`, `skills/jubarte/` | `${extensionPath}` native binary, `${workspacePath}` root. |
 | Codex | Wrapper `.codex-plugin/plugin.json`, `skills/jubarte/` | Skill-only compatibility plugin. Run bundled executable directly; configure a native MCP server separately with absolute executable and root paths. |
 | MCP Registry | Per-target/variant `server.json` | Schema 2025-12-11, `registryType=mcpb`, stdio; immutable versioned MCPB URL and release hash. |
@@ -203,3 +203,6 @@ Alternatively use the documented `scripts/release.sh VERSION ...
 Revoke the bootstrap credential, register `release.yml` in environment
 `release` of `jandira-tech/jubarte` as the new crate's trusted publisher, then
 rerun the publishing job. No bootstrap publication occurs during layer work.
+
+Release asset platform labels replace target hyphens with dots (for example,
+`macos.aarch64`). This reserves updater target tokens for CLI archives.

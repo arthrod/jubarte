@@ -16,7 +16,7 @@ import tempfile
 import zipfile
 
 from check_skill_package import Entry, check_entries, check_tree, tree_entries
-from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, slug, version_at
+from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, slug, version_at, row_names
 from sync_license_files import bundle
 
 
@@ -148,7 +148,7 @@ def package(
     files["THIRD_PARTY_NOTICES.md"] = bundle(root).encode()
     check_entries([Entry(name, len(data), content=data) for name, data in files.items()], variant)
     output.mkdir(parents=True, exist_ok=True)
-    archive = output / f"jubarte-skill{VARIANTS[variant]['suffix']}-{version}-{target}.zip"
+    archive = output / row_names(version, variant, target)[0]
     archive.write_bytes(zip_bytes(files))
     if market_dir is not None:
         stage_wrapper(root, market_dir, files, version, target, variant, archive, False)

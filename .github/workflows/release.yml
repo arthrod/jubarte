@@ -290,25 +290,26 @@ jobs:
             python3 scripts/package_skill.py --target "$ART" --variant "$variant" \
               --binary ".scratch/skill-binaries/$variant/$EXE" --output dist \
               --market-dir "$market" --mcpb-dir "$desktop"
+            PLATFORM="${ART//-/.}"
             suffix=""
             if [ "$variant" = slim ]; then suffix=-slim; fi
             python3 scripts/check_skill_package.py "$market/skills/jubarte" \
-              --variant "$variant" --archive "dist/jubarte-skill${suffix}-$VER-$ART.zip"
+              --variant "$variant" --archive "dist/jubarte-skill${suffix}-$VER-$PLATFORM.zip"
             pnpm dlx @anthropic-ai/mcpb@2.1.2 validate "$desktop/manifest.json"
-            pnpm dlx @anthropic-ai/mcpb@2.1.2 pack "$desktop" "dist/jubarte-$variant-$VER-$ART.mcpb"
+            pnpm dlx @anthropic-ai/mcpb@2.1.2 pack "$desktop" "dist/jubarte-$variant-$VER-$PLATFORM.mcpb"
           done
           python3 - <<'PY'
           import json, os, shutil, sys
           from pathlib import Path
           sys.path.insert(0, 'scripts')
           from check_skill_release import checked_skill
-          from gen_market_manifests import VARIANTS
+          from gen_market_manifests import VARIANTS, row_names
           sizes = {}
           for variant, row in VARIANTS.items():
               art, ver = os.environ['ART'], os.environ['VER']
-              archive = Path(f'dist/jubarte-skill{row["suffix"]}-{ver}-{art}.zip')
+              archive = Path('dist') / row_names(ver, variant, art)[0]
               sizes[variant] = checked_skill(archive, variant, art)[0]
-              shutil.make_archive(f'dist/jubarte-plugin-{variant}-{ver}-{art}', 'zip', f'.scratch/market-{variant}')
+              shutil.make_archive(str(Path('dist') / row_names(ver, variant, art)[2][:-4]), 'zip', f'.scratch/market-{variant}')
           Path(f'dist/skill-sizes-{art}.json').write_text(json.dumps(sizes, indent=2) + '\n')
           PY
       - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0

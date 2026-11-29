@@ -47,7 +47,7 @@ def test_market_launches_are_native_and_target_specific(target, variant):
     package = registry["packages"][0]
     assert package["registryType"] == "mcpb"
     assert package["transport"] == {"type": "stdio"}
-    assert package["identifier"].endswith(f"jubarte-{variant}-1.2.3-{target}.mcpb")
+    assert package["identifier"].endswith(f"jubarte-{variant}-1.2.3-{target.replace(chr(45), chr(46))}.mcpb")
     assert package["fileSha256"] == "0" * 64
 
 

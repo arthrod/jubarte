@@ -45,6 +45,24 @@ def slug(variant: str, target: str) -> str:
     return f"jubarte-{variant}-{target}".replace("_", "-")
 
 
+def asset_platform(target: str) -> str:
+    """Avoid the substring tokens used by every already-shipped self-updater."""
+    return target.replace("-", ".")
+
+
+def row_names(version: str, variant: str, target: str) -> tuple[str, str, str]:
+    platform = asset_platform(target)
+    return (
+        f"jubarte-skill{VARIANTS[variant]['suffix']}-{version}-{platform}.zip",
+        f"jubarte-{variant}-{version}-{platform}.mcpb",
+        f"jubarte-plugin-{variant}-{version}-{platform}.zip",
+    )
+
+
+def record_name(variant: str, target: str) -> str:
+    return f"server-{variant}-{asset_platform(target)}.json"
+
+
 def manifests(version: str, target: str, variant: str) -> dict[str, bytes]:
     row = TARGETS[target]
     name = slug(variant, target)
@@ -129,7 +147,7 @@ def manifests(version: str, target: str, variant: str) -> dict[str, bytes]:
         "packages": [
             {
                 "registryType": "mcpb",
-                "identifier": f"{REPO}/releases/download/v{version}/jubarte-{variant}-{version}-{target}.mcpb",
+                "identifier": f"{REPO}/releases/download/v{version}/{row_names(version, variant, target)[1]}",
                 "fileSha256": "0" * 64,
                 "transport": {"type": "stdio"},
             }
@@ -163,7 +181,7 @@ def generate(version: str) -> dict[str, bytes]:
                     "description": DESCRIPTION,
                     "source": {
                         "source": "archive",
-                        "url": f"{REPO}/releases/download/v{version}/jubarte-plugin-{variant}-{version}-{target}.zip",
+                        "url": f"{REPO}/releases/download/v{version}/{row_names(version, variant, target)[2]}",
                         "sha256": "0" * 64,
                     },
                 }
