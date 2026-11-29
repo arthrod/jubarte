@@ -4538,25 +4538,36 @@ fn main() -> ExitCode {
 }
 
 fn cli_main() -> ExitCode {
-    // A host's bound on any task, a hostile input's included (#2016).
-    match jubarte::cli::env_timeout() {
-        Ok(Some(limit)) => arm_timeout(limit, "JUBARTE_TIMEOUT"),
-        Ok(None) => {}
-        Err(message) => {
-            eprintln!("error: {message}");
-            return ExitCode::from(EXIT_USAGE);
-        }
-    }
     let argv: Vec<String> = std::env::args_os()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned())
         .collect();
-    let cli = Cli::try_parse_from(
+    let parsed = Cli::try_parse_from(
         // The help and usage lines name `jubarte` on every OS, not the
         // binary's own file name (`jubarte.exe` on Windows, #568).
         std::iter::once(std::ffi::OsString::from("jubarte")).chain(std::env::args_os().skip(1)),
-    )
-    .unwrap_or_else(|error| {
+    );
+    #[cfg(feature = "mcp")]
+    let bounded_task = match &parsed {
+        Ok(cli) => !matches!(&cli.command, Some(Command::Mcp { .. })),
+        Err(_) => argv.first().is_none_or(|arg| arg != "mcp"),
+    };
+    #[cfg(not(feature = "mcp"))]
+    let bounded_task = true;
+    // MCP lives for the client session. Keep timeout validation for other
+    // invocations, including help/usage errors, but arm only after parsing.
+    let timeout = if bounded_task {
+        match jubarte::cli::env_timeout() {
+            Ok(limit) => limit,
+            Err(message) => {
+                eprintln!("error: {message}");
+                return ExitCode::from(EXIT_USAGE);
+            }
+        }
+    } else {
+        None
+    };
+    let cli = parsed.unwrap_or_else(|error| {
         // The shared parser rejects non-DOCX edit outputs before execution.
         // Preserve that refusal, but identify colliding publication roles
         // with the same stable code as the executor (C9).
@@ -4581,7 +4592,7 @@ fn cli_main() -> ExitCode {
             jubarte::cli::removed_spellings(argv.iter().map(String::as_str)).first()
         {
             let removed = jubarte::cli::removed_error(old, now);
-            if jubarte::cli::wants_json(&argv) {
+            if argv.first().is_none_or(|arg| arg != "mcp") && jubarte::cli::wants_json(&argv) {
                 let message = removed.strip_prefix("error: ").unwrap_or(&removed);
                 let _ = write_stdout(jubarte::cli::removed_json_error(
                     &error, &argv, "jubarte", message,
@@ -4595,13 +4606,17 @@ fn cli_main() -> ExitCode {
         for note in jubarte::cli::notes(&argv) {
             eprintln!("{note}");
         }
-        if jubarte::cli::wants_json(&argv)
+        if argv.first().is_none_or(|arg| arg != "mcp")
+            && jubarte::cli::wants_json(&argv)
             && let Some(line) = jubarte::cli::usage_json_error(&error, &argv, "jubarte")
         {
             let _ = write_stdout(line);
         }
         error.exit()
     });
+    if let Some(limit) = timeout {
+        arm_timeout(limit, "JUBARTE_TIMEOUT");
+    }
     for note in jubarte::cli::notes(&argv) {
         eprintln!("{note}");
     }

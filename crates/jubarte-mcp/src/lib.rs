@@ -6,7 +6,11 @@
 
 #![forbid(unsafe_code)]
 
-use std::{borrow::Cow, io, path::PathBuf};
+use std::{
+    borrow::Cow,
+    io,
+    path::{Path, PathBuf},
+};
 
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -46,20 +50,20 @@ impl ServerHandler for Server {
     }
 }
 
-/// Run until stdin closes. Call from synchronous code, outside a Tokio runtime.
+/// Resolve an existing absolute directory before starting the server.
 ///
-/// Only rmcp's transport writes stdout. The caller may report returned failures
-/// to stderr. EOF is successful both during discovery and after initialization.
-pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
-    if !opts.root.is_absolute() {
+/// Returns the canonical path (including symlink resolution). Invalid input
+/// and filesystem failures retain their `io::ErrorKind` for callers.
+pub fn resolve_root(path: &Path) -> Result<PathBuf, Error> {
+    if !path.is_absolute() {
         return Err(
             io::Error::new(io::ErrorKind::InvalidInput, "MCP root must be absolute").into(),
         );
     }
-    let root = opts.root.canonicalize().map_err(|error| {
+    let root = path.canonicalize().map_err(|error| {
         io::Error::new(
             error.kind(),
-            format!("MCP root {}: {error}", opts.root.display()),
+            format!("MCP root cannot be resolved {}: {error}", path.display()),
         )
     })?;
     if !root.is_dir() {
@@ -67,6 +71,15 @@ pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
             io::Error::new(io::ErrorKind::InvalidInput, "MCP root must be a directory").into(),
         );
     }
+    Ok(root)
+}
+
+/// Run until stdin closes. Call from synchronous code, outside a Tokio runtime.
+///
+/// Only rmcp's transport writes stdout. The caller may report returned failures
+/// to stderr. EOF is successful both during discovery and after initialization.
+pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
+    let root = resolve_root(&opts.root)?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;

@@ -15,15 +15,20 @@ struct Server {
     stdin: Option<ChildStdin>,
     lines: Receiver<Result<Value, String>>,
     _root: tempfile::TempDir,
+    next_id: u64,
 }
 
 impl Server {
     fn start() -> Self {
+        Self::with_timeout("1")
+    }
+
+    fn with_timeout(timeout: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_jubarte"))
             .args(["mcp", "--root"])
             .arg(root.path())
-            .env_remove("JUBARTE_TIMEOUT")
+            .env("JUBARTE_TIMEOUT", timeout)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -48,6 +53,7 @@ impl Server {
             stdin,
             lines,
             _root: root,
+            next_id: 0,
         }
     }
 
@@ -56,7 +62,10 @@ impl Server {
     }
 
     fn request(&mut self, request: &Value) -> Value {
-        self.send(request);
+        let mut request = request.clone();
+        self.next_id += 1;
+        request["id"] = json!(self.next_id);
+        self.send(&request);
         let response = self
             .lines
             .recv_timeout(Duration::from_secs(10))
@@ -108,6 +117,11 @@ fn modern(method: &str, version: &str) -> Value {
 }
 
 fn assert_identity(result: &Value, modern: bool) {
+    if modern {
+        assert_eq!(result["resultType"], "complete");
+        assert_eq!(result["ttlMs"], 0);
+        assert_eq!(result["cacheScope"], "private");
+    }
     let info = if modern {
         &result["_meta"]["io.modelcontextprotocol/serverInfo"]
     } else {
@@ -168,6 +182,11 @@ fn mcp_protocol_bad_version() {
     for method in ["server/discover", "tools/list"] {
         let response = server.request(&modern(method, "1900-01-01"));
         assert_eq!(response["error"]["code"], -32022);
+        assert_eq!(response["error"]["data"]["requested"], "1900-01-01");
+        assert_eq!(
+            response["error"]["data"]["supported"],
+            json!(["2025-11-25", "2026-07-28"])
+        );
     }
     server.eof();
 }
@@ -195,30 +214,32 @@ fn mcp_protocol_root_is_required() {
         .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("--root"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("required arguments were not provided")
+    );
 }
 
 fn root_output(root: &std::path::Path) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_jubarte"))
         .args(["mcp", "--root"])
         .arg(root)
-        .env_remove("JUBARTE_TIMEOUT")
+        .env("JUBARTE_TIMEOUT", "1")
         .stdin(Stdio::null())
         .output()
         .unwrap()
 }
 
-fn assert_root_refused(root: &std::path::Path) {
+fn assert_root_refused(root: &std::path::Path, message: &str) {
     let output = root_output(root);
     assert!(!output.status.success(), "invalid root accepted: {root:?}");
     assert!(output.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("MCP root"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(message));
 }
 
 #[test]
 fn mcp_protocol_root_missing_directory_is_refused() {
     let root = tempfile::tempdir().unwrap();
-    assert_root_refused(&root.path().join("missing"));
+    assert_root_refused(&root.path().join("missing"), "MCP root cannot be resolved");
 }
 
 #[test]
@@ -226,12 +247,12 @@ fn mcp_protocol_root_file_is_refused() {
     let root = tempfile::tempdir().unwrap();
     let file = root.path().join("file");
     std::fs::write(&file, b"not a directory").unwrap();
-    assert_root_refused(&file);
+    assert_root_refused(&file, "MCP root must be a directory");
 }
 
 #[test]
 fn mcp_protocol_root_relative_directory_is_refused() {
-    assert_root_refused(std::path::Path::new("."));
+    assert_root_refused(std::path::Path::new("."), "MCP root must be absolute");
 }
 
 #[test]
@@ -242,4 +263,121 @@ fn mcp_protocol_root_accepts_directory_alias() {
     assert!(output.status.success(), "{output:?}");
     assert!(output.stdout.is_empty());
     assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn mcp_protocol_ignores_task_timeout() {
+    let mut server = Server::start();
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_identity(
+        &server.request(&modern("server/discover", "2026-07-28"))["result"],
+        true,
+    );
+    server.eof();
+}
+
+#[test]
+fn mcp_protocol_direct_first_without_client_info() {
+    let mut server = Server::start();
+    let mut request = modern("tools/list", "2026-07-28");
+    request["params"]["_meta"]
+        .as_object_mut()
+        .unwrap()
+        .remove("io.modelcontextprotocol/clientInfo");
+    let response = server.request(&request);
+    assert_eq!(response["result"]["tools"], json!([]));
+    assert_eq!(response["result"]["resultType"], "complete");
+    assert_eq!(response["result"]["ttlMs"], 0);
+    assert_eq!(response["result"]["cacheScope"], "private");
+    server.eof();
+}
+
+#[test]
+fn mcp_protocol_requires_metadata() {
+    for method in ["tools/list", "server/discover"] {
+        let mut server = Server::start();
+        let response = server.request(&json!({"jsonrpc":"2.0", "id":1, "method":method}));
+        assert_eq!(response["error"]["code"], -32602);
+        server.eof();
+    }
+}
+
+#[test]
+fn mcp_protocol_usage_errors_keep_stdout_empty() {
+    let root = tempfile::tempdir().unwrap();
+    for args in [
+        vec!["mcp", "--json"],
+        vec!["mcp", "--root", root.path().to_str().unwrap(), "--json"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_jubarte"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(!output.stderr.is_empty());
+    }
+}
+
+// Filesystem integration tests: observe the public resolved path, not merely
+// successful startup. These need real OS canonicalization and symlink rules.
+#[test]
+fn mcp_protocol_resolve_root_normalizes_aliases() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("nested")).unwrap();
+    let resolved = jubarte::mcp::resolve_root(&root.path().join("nested/..")).unwrap();
+    assert_eq!(resolved, root.path().canonicalize().unwrap());
+}
+
+#[test]
+fn mcp_protocol_resolve_root_refusal_kinds() {
+    use std::io::{Error, ErrorKind};
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    std::fs::write(&file, b"data").unwrap();
+    for (path, kind) in [
+        (std::path::PathBuf::from("."), ErrorKind::InvalidInput),
+        (root.path().join("missing"), ErrorKind::NotFound),
+        (file, ErrorKind::InvalidInput),
+    ] {
+        let error = jubarte::mcp::resolve_root(&path).unwrap_err();
+        assert_eq!(error.downcast_ref::<Error>().unwrap().kind(), kind);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_protocol_resolve_root_symlink_and_loop() {
+    let root = tempfile::tempdir().unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(root.path(), &alias).unwrap();
+    assert_eq!(
+        jubarte::mcp::resolve_root(&alias).unwrap(),
+        root.path().canonicalize().unwrap()
+    );
+    let cycle = root.path().join("cycle");
+    std::os::unix::fs::symlink(&cycle, &cycle).unwrap();
+    let expected = cycle.canonicalize().unwrap_err();
+    let error = jubarte::mcp::resolve_root(&cycle).unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<std::io::Error>().unwrap().kind(),
+        expected.kind()
+    );
+}
+
+#[test]
+fn mcp_protocol_timeout_still_rejects_bad_cli_limits() {
+    let output = Command::new(env!("CARGO_BIN_EXE_jubarte"))
+        .arg("--help")
+        .env("JUBARTE_TIMEOUT", "soon")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("JUBARTE_TIMEOUT: 'soon'"));
+    let mut server = Server::with_timeout("soon");
+    assert_identity(
+        &server.request(&modern("server/discover", "2026-07-28"))["result"],
+        true,
+    );
+    server.eof();
 }
