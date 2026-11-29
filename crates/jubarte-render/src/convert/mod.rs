@@ -40,6 +40,7 @@ mod diff_render;
 mod drawing;
 mod fields;
 mod font;
+mod font_doctor;
 mod font_table;
 mod hf_lines;
 mod layout;
@@ -107,6 +108,7 @@ use wrap::*;
 
 pub use diff_render::{DiffOptions, PageDiff, RenderDiff, diff_render};
 pub use font::{EMBEDDED_FONTS, FontReportEntry, FontStep, font_report_json};
+pub use font_doctor::{FontDoctor, FontStyle, SubstituteFamily, font_doctor, font_doctor_text};
 
 /// The bundled catalogue faces alone (metric twins of Word's: Carlito for
 /// Calibri, Liberation for Arial and Times). Chrome parts load before the
@@ -272,15 +274,18 @@ fn with_options<T>(options: PdfOptions, f: impl FnOnce() -> T) -> T {
 #[path = "tests/with_options_tests.rs"]
 mod with_options_tests;
 
-/// Test support (`test-support`, #196): run `f` with no catalogue face
-/// at all, as in a build without `embedded-fonts` on a machine that has
-/// none of the faces. A render inside then refuses the document with
+/// Test support (`test-support`, #196): run `f` with no face from the
+/// machine and none from the catalogue, as in a build without
+/// `embedded-fonts` on a machine that has none of the faces, whatever
+/// this one has installed. A render inside then refuses the document with
 /// [`ConvertError::FontUnavailable`], unless it embeds every face it
 /// paints in.
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
-pub fn without_catalogue_fonts<T>(f: impl FnOnce() -> T) -> T {
-    font::with_slot_loader(|_| None, f)
+pub fn without_any_font<T>(f: impl FnOnce() -> T) -> T {
+    font::with_scope(font::FontScope::HERMETIC, || {
+        font::with_slot_loader(|_| None, f)
+    })
 }
 
 /// `CommentPlacement::End` is in force.

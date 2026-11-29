@@ -2,10 +2,10 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
-//! A render with no catalogue face at all (#196: a build without
-//! `embedded-fonts` on a machine that has none of the faces). Every
-//! document is refused with `FONT_UNAVAILABLE` or drawn with the faces it
-//! embeds itself, and none of them takes the layout down.
+//! A render with no face from the machine and none from the catalogue
+//! (#196: a build without `embedded-fonts` on a machine that has none of
+//! the faces). Every document is refused with `FONT_UNAVAILABLE` or drawn
+//! with the faces it embeds itself, and none takes the layout down.
 
 use jubarte::convert::{ConvertError, PdfOptions, RenderRequest, render};
 
@@ -36,27 +36,27 @@ fn fixture_docx_files() -> Vec<std::path::PathBuf> {
 }
 
 #[test]
-fn no_fixture_takes_the_layout_down_without_a_catalogue_face() {
+fn no_fixture_takes_the_layout_down_without_any_font() {
     let files = fixture_docx_files();
     assert!(
         files.len() >= 200,
         "the sweep reads the fixtures: {}",
         files.len()
     );
-    let (mut refused, mut drawn, mut unreadable) = (0, 0, 0);
+    let (mut refused, mut drawn, mut other, mut unreadable) = (0, 0, 0, 0);
     for path in &files {
         let Ok(bytes) = std::fs::read(path) else {
             unreadable += 1;
             continue;
         };
         let shown = path.display().to_string();
-        let result = jubarte::convert::without_catalogue_fonts(|| {
+        let result = jubarte::convert::without_any_font(|| {
             render(
                 bytes.as_slice(),
                 PdfOptions::default(),
                 RenderRequest {
                     pdf: true,
-                    png_dpi: Some(36.0),
+                    png_dpi: None,
                     pages: None,
                 },
             )
@@ -68,26 +68,35 @@ fn no_fixture_takes_the_layout_down_without_a_catalogue_face() {
             Ok(None) => drawn += 1,
             Ok(Some(false)) => panic!("{shown}: a page that is not a PDF"),
             Err(ConvertError::FontUnavailable { .. }) => refused += 1,
-            Err(
-                ConvertError::OpenPackage(_)
-                | ConvertError::MissingDocument
-                | ConvertError::Emit(_)
-                | ConvertError::Raster(_)
-                | ConvertError::PageOutOfRange { .. }
-                | ConvertError::PageNotKept { .. },
-            ) => {}
+            // A fixture a conversion refuses for another reason (a probe
+            // of a refusal elsewhere in the suite): the fonts play no part.
+            Err(_) => other += 1,
         }
     }
-    // What this machine has installed decides how many of the fixtures a
-    // render can still draw from the system's faces; both outcomes are
-    // the contract, and neither is a panic.
     eprintln!(
-        "{} fixtures: {refused} refused with FONT_UNAVAILABLE, {drawn} drawn, {unreadable} unreadable",
+        "{} fixtures: {refused} refused with FONT_UNAVAILABLE, {drawn} drawn from their own embedded faces, {other} refused otherwise",
         files.len()
     );
     assert!(
-        refused + drawn >= files.len() - unreadable - files.len() / 10,
-        "{refused} refused and {drawn} drawn of {}",
+        refused + drawn + other + unreadable == files.len(),
+        "{refused} + {drawn} + {other} + {unreadable} of {}",
+        files.len()
+    );
+    assert!(
+        other + unreadable <= files.len() / 50,
+        "{other} of {} fixtures were refused for another reason, {unreadable} unreadable",
+        files.len()
+    );
+    // Only a document that embeds every face it paints in draws without
+    // any other; the fixtures are ordinary Word documents.
+    assert!(
+        drawn <= files.len() / 20,
+        "{drawn} of {} drew without any font but their own",
+        files.len()
+    );
+    assert!(
+        refused >= files.len() * 9 / 10,
+        "{refused} of {} refused",
         files.len()
     );
 }

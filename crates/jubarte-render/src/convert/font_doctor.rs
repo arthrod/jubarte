@@ -1,0 +1,470 @@
+// SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+//
+// SPDX-License-Identifier: Apache-2.0
+
+//! What a render on this machine can draw with (#196): `jubarte doctor`'s
+//! report. The 16 embedded font programs are a build feature
+//! (`embedded-fonts`, [`super::EMBEDDED_FONTS`]); a build without them
+//! takes its faces from the machine, and refuses a document whose family
+//! is neither installed nor covered by an open substitute
+//! (`FONT_UNAVAILABLE`). The report says which it is, where a render
+//! looks, and which of the four open substitute families it found.
+
+use serde::Serialize;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use super::EMBEDDED_FONTS;
+use super::font::{self, FaceId};
+
+/// One of the four styles a family is asked in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FontStyle {
+    /// The upright face of normal weight.
+    Regular,
+    /// The upright face of bold weight.
+    Bold,
+    /// The slanted face of normal weight.
+    Italic,
+    /// The slanted face of bold weight.
+    BoldItalic,
+}
+
+impl FontStyle {
+    /// Every style, in the order reports list them.
+    const ALL: [Self; 4] = [Self::Regular, Self::Bold, Self::Italic, Self::BoldItalic];
+
+    /// `regular`, `bold`, `italic` or `bold-italic`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Regular => "regular",
+            Self::Bold => "bold",
+            Self::Italic => "italic",
+            Self::BoldItalic => "bold-italic",
+        }
+    }
+
+    /// The style's (bold, italic).
+    const fn flags(self) -> (bool, bool) {
+        match self {
+            Self::Regular => (false, false),
+            Self::Bold => (true, false),
+            Self::Italic => (false, true),
+            Self::BoldItalic => (true, true),
+        }
+    }
+}
+
+/// One open substitute family, and where each of its styles comes from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct SubstituteFamily {
+    /// The family (`Carlito`, `Liberation Sans`, ...).
+    pub family: String,
+    /// The Word families whose catalogue slots stand in for it: a
+    /// document in one of them draws in this family when its own is
+    /// neither embedded nor installed.
+    pub stands_for: Vec<String>,
+    /// The styles the embedded programs provide.
+    pub embedded: Vec<FontStyle>,
+    /// The styles found installed on this machine.
+    pub host: Vec<FontStyle>,
+    /// The styles no source provides.
+    pub missing: Vec<FontStyle>,
+}
+
+/// `jubarte doctor`'s report: what a render on this machine can draw with.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FontDoctor {
+    /// Whether this build carries the 16 embedded font programs.
+    pub embedded: bool,
+    /// The folders a render searches for an installed face, in order.
+    pub search_directories: Vec<PathBuf>,
+    /// The four open substitute families.
+    pub families: Vec<SubstituteFamily>,
+    /// The substitute families with a style no source provides.
+    pub missing: Vec<String>,
+}
+
+/// The report for this build on this machine.
+#[must_use]
+pub fn font_doctor() -> FontDoctor {
+    font_doctor_with(
+        EMBEDDED_FONTS,
+        font::search_directories(),
+        &font::installed_family_faces,
+    )
+}
+
+/// The open substitute families, in the order every report lists them.
+const SUBSTITUTES: [&str; 4] = [
+    "Carlito",
+    "Liberation Sans",
+    "Liberation Serif",
+    "Liberation Mono",
+];
+
+/// [`font_doctor`] over given sources.
+fn font_doctor_with(
+    embedded: bool,
+    search_directories: Vec<PathBuf>,
+    host_faces: &impl Fn(&str) -> Vec<((bool, bool), Vec<u8>)>,
+) -> FontDoctor {
+    let families: Vec<SubstituteFamily> = SUBSTITUTES
+        .iter()
+        .map(|substitute| {
+            // Each Word family once, in the catalogue's order.
+            let mut stands_for: Vec<&str> = Vec::new();
+            for id in FaceId::all() {
+                if font::open_substitute(id) == *substitute
+                    && !stands_for.contains(&id.logical_family())
+                {
+                    stands_for.push(id.logical_family());
+                }
+            }
+            let installed: Vec<(bool, bool)> = host_faces(substitute)
+                .into_iter()
+                .map(|(style, _)| style)
+                .collect();
+            // The build's programs answer first; the machine's faces are
+            // listed all the same, as what a slim build on it would find.
+            let (mut own, mut host, mut missing) = (Vec::new(), Vec::new(), Vec::new());
+            for style in FontStyle::ALL {
+                if installed.contains(&style.flags()) {
+                    host.push(style);
+                }
+                if embedded {
+                    own.push(style);
+                } else if !installed.contains(&style.flags()) {
+                    missing.push(style);
+                }
+            }
+            SubstituteFamily {
+                family: (*substitute).to_string(),
+                stands_for: stands_for.into_iter().map(str::to_string).collect(),
+                embedded: own,
+                host,
+                missing,
+            }
+        })
+        .collect();
+    let missing = families
+        .iter()
+        .filter(|family| !family.missing.is_empty())
+        .map(|family| family.family.clone())
+        .collect();
+    FontDoctor {
+        embedded,
+        search_directories,
+        families,
+        missing,
+    }
+}
+
+/// The report as `jubarte doctor` prints it without `--json`: the build's
+/// embedded programs, the search folders, one line per substitute family
+/// (where each style comes from) and the families with a style missing.
+#[must_use]
+pub fn font_doctor_text(report: &FontDoctor) -> String {
+    let mut out = String::new();
+    if report.embedded {
+        out.push_str("embedded fonts: yes\n");
+    } else {
+        out.push_str("embedded fonts: no (this build draws with the faces of this machine)\n");
+    }
+    if !report.search_directories.is_empty() {
+        out.push_str("search folders:\n");
+        for dir in &report.search_directories {
+            let _ = writeln!(out, "  {}", dir.display());
+        }
+    }
+    let styles = |styles: &[FontStyle]| {
+        styles
+            .iter()
+            .map(|style| style.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    for family in &report.families {
+        let mut sources = Vec::new();
+        if !family.embedded.is_empty() {
+            sources.push(format!("embedded {}", styles(&family.embedded)));
+        }
+        if !family.host.is_empty() {
+            sources.push(format!("host {}", styles(&family.host)));
+        }
+        if !family.missing.is_empty() {
+            sources.push(format!("missing {}", styles(&family.missing)));
+        }
+        let _ = writeln!(
+            out,
+            "{}: {} (stands in for {})",
+            family.family,
+            sources.join("; "),
+            family.stands_for.join(", ")
+        );
+    }
+    if report.missing.is_empty() {
+        out.push_str("missing: none\n");
+    } else {
+        let _ = writeln!(out, "missing: {}", report.missing.join(", "));
+    }
+    out
+}
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+mod tests {
+    use super::*;
+
+    const ALL: [FontStyle; 4] = FontStyle::ALL;
+
+    /// A machine's faces, by family and (bold, italic): the names stand
+    /// for programs; the report reads the styles alone.
+    fn host(families: &[(&str, &[(bool, bool)])]) -> impl Fn(&str) -> Vec<((bool, bool), Vec<u8>)> {
+        let families: Vec<(String, Vec<(bool, bool)>)> = families
+            .iter()
+            .map(|(family, styles)| (family.to_string(), styles.to_vec()))
+            .collect();
+        move |family: &str| {
+            families
+                .iter()
+                .filter(|(name, _)| name == family)
+                .flat_map(|(_, styles)| styles.iter().map(|style| (*style, Vec::new())))
+                .collect()
+        }
+    }
+
+    fn family<'a>(report: &'a FontDoctor, name: &str) -> &'a SubstituteFamily {
+        report
+            .families
+            .iter()
+            .find(|family| family.family == name)
+            .unwrap_or_else(|| panic!("{name}: {:?}", report.families))
+    }
+
+    #[test]
+    fn the_report_lists_the_four_substitute_families_in_a_fixed_order() {
+        let report = font_doctor_with(true, Vec::new(), &host(&[]));
+        let names: Vec<&str> = report.families.iter().map(|f| f.family.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Carlito",
+                "Liberation Sans",
+                "Liberation Serif",
+                "Liberation Mono"
+            ]
+        );
+        assert_eq!(
+            family(&report, "Carlito").stands_for,
+            ["Calibri", "Aptos", "Aptos Display", "Calibri Light"]
+        );
+        assert_eq!(
+            family(&report, "Liberation Sans").stands_for,
+            ["Arial", "Verdana", "Symbol"]
+        );
+        assert_eq!(
+            family(&report, "Liberation Serif").stands_for,
+            ["Times New Roman", "Cambria", "Georgia", "Book Antiqua"]
+        );
+        assert_eq!(
+            family(&report, "Liberation Mono").stands_for,
+            ["Courier New", "Consolas"]
+        );
+        // Every catalogue slot stands behind one of them, once.
+        let covered: usize = report.families.iter().map(|f| f.stands_for.len()).sum();
+        let distinct: Vec<&String> = report
+            .families
+            .iter()
+            .flat_map(|f| f.stands_for.iter())
+            .collect();
+        assert_eq!(covered, distinct.len());
+        for id in FaceId::all() {
+            let name = id.logical_family();
+            let family = report
+                .families
+                .iter()
+                .find(|family| family.family == font::open_substitute(id))
+                .unwrap_or_else(|| panic!("{name}"));
+            assert!(
+                family.stands_for.iter().any(|stood| stood == name),
+                "{name} is not listed behind {}",
+                family.family
+            );
+        }
+    }
+
+    #[test]
+    fn a_build_with_the_embedded_programs_misses_nothing() {
+        let report = font_doctor_with(true, Vec::new(), &host(&[]));
+        assert!(report.embedded);
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        for family in &report.families {
+            assert_eq!(family.embedded, ALL, "{}", family.family);
+            assert!(family.host.is_empty(), "{}", family.family);
+            assert!(family.missing.is_empty(), "{}", family.family);
+        }
+    }
+
+    #[test]
+    fn a_slim_build_on_a_machine_without_the_faces_misses_every_family() {
+        let report = font_doctor_with(false, Vec::new(), &host(&[]));
+        assert!(!report.embedded);
+        assert_eq!(
+            report.missing,
+            [
+                "Carlito",
+                "Liberation Sans",
+                "Liberation Serif",
+                "Liberation Mono"
+            ]
+        );
+        for family in &report.families {
+            assert!(family.embedded.is_empty(), "{}", family.family);
+            assert!(family.host.is_empty(), "{}", family.family);
+            assert_eq!(family.missing, ALL, "{}", family.family);
+        }
+    }
+
+    #[test]
+    fn a_slim_build_reports_what_the_machine_has_style_by_style() {
+        let report = font_doctor_with(
+            false,
+            Vec::new(),
+            &host(&[
+                ("Carlito", &[(false, false), (true, false)]),
+                (
+                    "Liberation Mono",
+                    &[(false, false), (false, true), (true, false), (true, true)],
+                ),
+                // Not a substitute family: a report does not count it.
+                (
+                    "Calibri",
+                    &[(false, false), (true, false), (false, true), (true, true)],
+                ),
+            ]),
+        );
+        let carlito = family(&report, "Carlito");
+        assert_eq!(carlito.host, [FontStyle::Regular, FontStyle::Bold]);
+        assert_eq!(carlito.missing, [FontStyle::Italic, FontStyle::BoldItalic]);
+        assert_eq!(family(&report, "Liberation Mono").host, ALL);
+        assert!(family(&report, "Liberation Mono").missing.is_empty());
+        assert_eq!(
+            report.missing,
+            ["Carlito", "Liberation Sans", "Liberation Serif"]
+        );
+    }
+
+    #[test]
+    fn the_embedded_programs_come_first_and_the_host_fills_no_gap() {
+        // A style both provide is the build's: a machine's file never
+        // replaces an embedded program, so the report does not list it
+        // as found for its own sake.
+        let report = font_doctor_with(true, Vec::new(), &host(&[("Carlito", &[(false, false)])]));
+        let carlito = family(&report, "Carlito");
+        assert_eq!(carlito.embedded, ALL);
+        assert_eq!(carlito.host, [FontStyle::Regular]);
+        assert!(carlito.missing.is_empty());
+    }
+
+    #[test]
+    fn the_report_names_the_search_folders_in_order() {
+        let dirs = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+        let report = font_doctor_with(true, dirs.clone(), &host(&[]));
+        assert_eq!(report.search_directories, dirs);
+    }
+
+    #[test]
+    fn the_json_names_what_the_text_says() {
+        let report = font_doctor_with(
+            false,
+            vec![PathBuf::from("/fonts")],
+            &host(&[("Carlito", &[(false, false), (true, false)])]),
+        );
+        let json: serde_json::Value = serde_json::to_value(&report).expect("serializes");
+        assert_eq!(json["embedded"], false);
+        assert_eq!(json["search_directories"], serde_json::json!(["/fonts"]));
+        assert_eq!(
+            json["families"][0],
+            serde_json::json!({
+                "family": "Carlito",
+                "stands_for": ["Calibri", "Aptos", "Aptos Display", "Calibri Light"],
+                "embedded": [],
+                "host": ["regular", "bold"],
+                "missing": ["italic", "bold-italic"],
+            })
+        );
+        assert_eq!(json["families"].as_array().expect("array").len(), 4);
+        assert_eq!(
+            json["missing"],
+            serde_json::json!([
+                "Carlito",
+                "Liberation Sans",
+                "Liberation Serif",
+                "Liberation Mono"
+            ])
+        );
+    }
+
+    #[test]
+    fn the_text_says_whether_the_build_embeds_and_what_is_missing() {
+        let slim = font_doctor_with(
+            false,
+            vec![PathBuf::from("/fonts")],
+            &host(&[("Carlito", &[(false, false), (true, false)])]),
+        );
+        let text = font_doctor_text(&slim);
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("embedded fonts: no")),
+            "{text}"
+        );
+        assert!(text.contains("\n  /fonts\n"), "{text}");
+        assert!(
+            text.lines().any(|line| line
+                == "Carlito: host regular, bold; missing italic, bold-italic (stands in for Calibri, Aptos, Aptos Display, Calibri Light)"),
+            "{text}"
+        );
+        assert!(
+            text.lines().any(|line| line
+                == "missing: Carlito, Liberation Sans, Liberation Serif, Liberation Mono"),
+            "{text}"
+        );
+        let full = font_doctor_with(true, Vec::new(), &host(&[]));
+        let text = font_doctor_text(&full);
+        assert!(
+            text.lines()
+                .any(|line| line.starts_with("embedded fonts: yes")),
+            "{text}"
+        );
+        assert!(
+            text.lines().any(
+                |line| line.starts_with("Carlito: embedded regular, bold, italic, bold-italic")
+            ),
+            "{text}"
+        );
+        assert!(text.lines().any(|line| line == "missing: none"), "{text}");
+        assert!(!text.contains("search folders"), "{text}");
+    }
+
+    #[test]
+    fn this_builds_report_matches_its_feature() {
+        let report = font_doctor();
+        assert_eq!(report.embedded, EMBEDDED_FONTS);
+        assert_eq!(report.embedded, cfg!(feature = "embedded-fonts"));
+        assert_eq!(report.families.len(), 4);
+        // Whatever the machine has, the build's own programs answer.
+        if EMBEDDED_FONTS {
+            assert!(report.missing.is_empty());
+        }
+        // A test build carries the user folder unless the scope leaves
+        // it out; the system ones depend on the variable.
+        assert_eq!(
+            report.search_directories,
+            font::search_directories(),
+            "the report lists what the search lists"
+        );
+    }
+}

@@ -15,6 +15,13 @@ fn without_catalogue_fonts<T>(f: impl FnOnce() -> T) -> T {
     font::with_slot_loader(|_| None, f)
 }
 
+/// No face from the machine, and none from the catalogue: a build
+/// without `embedded-fonts` on a machine that has none of the faces,
+/// whatever this one has installed.
+fn without_any_font<T>(f: impl FnOnce() -> T) -> T {
+    font::with_scope(font::FontScope::HERMETIC, || without_catalogue_fonts(f))
+}
+
 #[test]
 fn a_slot_no_source_fills_hands_out_an_absent_face_instead_of_panicking() {
     without_catalogue_fonts(|| {
@@ -78,12 +85,9 @@ fn the_injected_catalogue_reaches_every_slot_a_document_asks_for() {
 
 #[test]
 fn an_injected_catalogue_ends_with_its_scope() {
-    font::with_slot_loader(
-        |_| None,
-        || {
-            assert!(font::catalogue_face(FaceId::SansRegular).is_none());
-        },
-    );
+    without_any_font(|| {
+        assert!(font::catalogue_face(FaceId::SansRegular).is_none());
+    });
     // A test build carries the embedded programs, so the process's own
     // catalogue serves the slot again.
     assert!(font::catalogue_face(FaceId::SansRegular).is_some());
@@ -210,54 +214,51 @@ fn a_document_no_source_can_draw_is_refused_before_a_page_is_written() {
     let docx = painted_docx();
     // The control: with the embedded faces the same document lays out.
     assert!(docx_to_pdf(&docx).is_ok());
-    font::with_slot_loader(
-        |_| None,
-        || {
-            for (name, error) in [
-                ("pdf", docx_to_pdf(&docx).err()),
-                (
-                    "report",
-                    docx_render_report(&docx, PdfOptions::default()).err(),
-                ),
-                ("png", docx_to_png(&docx, PdfOptions::default(), 72.0).err()),
-                ("fields", layout_facts(&docx).err()),
-                (
-                    "word style",
-                    docx_to_pdf_with(
-                        &docx,
-                        PdfOptions {
-                            revisions: RevisionStyle::Word,
-                            ..PdfOptions::default()
-                        },
-                    )
-                    .err(),
-                ),
-            ] {
-                let error =
-                    error.unwrap_or_else(|| panic!("{name}: a page was written without a face"));
-                assert!(
-                    matches!(error, ConvertError::FontUnavailable { .. }),
-                    "{name}: {error:?}"
-                );
-                assert!(
-                    error.to_string().starts_with("FONT_UNAVAILABLE: "),
-                    "{name}: {error}"
-                );
-            }
-            let rendered = render(
-                &docx,
-                PdfOptions::default(),
-                RenderRequest {
-                    pdf: true,
-                    png_dpi: Some(72.0),
-                    pages: None,
-                },
-            )
-            .err()
-            .unwrap_or_else(|| panic!("no face, no PDF and no PNG"));
-            assert!(matches!(rendered, ConvertError::FontUnavailable { .. }));
-        },
-    );
+    without_any_font(|| {
+        for (name, error) in [
+            ("pdf", docx_to_pdf(&docx).err()),
+            (
+                "report",
+                docx_render_report(&docx, PdfOptions::default()).err(),
+            ),
+            ("png", docx_to_png(&docx, PdfOptions::default(), 72.0).err()),
+            ("fields", layout_facts(&docx).err()),
+            (
+                "word style",
+                docx_to_pdf_with(
+                    &docx,
+                    PdfOptions {
+                        revisions: RevisionStyle::Word,
+                        ..PdfOptions::default()
+                    },
+                )
+                .err(),
+            ),
+        ] {
+            let error =
+                error.unwrap_or_else(|| panic!("{name}: a page was written without a face"));
+            assert!(
+                matches!(error, ConvertError::FontUnavailable { .. }),
+                "{name}: {error:?}"
+            );
+            assert!(
+                error.to_string().starts_with("FONT_UNAVAILABLE: "),
+                "{name}: {error}"
+            );
+        }
+        let rendered = render(
+            &docx,
+            PdfOptions::default(),
+            RenderRequest {
+                pdf: true,
+                png_dpi: Some(72.0),
+                pages: None,
+            },
+        )
+        .err()
+        .unwrap_or_else(|| panic!("no face, no PDF and no PNG"));
+        assert!(matches!(rendered, ConvertError::FontUnavailable { .. }));
+    });
 }
 
 /// A one-paragraph document whose every run, paragraph mark and default
@@ -327,44 +328,41 @@ fn the_unavailable_error_names_the_family_its_style_and_the_substitute_to_instal
     ] {
         let docx = docx_in(family, bold, italic);
         assert!(docx_to_pdf(&docx).is_ok(), "{family}: the control lays out");
-        font::with_slot_loader(
-            |_| None,
-            || {
-                let error = docx_to_pdf(&docx)
-                    .err()
-                    .unwrap_or_else(|| panic!("{family}: a PDF was written without a face"));
-                assert!(
-                    matches!(
-                        &error,
-                        ConvertError::FontUnavailable {
-                            family: missing,
-                            bold: b,
-                            italic: i,
-                        } if missing == slot_family && *b == bold && *i == italic
-                    ),
-                    "{family}: {error:?}"
-                );
-                assert_eq!(ConvertError::FONT_UNAVAILABLE, "FONT_UNAVAILABLE");
-                let text = error.to_string();
-                let style = match (bold, italic) {
-                    (false, false) => "regular",
-                    (true, false) => "bold",
-                    (false, true) => "italic",
-                    (true, true) => "bold italic",
-                };
-                assert!(
-                    text.starts_with(&format!(
-                        "FONT_UNAVAILABLE: no usable face for {slot_family} ({style})"
-                    )),
-                    "{text}"
-                );
-                assert!(
-                    text.contains(&format!("substitute {substitute},")),
-                    "{text}"
-                );
-                assert!(text.contains("JUBARTE_FONT_DIR"), "{text}");
-            },
-        );
+        without_any_font(|| {
+            let error = docx_to_pdf(&docx)
+                .err()
+                .unwrap_or_else(|| panic!("{family}: a PDF was written without a face"));
+            assert!(
+                matches!(
+                    &error,
+                    ConvertError::FontUnavailable {
+                        family: missing,
+                        bold: b,
+                        italic: i,
+                    } if missing == slot_family && *b == bold && *i == italic
+                ),
+                "{family}: {error:?}"
+            );
+            assert_eq!(ConvertError::FONT_UNAVAILABLE, "FONT_UNAVAILABLE");
+            let text = error.to_string();
+            let style = match (bold, italic) {
+                (false, false) => "regular",
+                (true, false) => "bold",
+                (false, true) => "italic",
+                (true, true) => "bold italic",
+            };
+            assert!(
+                text.starts_with(&format!(
+                    "FONT_UNAVAILABLE: no usable face for {slot_family} ({style})"
+                )),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!("substitute {substitute},")),
+                "{text}"
+            );
+            assert!(text.contains("JUBARTE_FONT_DIR"), "{text}");
+        });
     }
 }
 
@@ -435,4 +433,124 @@ fn a_document_that_embeds_its_own_face_renders_without_any_catalogue_face() {
             assert!(pdf.starts_with(b"%PDF"));
         },
     );
+}
+
+/// A host with Carlito regular and an italic face under two names.
+fn sample_host() -> impl Fn(&str) -> Vec<((bool, bool), Vec<u8>)> {
+    move |family: &str| {
+        let (style, program): ((bool, bool), &[u8]) = match family {
+            "Carlito" => ((false, false), FaceId::CarlitoRegular.bytes()),
+            // "Arial" stands for a family's own installed face; the bytes
+            // are Carlito Italic's so the name tells which face was taken.
+            "Arial" => ((false, true), FaceId::CarlitoItalic.bytes()),
+            "Liberation Sans" => ((false, true), FaceId::SansItalic.bytes()),
+            _ => return Vec::new(),
+        };
+        vec![(style, program.to_vec())]
+    }
+}
+
+#[test]
+fn without_the_embedded_programs_an_installed_substitute_fills_the_slot() {
+    let host = sample_host();
+    let face = |id: FaceId| {
+        font::face_from_sources(
+            id,
+            &font::Sources {
+                system: &|_| None,
+                embedded: &|_| None,
+                host: &|id| font::host_program_with(id, &host),
+            },
+        )
+        .map(|face| face.pdf_name().to_string())
+    };
+    // The slot's own style of its open substitute.
+    assert_eq!(face(FaceId::CarlitoRegular).as_deref(), Some("Carlito"));
+    assert_eq!(
+        face(FaceId::VerdanaItalic).as_deref(),
+        Some("LiberationSans-Italic")
+    );
+    // A style the substitute lacks is not filled with another of its
+    // styles: nothing would fake the bold or the slant the run asks for.
+    assert_eq!(face(FaceId::CarlitoBold), None);
+    assert_eq!(face(FaceId::CarlitoItalic), None);
+    assert_eq!(face(FaceId::SansRegular), None);
+}
+
+#[test]
+fn a_slot_takes_the_familys_own_installed_face_before_its_substitute() {
+    let host = sample_host();
+    assert_eq!(
+        font::host_program_with(FaceId::SansItalic, &host).map(|face| face.pdf_name().to_string()),
+        Some("Carlito-Italic".to_string()),
+        "Arial's own italic face stands behind the slot, not Liberation Sans's"
+    );
+}
+
+#[test]
+fn the_sources_answer_in_order_and_the_first_face_wins() {
+    let none = |_: FaceId| None;
+    let only = |id: FaceId| (id == FaceId::MonoBold).then(|| Face::bundled(id));
+    let sources = font::Sources {
+        system: &none,
+        embedded: &only,
+        host: &only,
+    };
+    assert!(font::face_from_sources(FaceId::MonoBold, &sources).is_some());
+    assert!(font::face_from_sources(FaceId::MonoRegular, &sources).is_none());
+    let sources = font::Sources {
+        system: &only,
+        embedded: &only,
+        host: &|id| (id == FaceId::MonoBold).then(|| Face::bundled(FaceId::MonoRegular)),
+    };
+    assert_eq!(
+        font::face_from_sources(FaceId::MonoBold, &sources).map(|face| face.pdf_name().to_string()),
+        Some("LiberationMono-Bold".to_string()),
+        "the system file, not the host's stand-in"
+    );
+}
+
+#[test]
+fn system_fonts_off_leaves_jubartes_own_folder_as_the_only_search() {
+    font::with_scope(font::FontScope::USER_ONLY, || {
+        let dirs = font::search_directories();
+        let user = font::user_font_dir();
+        assert_eq!(dirs, user.iter().cloned().collect::<Vec<_>>());
+        assert!(font::system_override_uncached(FaceId::SansRegular).is_none());
+        assert!(font::cloud_font_override(FaceId::AptosRegular).is_none());
+    });
+}
+
+#[test]
+fn a_hermetic_scope_lists_no_folder_and_finds_no_installed_face() {
+    font::with_scope(font::FontScope::HERMETIC, || {
+        assert!(font::search_directories().is_empty());
+        assert!(font::user_font_dir_in_scope().is_none());
+        for family in [
+            "Arial",
+            "Calibri",
+            "Carlito",
+            "Liberation Sans",
+            "ＭＳ 明朝",
+        ] {
+            assert!(font::installed_family_faces(family).is_empty(), "{family}");
+        }
+        assert!(font::cjk_dirs().is_empty());
+    });
+    // The scope ends with it: the machine's folders are listed again.
+    assert!(!font::cjk_dirs().is_empty());
+}
+
+#[test]
+fn system_fonts_are_off_only_when_the_variable_says_so() {
+    use std::ffi::OsString;
+    let env = |value: &'static str| {
+        move |key: &str| (key == "JUBARTE_SYSTEM_FONTS").then(|| OsString::from(value))
+    };
+    assert!(!font::scope_from(&env("off")).has_system());
+    assert!(font::scope_from(&env("OFF")).has_system());
+    assert!(font::scope_from(&env("on")).has_system());
+    assert!(font::scope_from(&env("")).has_system());
+    assert!(font::scope_from(&|_| None).has_system());
+    assert!(font::scope_from(&env("off")).has_user());
 }

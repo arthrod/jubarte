@@ -304,6 +304,75 @@ pub(crate) fn with_font_failure<T>(f: impl FnOnce() -> T) -> (T, Option<FaceId>)
     })
 }
 
+/// Which folders a render searches for an installed face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FontScope(u8);
+
+impl FontScope {
+    const SYSTEM: u8 = 1;
+    const USER: u8 = 2;
+    /// Marks the scope a test set in place of the machine's.
+    const SET: u8 = 4;
+
+    /// `$JUBARTE_SYSTEM_FONTS=off`: jubarte's own folder alone.
+    pub(crate) const USER_ONLY: Self = Self(Self::USER);
+    /// No folder at all: the embedded faces and a document's own.
+    pub(crate) const HERMETIC: Self = Self(0);
+    /// Every folder the machine has.
+    const MACHINE: Self = Self(Self::SYSTEM | Self::USER);
+
+    pub(crate) fn has_system(self) -> bool {
+        self.0 & Self::SYSTEM != 0
+    }
+
+    pub(crate) fn has_user(self) -> bool {
+        self.0 & Self::USER != 0
+    }
+}
+
+thread_local! {
+    /// The scope a test set on this thread, in place of the machine's.
+    static FONT_SCOPE: Cell<FontScope> = const { Cell::new(FontScope::MACHINE) };
+}
+
+/// The machine's scope: `$JUBARTE_SYSTEM_FONTS=off` turns the system,
+/// Word and Windows folders and Word's cloud-font cache off, and leaves
+/// `$JUBARTE_FONT_DIR` (and the embedded faces) as the only sources, so
+/// a render depends on no font the machine happens to have. Read once
+/// per process.
+pub(crate) fn scope_from(env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> FontScope {
+    if env("JUBARTE_SYSTEM_FONTS").is_some_and(|value| value == "off") {
+        FontScope::USER_ONLY
+    } else {
+        FontScope::MACHINE
+    }
+}
+
+/// The scope in force: a test's, else the machine's.
+pub(crate) fn font_scope() -> FontScope {
+    let set = FONT_SCOPE.with(Cell::get);
+    if set.0 & FontScope::SET != 0 {
+        return FontScope(set.0 & !FontScope::SET);
+    }
+    static MACHINE: LazyLock<FontScope> =
+        LazyLock::new(|| scope_from(&|key| std::env::var_os(key)));
+    *MACHINE
+}
+
+/// Run `f` with `scope` in place of the machine's font configuration.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn with_scope<T>(scope: FontScope, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FONT_SCOPE.with(|slot| slot.set(FontScope::MACHINE));
+        }
+    }
+    let _reset = Reset;
+    FONT_SCOPE.with(|slot| slot.set(FontScope(scope.0 | FontScope::SET)));
+    f()
+}
+
 /// `id` was asked for and no source fills it; the first of a conversion
 /// is the one it reports.
 fn note_unavailable(id: FaceId) {
@@ -1674,12 +1743,72 @@ pub(crate) fn open_substitute_for(family: &str) -> &'static str {
     }))
 }
 
+/// Where a catalogue slot's face may come from, each asked in turn.
+pub(crate) struct Sources<'a> {
+    /// The file Word draws on this machine.
+    pub(super) system: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
+    /// The slot's embedded program.
+    pub(super) embedded: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
+    /// A face installed on this machine.
+    pub(super) host: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
+}
+
+/// The first face a source has for `id`; `None` when none does.
+pub(crate) fn face_from_sources(id: FaceId, sources: &Sources<'_>) -> Option<Face<'static>> {
+    (sources.system)(id)
+        .or_else(|| (sources.embedded)(id))
+        .or_else(|| (sources.host)(id))
+}
+
 /// Where a catalogue slot's face comes from; the first source that has
 /// one wins. `None` when none does.
 fn load_slot(id: FaceId) -> Option<Face<'static>> {
-    system_override(id)
-        .and_then(|path| Face::from_path(id, &path))
-        .or_else(|| Face::embedded(id))
+    face_from_sources(
+        id,
+        &Sources {
+            system: &system_program,
+            embedded: &Face::embedded,
+            host: &host_program,
+        },
+    )
+}
+
+/// The system file Word draws for the slot ([`system_override`]).
+fn system_program(id: FaceId) -> Option<Face<'static>> {
+    system_override(id).and_then(|path| Face::from_path(id, &path))
+}
+
+/// A face installed on this machine for the slot: its own family's face
+/// of the slot's style, else its open substitute's ([`open_substitute`]).
+fn host_program(id: FaceId) -> Option<Face<'static>> {
+    host_program_with(id, &|family| installed_family_faces(family))
+}
+
+/// [`host_program`] over `faces`, a family's installed faces by style.
+/// The style is exact: a face of another style would paint upright where
+/// the document asks italic, and nothing would fake the slant.
+pub(crate) fn host_program_with(
+    id: FaceId,
+    faces: &impl Fn(&str) -> Vec<((bool, bool), Vec<u8>)>,
+) -> Option<Face<'static>> {
+    let style = (id.is_bold_style(), id.is_italic_style());
+    [id.logical_family(), open_substitute(id)]
+        .into_iter()
+        .find_map(|family| {
+            faces(family)
+                .into_iter()
+                .find(|((bold, italic), _)| (*bold, *italic) == style)
+                .and_then(|((_, _), bytes)| program_face(id, bytes))
+        })
+}
+
+/// `bytes` as the slot's face, kept for the process (the catalogue is
+/// process-wide, like the faces read from system files).
+fn program_face(id: FaceId, bytes: Vec<u8>) -> Option<Face<'static>> {
+    ttf_parser::Face::parse(&bytes, 0).ok()?;
+    let ps = ttf_postscript_name(&bytes).unwrap_or_else(|| id.postscript().to_string());
+    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+    Face::from_bytes(id, bytes, sanitize_pdf_name(&ps))
 }
 
 /// Run `f` with every catalogue slot loaded by `loader` instead of the
@@ -2379,7 +2508,10 @@ fn system_override(id: FaceId) -> Option<PathBuf> {
     found
 }
 
-fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
+pub(crate) fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
+    if !font_scope().has_system() {
+        return None;
+    }
     let names: &[&str] = match id {
         FaceId::CarlitoRegular => &["Calibri.ttf", "calibri.ttf"],
         FaceId::CarlitoBold => &["Calibrib.ttf", "Calibri Bold.ttf", "calibrib.ttf"],
@@ -2431,8 +2563,8 @@ fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
     };
     // Deliberately macOS-only: these overrides exist to match the
     // Word-on-macOS oracles this converter is calibrated against. On other
-    // platforms no override is found and the bundled metric-compatible
-    // faces are used.
+    // platforms no override is found, and the slot takes its embedded
+    // program, or an installed face (#196).
     // Arial/Verdana/Georgia live in Supplemental; Calibri/Cambria/Aptos in
     // DFonts. Symbol is DFonts/Microsoft only: Apple's `Symbol.ttf` (system
     // or Supplemental on GitHub macOS runners) is not Word SymbolMT.
@@ -2525,14 +2657,13 @@ pub(crate) fn installed_family_faces(family: &str) -> Vec<((bool, bool), Vec<u8>
     if !stems.is_empty() {
         return cjk_family_faces(family, stems);
     }
-    let user = user_font_dir();
-    let cloud_root = std::env::var_os("HOME")
-        .and_then(|home| cloud_font_dir(Path::new(&home), "x"))
-        .and_then(|d| d.parent().map(Path::to_path_buf));
+    let user = user_font_dir_in_scope();
+    let cloud_root = font_scope().has_system().then(cloud_font_root).flatten();
     let key = format!(
-        "family\u{1f}{family}\u{1f}{}\u{1f}{}",
+        "family\u{1f}{family}\u{1f}{}\u{1f}{}\u{1f}{}",
         user.as_deref().unwrap_or(Path::new("")).display(),
-        cloud_root.as_deref().unwrap_or(Path::new("")).display()
+        cloud_root.as_deref().unwrap_or(Path::new("")).display(),
+        scope_tag()
     );
     indexed_faces(&FONT_INDEX, &key, || {
         let (faces, mut dirs) = scan_family_faces(family, user.as_deref());
@@ -2543,14 +2674,45 @@ pub(crate) fn installed_family_faces(family: &str) -> Vec<((bool, bool), Vec<u8>
 
 /// `family`'s faces from the system, Word and cloud-font folders and
 /// jubarte's own, with the folders the search listed.
-fn scan_family_faces(family: &str, user: Option<&Path>) -> (SourcedFaces, Vec<PathBuf>) {
-    const DIRS: &[&str] = &[
+/// macOS's own font folders and Word for Mac's, where a family is looked
+/// for by its file name.
+fn system_font_dirs() -> Vec<PathBuf> {
+    [
         "/System/Library/Fonts/Supplemental",
         "/Library/Fonts",
         "/Applications/Microsoft Word.app/Contents/Resources/DFonts",
         "/Library/Fonts/Microsoft",
         "/System/Library/Fonts",
-    ];
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
+/// Word for Mac's cloud-font cache, where Office 365 keeps the families
+/// it downloaded.
+fn cloud_font_root() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .and_then(|home| cloud_font_dir(Path::new(&home), "x"))
+        .and_then(|dir| dir.parent().map(Path::to_path_buf))
+}
+
+/// Every folder a render searches for an installed face, in order: the
+/// machine's (unless `$JUBARTE_SYSTEM_FONTS=off`) and jubarte's own. What
+/// `jubarte doctor` lists.
+pub(crate) fn search_directories() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if font_scope().has_system() {
+        dirs.extend(system_font_dirs());
+        dirs.extend(windows_font_dirs());
+        dirs.extend(cloud_font_root());
+    }
+    dirs.extend(user_font_dir_in_scope());
+    dirs
+}
+
+fn scan_family_faces(family: &str, user: Option<&Path>) -> (SourcedFaces, Vec<PathBuf>) {
+    let scope = font_scope();
     let norm = |s: &str| -> String {
         s.chars()
             .filter(|c| c.is_ascii_alphanumeric())
@@ -2562,16 +2724,19 @@ fn scan_family_faces(family: &str, user: Option<&Path>) -> (SourcedFaces, Vec<Pa
     let latin = norm(family).len() >= 3;
     // (dir, whole folder is the family): Word's cloud-font cache keeps each
     // family in its own folder under numeric file names (Poppins/2397….ttf).
-    let mut dirs: Vec<(PathBuf, bool)> = if latin {
-        DIRS.iter()
-            .map(PathBuf::from)
+    let mut dirs: Vec<(PathBuf, bool)> = if latin && scope.has_system() {
+        system_font_dirs()
+            .into_iter()
             .chain(windows_font_dirs())
             .map(|d| (d, false))
             .collect()
     } else {
         Vec::new()
     };
-    dirs.extend(cloud_font_dirs(family));
+    if scope.has_system() {
+        dirs.extend(cloud_font_dirs(family));
+    }
+    let user = user.filter(|_| scope.has_user());
     let mut listed: Vec<PathBuf> = dirs.iter().map(|(d, _)| d.clone()).collect();
     listed.extend(user.map(Path::to_path_buf));
     if dirs.is_empty() {
@@ -2895,6 +3060,21 @@ fn font_name_index(dir: &Path) -> FontNameIndex {
     out
 }
 
+/// [`user_font_dir`] when the scope in force searches it.
+pub(crate) fn user_font_dir_in_scope() -> Option<PathBuf> {
+    font_scope().has_user().then(user_font_dir).flatten()
+}
+
+/// The scope's mark in a font-index key: an answer found with the system
+/// folders searched is not one found without them.
+fn scope_tag() -> &'static str {
+    match (font_scope().has_system(), font_scope().has_user()) {
+        (true, true) => "machine",
+        (false, true) => "user",
+        (_, false) => "none",
+    }
+}
+
 /// jubarte's own font folder: `$JUBARTE_FONT_DIR`, else the platform's
 /// per-user data folder (`~/Library/Application Support/jubarte/fonts`,
 /// `$XDG_DATA_HOME/jubarte/fonts` or `~/.local/share/jubarte/fonts`,
@@ -3070,7 +3250,11 @@ fn face_family_names(face: &ttf_parser::Face<'_>, id: u16) -> Vec<String> {
 /// typographic ID 16 (Yu Gothic Medium is ID 1 "Yu Gothic Medium"). A name
 /// no face carries (FangSong_GB2312) takes the group's first face.
 fn cjk_family_faces(family: &str, stems: &[&str]) -> Vec<((bool, bool), Vec<u8>)> {
-    let key = format!("east-asian\u{1f}{family}\u{1f}{}", stems.join(","));
+    let key = format!(
+        "east-asian\u{1f}{family}\u{1f}{}\u{1f}{}",
+        stems.join(","),
+        scope_tag()
+    );
     indexed_faces(&FONT_INDEX, &key, || {
         (scan_cjk_family_faces(family, stems), cjk_dirs())
     })
@@ -3085,7 +3269,10 @@ const CJK_DIRS: &[&str] = &[
 
 /// The folders Word's East Asian faces live in: Word for Mac's, then
 /// Windows' own (msgothic.ttc, msyh.ttc and malgun.ttf ship there).
-fn cjk_dirs() -> Vec<PathBuf> {
+pub(crate) fn cjk_dirs() -> Vec<PathBuf> {
+    if !font_scope().has_system() {
+        return Vec::new();
+    }
     CJK_DIRS
         .iter()
         .map(PathBuf::from)
@@ -3458,7 +3645,8 @@ fn font_index_path() -> Option<PathBuf> {
     match std::env::var_os("JUBARTE_FONT_INDEX") {
         Some(path) if path.is_empty() || path == "off" => None,
         Some(path) => Some(PathBuf::from(path)),
-        None => user_font_dir()?
+        // Without jubarte's folder in the search there is nothing to index.
+        None => user_font_dir_in_scope()?
             .parent()
             .map(|dir| dir.join("font-index.tsv")),
     }
@@ -4083,10 +4271,13 @@ fn face_family_style(bytes: &[u8], family: &str) -> Option<(u8, (bool, bool))> {
     Some((pass, (face.is_bold(), italic)))
 }
 
-fn cloud_font_override(id: FaceId) -> Option<PathBuf> {
-    // Scanned once per process: `Fonts::new` probes every FaceId, and each
-    // probe would otherwise re-read the directory and re-parse every font
-    // file in it just to recover PostScript names.
+pub(crate) fn cloud_font_override(id: FaceId) -> Option<PathBuf> {
+    if !font_scope().has_system() {
+        return None;
+    }
+    // Scanned once per process: each probe would otherwise re-read the
+    // directory and re-parse every font file in it just to recover
+    // PostScript names.
     static CLOUD_FONTS: LazyLock<Vec<(String, PathBuf)>> = LazyLock::new(|| {
         let mut found = Vec::new();
         let Some(home) = std::env::var_os("HOME") else {

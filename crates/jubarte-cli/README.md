@@ -59,11 +59,12 @@ Minimum supported Rust version: 1.94.
 
 ## Cargo features
 
-None is on by default (the facade's binary turns on both).
+None is on by default (the facade's binary turns on all three).
 
 | Feature | What it adds |
 |---|---|
 | `render` | The layout-dependent surface through `jubarte-render` (and the `render` features of `jubarte-doc`, `jubarte-markdown` and `jubarte-edit`): the `fields` and `jubarte_render` re-exports and parse-time checking of `--revision-palette` specs. |
+| `embedded-fonts` | Forwards to `jubarte-render/embedded-fonts`: the 16 embedded font programs the layout draws with when a family is not installed. Without them (and without the family or its open substitute on the machine) a layout is refused with `FONT_UNAVAILABLE`. |
 | `self-update` | The `update` module behind `jubarte self-update`: finds a GitHub release, checks its SHA-256 and signature, and replaces the binary. Pulls in `self_update` and `ed25519-dalek`. |
 
 ## Example

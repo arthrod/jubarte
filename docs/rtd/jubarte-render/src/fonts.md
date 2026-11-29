@@ -31,6 +31,7 @@ asked for and what was loaded for each.
 |---|---|
 | `JUBARTE_FONT_DIR` | jubarte's own font folder; without it, `~/Library/Application Support/jubarte/fonts` (macOS), `$XDG_DATA_HOME/jubarte/fonts` or `~/.local/share/jubarte/fonts` (Linux), `%APPDATA%\jubarte\fonts` (Windows) |
 | `JUBARTE_FONT_INDEX` | the persistent font index, which remembers where each family was found; empty or `off` turns it off. Without it, `font-index.tsv` beside the font folder |
+| `JUBARTE_SYSTEM_FONTS` | `off` skips the system, Word, Windows and cloud-font folders: a render then draws with the embedded faces, the document's own and `$JUBARTE_FONT_DIR` alone, so it depends on no font the machine happens to have. Read once per process |
 
 From a source checkout, `scripts/install.sh --fonts-only`
 (`scripts/install.ps1` on Windows) installs the supplemental fonts into
@@ -39,3 +40,32 @@ that folder.
 WebAssembly has no installed fonts: there, `docxToPdf` paints with the fonts
 a document embeds and the bundled faces, so Chinese, Japanese or Korean text
 without an embedded font is not painted.
+
+## The embedded faces are a feature
+
+The 16 embedded programs (Carlito, Liberation Sans, Liberation Serif and
+Liberation Mono, 6.8 MB) are behind the `embedded-fonts` feature;
+`convert::EMBEDDED_FONTS` says whether this build carries them. A build
+without them (the slim Agent Skills binary) is smaller, and takes each
+catalogue slot's face from the machine instead, in this order:
+
+1. the file Word draws on this machine (the family itself);
+2. an installed face of the slot's own family and style;
+3. an installed face of its open substitute, same style: Carlito for
+   Calibri, Aptos, Aptos Display and Calibri Light; Liberation Sans for
+   Arial, Verdana and Symbol; Liberation Serif for Times New Roman,
+   Cambria, Georgia and Book Antiqua; Liberation Mono for Courier New and
+   Consolas.
+
+A family no source provides is refused, never guessed at: every
+conversion (`docx_to_pdf`, `render`, `docx_to_png`,
+`docx_render_report`) returns `ConvertError::FontUnavailable { family,
+bold, italic }` before a page is written, and nothing panics. Its code is
+`ConvertError::FONT_UNAVAILABLE`, the start of its `Display`, which also
+names the open substitute to install.
+
+`convert::font_doctor()` reports what this build on this machine can draw
+with: whether the programs are embedded, the folders searched, and for
+each of the four substitute families which of regular, bold, italic and
+bold-italic are embedded, found installed, or missing.
+`font_doctor_text` lays it out as `jubarte doctor` prints it.
