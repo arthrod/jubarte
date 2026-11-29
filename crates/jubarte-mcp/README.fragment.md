@@ -78,7 +78,7 @@ crate itself does not enable them. Slim renders with no usable fonts return
 `FONT_UNAVAILABLE` before any output is staged. MCP startup permanently disables
 persistent font-index writes for its process via
 `jubarte_render::convert::disable_font_index_writes`; in-memory caching remains.
-Markdown conversion loads local image bytes through `Root::read`, decoding
+Markdown conversion and comparison load local image bytes through `Root::read`, decoding
 percent escapes before confinement. Escaping or unreadable images refuse the
 operation; URLs are never fetched. Embedded data/drawing payloads stay in memory.
 

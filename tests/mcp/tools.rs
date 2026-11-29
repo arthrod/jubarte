@@ -852,3 +852,108 @@ fn mcp_tools_schemas_require_tool_specific_data() {
     }
     server.eof();
 }
+#[test]
+fn mcp_tools_markdown_compare_images_match_cli() {
+    use base64::Engine;
+    let mut server = fixture();
+    let png=base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==").unwrap();
+    std::fs::write(server._root.path().join("pixel.png"), png).unwrap();
+    std::fs::write(
+        server._root.path().join("before.md"),
+        "Before\n\n![pixel](pixel.png)\n",
+    )
+    .unwrap();
+    std::fs::write(
+        server._root.path().join("after.md"),
+        "After\n\n![pixel](pixel.png)\n",
+    )
+    .unwrap();
+    ok(
+        &mut server,
+        "docx_compare",
+        json!({"original":"before.md","revised":"after.md","out":"images.docx","datetime":DATE}),
+    );
+    cli(
+        &server,
+        &[
+            "compare",
+            "before.md",
+            "after.md",
+            "-o",
+            "cli-images.docx",
+            "--datetime",
+            DATE,
+        ],
+    );
+    assert!(
+        bytes(&server, "images.docx") == bytes(&server, "cli-images.docx"),
+        "comparison must retain local images"
+    );
+    server.eof();
+}
+#[test]
+fn mcp_tools_invalid_options_write_nothing() {
+    let mut server = fixture();
+    for (name, args) in [
+        ("docx_read", json!({"file":"a.docx","range":"not-an-id"})),
+        (
+            "docx_edit_plan",
+            json!({"file":"a.docx","out":"refused.docx","plan":{"schema_version":1,"author":"Legal","operations":[]}}),
+        ),
+        ("docx_edit_plan", json!({"file":"a.docx","plan":{}})),
+        (
+            "docx_accept",
+            json!({"file":"a.docx","out":"refused.docx","ids":[]}),
+        ),
+        (
+            "docx_accept",
+            json!({"file":"a.docx","out":"refused.docx","ids":["r0"],"all":true}),
+        ),
+        (
+            "docx_reject",
+            json!({"file":"a.docx","out":"refused.docx","all":false}),
+        ),
+        (
+            "docx_reject",
+            json!({"file":"a.docx","out":"refused.docx","ids":["not-a-change"]}),
+        ),
+        (
+            "docx_comments",
+            json!({"file":"a.docx","action":"list","text":"ignored?"}),
+        ),
+        (
+            "docx_comments",
+            json!({"file":"a.docx","action":"add","author":"Legal","paragraph":"p0","text":"hello"}),
+        ),
+        (
+            "docx_comments",
+            json!({"file":"a.docx","action":"add","out":"refused.docx","paragraph":"p0","text":"hello"}),
+        ),
+        (
+            "docx_comments",
+            json!({"file":"a.docx","action":"resolve","out":"refused.docx","author":"Legal"}),
+        ),
+        (
+            "docx_convert",
+            json!({"file":"a.docx","out":"refused.pdf","to":"pdf","dpi":0}),
+        ),
+        (
+            "docx_convert",
+            json!({"file":"a.docx","out":"refused.pdf","to":"pdf","dpi":1201}),
+        ),
+        (
+            "docx_convert",
+            json!({"file":"a.docx","out":"refused.pdf","to":"pdf","revision_palette":"inserted=#FFFFFF"}),
+        ),
+        (
+            "docx_compare",
+            json!({"original":"a.docx","revised":"b.docx","out":"refused.docx","mode":"unknown"}),
+        ),
+    ] {
+        refused(&mut server, name, args, "INVALID_ARGUMENT");
+    }
+    for out in ["refused.docx", "refused.pdf"] {
+        assert!(!server._root.path().join(out).exists());
+    }
+    server.eof();
+}

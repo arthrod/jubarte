@@ -438,13 +438,24 @@ fn compute(root: &Root, permit: &JobPermit, name: &str, args: Value) -> Result<W
             let p: Compare = decode(args)?;
             let a = read(&p.original)?;
             let b = read(&p.revised)?;
+            let original = source(&p.original, &a)?;
+            let revised = source(&p.revised, &b)?;
+            // CLI compare resolves both Markdown sides' images next to the
+            // first Markdown input, unless an explicit resource root is given.
+            let base = if matches!(original, markdown::Source::Markdown(_)) {
+                &p.original
+            } else {
+                &p.revised
+            };
+            let mut images = load_images(&read, base, original)?;
+            images.extend(load_images(&read, base, revised)?);
+            let loader = |name: &str| images.get(name).cloned();
             let options = markdown::RedlineOptions {
                 settings: settings(p.author.as_deref(), p.datetime.as_deref(), p.mode)?,
+                images: Some(&loader),
                 ..Default::default()
             };
-            let bytes =
-                markdown::redline(source(&p.original, &a)?, source(&p.revised, &b)?, &options)
-                    .map_err(engine)?;
+            let bytes = markdown::redline(original, revised, &options).map_err(engine)?;
             Ok(Work::file(p.out, bytes))
         }
         "docx_accept" | "docx_reject" => {
