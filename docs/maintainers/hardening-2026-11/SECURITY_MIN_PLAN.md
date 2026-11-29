@@ -14,7 +14,7 @@ Four things I wrote earlier were wrong or overstated:
 | # | What I said | What is true |
 |---|---|---|
 | C1 | SC1: "CI signs releases, but the client ignores it." | **No release has ever been signed.** `ZIPSIGN_PRIVATE_KEY` is not set anywhere: not as a repo secret, and not on the `release` environment. The v0.18.0 run log says "the archives stay unsigned (checksum only)". The client ignores signatures *and* there are none to check. |
-| C2 | SC2 is live: PR CI and the publish jobs share a persistent self-hosted runner. | **Not live on jandira-tech.** `LINUX_RUNNER=ubuntu-latest` is set, and there are no self-hosted runners registered. What remains is a *latent* fallback: 27 places say `vars.LINUX_RUNNER \|\| 'self-hosted'`. Delete the variable or fork the repo, and every job, PR CI included, targets a `self-hosted` label. |
+| C2 | SC2 is live: PR CI and the publish jobs share a persistent self-hosted runner. | **Not live on jandira-tech.** `LINUX_RUNNER=ubuntu-latest` is set, and there are no self-hosted runners registered. What remains is a *latent* fallback: 28 places on current main say `vars.LINUX_RUNNER \|\| 'self-hosted'`. Delete the variable or fork the repo, and every job, PR CI included, targets a `self-hosted` label. |
 | C3 | PLAN Task 2 AC4 and the preflight item "Arthur creates trusted-publisher entries". | **OIDC trusted publishing already exists (#1642).** The crates.io, PyPI and npm jobs run on `environment: release` with `id-token: write` and no long-lived tokens. AC4 and that preflight item are obsolete. |
 | C4 | My warning that a public plan would disclose these findings. | **Overstated.** All four are readable in public code today. `update.rs:50` says `RELEASE_KEYS = &[]`, and the workflows are public. A public issue makes them easier to find but reveals nothing new. |
 
@@ -107,13 +107,13 @@ There is no CI wait except after the release.
   - the GitHub-release job then `needs: sign`.
 
   This lets the key be an environment secret on `signing` with a required reviewer (A2). The `release` job keeps its "no environment claim" property, and `signing`'s claim does not match any registry's trusted publisher (those are bound to `release`).
-- The `vars.LINUX_RUNNER || 'self-hosted'` fallback stays as it is in all 27 places (Arthur, 2026-11-29). The new `sign` job runs on `ubuntu-latest`, hard-coded, like the existing GitHub-release job (`release.yml:316`): the job that holds the key is never on a persistent box.
+- The `vars.LINUX_RUNNER || 'self-hosted'` fallback stays as it is in all 28 places (27 at f4766d707; a ci.yml job added since) (Arthur, 2026-11-29). The new `sign` job runs on `ubuntu-latest`, hard-coded, like the existing GitHub-release job (`release.yml:316`): the job that holds the key is never on a persistent box.
 - Record SC2 as an accepted risk in `docs/maintainers/` (one paragraph): the fallback sends every job, fork PRs included, to a `self-hosted` label when `LINUX_RUNNER` is unset; what keeps fork code off such a runner is the fork-PR approval policy `all_external_contributors`, which must stay.
 
 **Acceptance criteria.**
 - [ ] **AC1:** No step that runs `cargo install` or `cargo build` can see a secret. Measure: `uv run --with pyyaml scripts/ci_policy.py secrets-in-build .github/workflows`. It exits 1 on `main`, naming `release.yml` "Sign archives", and 0 after the change. The script flags any step whose `env` references `secrets.*` and whose `run` contains `cargo install`, `cargo build`, `pip install`, `uv pip` or `pnpm install`.
 - [ ] **AC2:** `ZIPSIGN_PRIVATE_KEY` is referenced in exactly one job, and that job has `environment: signing`. Measure: `ci_policy.py secret-scope ZIPSIGN_PRIVATE_KEY signing` exits 0.
-- [ ] **AC3:** The `sign` job never lands on a self-hosted runner. Measure: `ci_policy.py runs-on .github/workflows/release.yml sign` prints `ubuntu-latest`, and `rg -c "'self-hosted'" .github/workflows` still totals 27 (unchanged, by decision).
+- [ ] **AC3:** The `sign` job never lands on a self-hosted runner. Measure: `ci_policy.py runs-on .github/workflows/release.yml sign` prints `ubuntu-latest`, and `rg -c "'self-hosted'" .github/workflows` still equals its count on main (28 at 7881cb6f0; unchanged, by decision).
 - [ ] **AC4:** `actionlint` exits 0.
 - [ ] **AC5:** Signing works end to end without CI. Measure: `scripts/sign_archives.sh` with a throwaway key generated into `.scratch/sig/`, over a dummy tar.gz and zip, then `zipsign verify` on both, exits 0. Tamper with one byte and it must fail.
 
