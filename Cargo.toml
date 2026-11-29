@@ -255,6 +255,8 @@ ed25519-dalek = { version = "3", default-features = false, features = ["digest"]
 # Host filesystem publication is unavailable to browser/WASM byte APIs.
 cap-std = "4"
 cap-primitives = "4"
+libc = "0.2"
+tokio-util = "0.7"
 # A replaced output keeps the destination's extended attributes. Mode bits
 # are copied separately; this crate moves the attributes onto the staged inode.
 xattr = "1.6.1"

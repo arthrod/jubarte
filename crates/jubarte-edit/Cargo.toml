@@ -73,7 +73,7 @@ cap-primitives = { workspace = true }
 [target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
 xattr = { workspace = true }
 # Already locked transitively; O_NONBLOCK prevents raced FIFO opens from hanging.
-libc = "0.2"
+libc = { workspace = true }
 
 [dev-dependencies]
 jubarte-dom = { workspace = true, features = ["test-support"] }

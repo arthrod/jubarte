@@ -535,3 +535,17 @@ fn mcp_confinement_permit_cannot_authorize_another_root() {
     assert!(root.publish_new(&permit, "out", b"bytes", &CancellationToken::new()).is_err());
     assert!(!sandbox.root.join("out").exists());
 }
+
+#[test]
+fn mcp_confinement_dependencies_use_workspace_versions() {
+    let workspace = include_str!("../../Cargo.toml").split("[workspace.dependencies]").nth(1).unwrap().split("\n[").next().unwrap();
+    for (name, manifest) in [
+        ("tokio-util", include_str!("../../crates/jubarte-mcp/Cargo.toml")),
+        ("libc", include_str!("../../crates/jubarte-edit/Cargo.toml")),
+        ("cap-primitives", include_str!("../../crates/jubarte-edit/Cargo.toml")),
+    ] {
+        assert!(manifest.lines().any(|line| line == format!("{name} = {{ workspace = true }}")), "{name} bypasses workspace versions");
+        assert!(workspace.lines().any(|line| line.starts_with(&format!("{name} = "))), "workspace omits {name}");
+    }
+}
+
