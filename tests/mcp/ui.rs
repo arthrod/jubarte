@@ -248,6 +248,82 @@ fn mcp_ui_listing_budgets_and_confinement_both_protocols() {
         server.eof();
     }
 }
+
+#[test]
+fn mcp_ui_listing_breadth_first_cap_both_protocols() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        let mut expected = Vec::new();
+        for folder in 0..30 {
+            let parent = format!("folder{folder:02}");
+            std::fs::create_dir_all(server._root.path().join(format!("{parent}/nested"))).unwrap();
+            let shallow = format!("{parent}/shallow.docx");
+            std::fs::write(server._root.path().join(&shallow), b"doc").unwrap();
+            expected.push(shallow);
+            for file in 0..10 {
+                let deep = format!("{parent}/nested/file{file:02}.docx");
+                std::fs::write(server._root.path().join(&deep), b"doc").unwrap();
+                // All 30 shallow files precede the first 17 batches of 10.
+                if folder < 17 {
+                    expected.push(deep);
+                }
+            }
+        }
+        expected.sort();
+        let result = call(&mut server, legacy, "docx_view", json!({}));
+        let data = &result["structuredContent"];
+        let paths: Vec<_> = data["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect();
+        assert_eq!(paths.len(), 200);
+        assert_eq!(
+            paths, expected,
+            "breadth-first selection, sorted for display"
+        );
+        assert_eq!(data["truncated"], true);
+        server.eof();
+    }
+}
+
+#[test]
+fn mcp_ui_listing_exact_cap_stops_before_unvisited_folders() {
+    for legacy in [false, true] {
+        for folder in [None, Some("a-empty"), Some("z-empty")] {
+            let mut server = start(legacy);
+            for file in 0..200 {
+                std::fs::write(
+                    server._root.path().join(format!("file{file:03}.docx")),
+                    b"doc",
+                )
+                .unwrap();
+            }
+            // Neither irrelevant files nor skipped folders imply truncation.
+            std::fs::write(server._root.path().join("z-not-a-document.txt"), b"").unwrap();
+            std::fs::create_dir(server._root.path().join(".hidden")).unwrap();
+            if let Some(folder) = folder {
+                std::fs::create_dir(server._root.path().join(folder)).unwrap();
+            }
+            let result = call(&mut server, legacy, "docx_view", json!({}));
+            assert_eq!(
+                result["structuredContent"]["files"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                200
+            );
+            assert_eq!(
+                result["structuredContent"]["truncated"],
+                folder.is_some(),
+                "the cap must leave {folder:?} unvisited"
+            );
+            server.eof();
+        }
+    }
+}
+
 #[test]
 fn mcp_ui_image_round_trip_and_stale_both_protocols() {
     use base64::Engine;

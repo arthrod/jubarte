@@ -7,6 +7,7 @@
 use jubarte_edit::publication::{OutputRoot, PublishReport, StagedFile};
 use std::sync::Arc;
 use std::{
+    collections::VecDeque,
     io::{self, Read},
     path::Path,
 };
@@ -87,11 +88,11 @@ impl Root {
         permit: &JobPermit,
     ) -> Result<(Vec<serde_json::Value>, bool), Error> {
         self.check_permit(permit)?;
-        let mut pending = vec![(String::new(), 0)];
+        let mut pending = VecDeque::from([(String::new(), 0)]);
         let mut files = Vec::new();
         let mut remaining = 5_000;
         let mut truncated = false;
-        while let Some((relative, depth)) = pending.pop() {
+        while let Some((relative, depth)) = pending.pop_front() {
             let Ok((mut entries, visits, spent)) =
                 self.output.list_directory(Path::new(&relative), remaining)
             else {
@@ -143,14 +144,17 @@ impl Root {
                     );
                 }
             }
-            if files.len() == 200 && truncated {
+            pending.extend(children);
+            if files.len() == 200 {
+                // Inspect the already-read entries above, but never open another
+                // folder after reaching the cap, even if that folder is empty.
+                truncated |= spent || !pending.is_empty();
                 break;
             }
             if spent {
                 truncated = true;
                 break;
             }
-            pending.extend(children.into_iter().rev());
         }
         files.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
         Ok((files, truncated))

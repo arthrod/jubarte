@@ -260,7 +260,9 @@ Antigravity `aux_pane` and `global` entrypoints. All UI tools use the shared job
 gate, cancellation checkpoints and root capability; no tool launches a process
 or reaches the network.
 
-Document discovery uses an iterative walk through no-follow directory handles.
+Document discovery uses a breadth-first FIFO walk through no-follow directory handles.
+The selected files are sorted by path. At 200 files, no further directory is
+opened; `truncated` also accounts for queued or too-deep folders, even empty ones.
 It returns at most 200 files, visits at most 5,000 entries plus one exhaustion
 probe, and descends at most six levels. Hidden names, Word lock files,
 `node_modules`, `target`, `__pycache__`, symlinks and nonregular files are skipped.
