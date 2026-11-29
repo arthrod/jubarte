@@ -197,7 +197,9 @@ impl OutputRoot {
     pub fn open_confined(root: &Path) -> io::Result<Self> {
         let started = std::time::SystemTime::now();
         let output = Self::open(root)?;
-        output.sweep_stale_staging(started)?;
+        if let Err(error) = output.sweep_stale_staging(started) {
+            eprintln!("jubarte: staging cleanup incomplete: {error}");
+        }
         Ok(output)
     }
 
@@ -1033,6 +1035,22 @@ fn staging_suffix() -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_failure_does_not_prevent_reading_root() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let stale = temp.path().join(".jubarte-0123456789abcdef0123456789abcdef.partial");
+        std::fs::create_dir(&stale).unwrap();
+        std::fs::write(stale.join(STAGING_MARKER), STAGING_MAGIC).unwrap();
+        std::fs::write(stale.join("bytes"), b"stale").unwrap();
+        std::fs::write(temp.path().join("input"), b"readable").unwrap();
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = OutputRoot::open_confined(temp.path());
+        std::fs::set_permissions(&stale, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(result.unwrap().read(Path::new("input")).unwrap(), b"readable");
+    }
 
     #[test]
     fn sweep_has_depth_and_entry_budgets() {
