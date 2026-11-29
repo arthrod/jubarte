@@ -92,6 +92,8 @@ pub struct FontDoctor {
     /// Whether this build carries the 16 embedded font programs.
     pub embedded: bool,
     /// The folders a render searches for an installed face, in order.
+    /// Serialized lossily: a Unix folder name need not be UTF-8.
+    #[serde(serialize_with = "lossy_paths")]
     pub search_directories: Vec<PathBuf>,
     /// The four open substitute families.
     pub families: Vec<SubstituteFamily>,
@@ -136,6 +138,11 @@ const SCRIPT_FAMILIES: [&str; 13] = [
     "Kohinoor Devanagari",
     "Devanagari MT",
 ];
+
+/// Paths as strings, invalid UTF-8 replaced by U+FFFD.
+fn lossy_paths<S: serde::Serializer>(paths: &[PathBuf], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(paths.iter().map(|path| path.to_string_lossy()))
+}
 
 /// [`font_doctor`] over given sources.
 fn font_doctor_with(
@@ -531,6 +538,21 @@ mod tests {
         assert!(text.contains("CJK/Thai/Devanagari/Thaana"));
         assert!(text.contains(".notdef blanks"));
         assert!(text.contains("does not trigger FONT_UNAVAILABLE"));
+    }
+
+    // Review of #288 (CodeAnt): a folder whose name is not UTF-8 (a Unix
+    // JUBARTE_FONT_DIR can be any bytes) still serializes, lossily.
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_folder_still_serializes() {
+        use std::os::unix::ffi::OsStrExt;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/fonts/\xFF"));
+        let report = font_doctor_with(false, vec![odd], &host(&[]));
+        let json: serde_json::Value = serde_json::to_value(&report).expect("serializes");
+        assert_eq!(
+            json["search_directories"],
+            serde_json::json!(["/fonts/\u{FFFD}"])
+        );
     }
 
     #[test]

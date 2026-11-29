@@ -1825,7 +1825,24 @@ pub(super) fn face_from_program(id: FaceId, bytes: &[u8]) -> Option<Face<'_>> {
 /// faces borrow it), and in force for `f` only, on this thread.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn with_slot_loader<T>(loader: SlotLoader, f: impl FnOnce() -> T) -> T {
-    let injected: &'static Catalogue = Box::leak(Box::new(Catalogue::new(loader)));
+    // One catalogue per loader, made once: faces borrow it for 'static, so
+    // it is leaked, but a sweep that injects a scope per document leaks
+    // one catalogue, not one per document.
+    static INJECTED: Mutex<Vec<(usize, &'static Catalogue)>> = Mutex::new(Vec::new());
+    let injected: &'static Catalogue = {
+        let mut made = INJECTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = loader as usize;
+        match made.iter().find(|(k, _)| *k == key) {
+            Some(&(_, catalogue)) => catalogue,
+            None => {
+                let catalogue: &'static Catalogue = Box::leak(Box::new(Catalogue::new(loader)));
+                made.push((key, catalogue));
+                catalogue
+            }
+        }
+    };
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
@@ -4429,6 +4446,25 @@ fn sanitize_pdf_name(name: &str) -> String {
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 mod tests {
+
+    // Review of #288 (CodeAnt): an injected scope reuses one catalogue per
+    // loader instead of leaking a new one on every call.
+    #[test]
+    fn an_injected_loader_reuses_its_catalogue_across_scopes() {
+        let active = || {
+            CATALOGUE_OVERRIDE
+                .with(|slot| slot.get())
+                .map(std::ptr::from_ref)
+        };
+        fn none(_: FaceId) -> Option<Face<'static>> {
+            None
+        }
+        let first = with_slot_loader(none, active);
+        let second = with_slot_loader(none, active);
+        assert!(first.is_some(), "the scope injects a catalogue");
+        assert_eq!(first, second, "the same loader keeps its catalogue");
+        assert_eq!(active(), None, "the override ends with the scope");
+    }
     use super::*;
 
     #[test]
