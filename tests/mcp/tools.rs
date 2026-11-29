@@ -30,7 +30,21 @@ fn call(server: &mut Server, name: &str, args: Value) -> Value {
     let result = response["result"].clone();
     assert!(result["structuredContent"].is_object(), "{result}");
     let text = result["content"][0]["text"].as_str().unwrap();
-    assert!(!text.is_empty());
+    assert_eq!(
+        serde_json::from_str::<Value>(text).unwrap(),
+        result["structuredContent"]
+    );
+    if result["isError"] == true {
+        let message = result["structuredContent"]["message"].as_str().unwrap();
+        assert!(
+            !message.contains("overwrite"),
+            "MCP refusal offers unsupported option: {message}"
+        );
+        assert!(
+            !message.contains("--force"),
+            "MCP refusal offers unsupported option: {message}"
+        );
+    }
     let list = server.request(&modern("tools/list", "2026-07-28"));
     let tool = list["result"]["tools"]
         .as_array()
@@ -193,13 +207,43 @@ fn mcp_tools_valid_plan_round_trips() {
 fn mcp_tools_output_exists_refused() {
     let mut server = fixture();
     let original = bytes(&server, "a.docx");
-    refused(
-        &mut server,
-        "docx_accept",
-        json!({"file":"b.docx","out":"a.docx","all":true}),
-        "EXISTS",
-    );
-    assert_eq!(bytes(&server, "a.docx"), original);
+    let plan = plan(&server);
+    for (name, args) in [
+        (
+            "docx_accept",
+            json!({"file":"b.docx","out":"a.docx","all":true}),
+        ),
+        (
+            "docx_reject",
+            json!({"file":"b.docx","out":"a.docx","all":true}),
+        ),
+        (
+            "docx_compare",
+            json!({"original":"a.docx","revised":"b.docx","out":"a.docx"}),
+        ),
+        (
+            "docx_edit_plan",
+            json!({"file":"a.docx","out":"a.docx","plan":plan}),
+        ),
+        (
+            "docx_comments",
+            json!({"file":"b.docx","out":"a.docx","action":"add","author":"Legal","paragraph":"p0","text":"Review"}),
+        ),
+        (
+            "docx_convert",
+            json!({"file":"b.md","out":"a.docx","to":"docx"}),
+        ),
+        ("docx_scrub", json!({"file":"b.docx","out":"a.docx"})),
+    ] {
+        let result = call(&mut server, name, args);
+        assert_eq!(result["isError"], true, "{result}");
+        assert_eq!(result["structuredContent"]["code"], "EXISTS");
+        assert_eq!(
+            result["structuredContent"]["message"],
+            "a.docx exists; choose a new out path (this server never replaces files)"
+        );
+        assert_eq!(bytes(&server, "a.docx"), original);
+    }
     server.eof();
 }
 #[test]

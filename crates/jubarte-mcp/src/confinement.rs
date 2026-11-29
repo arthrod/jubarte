@@ -243,6 +243,7 @@ impl JobGate {
 /// ```
 pub struct PendingOutput<'permit> {
     staged: StagedFile,
+    path: String,
     _permit: &'permit JobPermit,
 }
 
@@ -253,7 +254,10 @@ impl PendingOutput<'_> {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        self.staged.commit().map_err(Error::Publication)
+        self.staged.commit().map_err(|mut error| {
+            error.source = output_error(&self.path, error.source);
+            Error::Publication(error)
+        })
     }
 }
 
@@ -281,11 +285,25 @@ impl Root {
         let staged = self
             .output
             .prepare_new(Path::new(path), bytes)
-            .map_err(Error::Io)?;
+            .map_err(|error| Error::Io(output_error(path, error)))?;
         Ok(PendingOutput {
             staged,
+            path: path.to_owned(),
             _permit: permit,
         })
+    }
+}
+
+// Publication is shared with clients that support replacing files. MCP does
+// not: provide its own guidance for both preflight and atomic commit refusals.
+fn output_error(path: &str, error: io::Error) -> io::Error {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{path} exists; choose a new out path (this server never replaces files)"),
+        )
+    } else {
+        error
     }
 }
 

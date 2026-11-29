@@ -24,7 +24,10 @@ engine libraries, never `jubarte-cli`, child processes, or network services.
 ## Document tools (Layer 4)
 
 All paths are strings relative to the configured root. Outputs must be new;
-there is no overwrite flag. The shared gate admits every tool before its engine
+there is no overwrite flag. An existing output returns `EXISTS` with
+`X exists; choose a new out path (this server never replaces files)`. This also
+applies if another process creates the destination after staging; the existing
+file stays intact. The shared gate admits every tool before its engine
 work moves to `spawn_blocking`, carrying the permit until publication finishes.
 Request cancellation is checked before work, before staging, and before each
 commit. Cancelling synchronous engine work does not stop its thread.

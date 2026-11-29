@@ -682,3 +682,32 @@ fn mcp_confinement_cleanup_preserves_unowned_names_directory() {
         "cleanup removed an unowned directory inside staging"
     );
 }
+
+#[test]
+fn mcp_confinement_existing_output_guidance_before_and_after_staging() {
+    use jubarte_mcp::confinement::Error;
+    let sandbox = Sandbox::new();
+    let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
+    let expected = "out.docx exists; choose a new out path (this server never replaces files)";
+    let pending = root.prepare_new(&permit, "out.docx", b"new").unwrap();
+    fs::write(sandbox.root.join("out.docx"), b"existing").unwrap();
+    let error = pending.commit(&CancellationToken::new()).unwrap_err();
+    let Error::Publication(error) = error else {
+        panic!("expected publication error")
+    };
+    assert_eq!(error.source.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(error.committed.is_empty());
+    assert!(!error.durability_uncertain);
+    assert!(error.warnings.is_empty());
+    assert_eq!(error.source.to_string(), expected);
+    let Err(Error::Io(error)) = root.prepare_new(&permit, "out.docx", b"new") else {
+        panic!("expected preflight refusal")
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(error.to_string(), expected);
+    assert_eq!(
+        fs::read(sandbox.root.join("out.docx")).unwrap(),
+        b"existing"
+    );
+}
