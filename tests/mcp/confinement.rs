@@ -12,12 +12,15 @@ use std::{
 };
 
 fn permit(root: &Root) -> JobPermit {
+    permit_with_token(root, &CancellationToken::new())
+}
+
+fn permit_with_token(root: &Root, token: &CancellationToken) -> JobPermit {
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
     };
-    let token = CancellationToken::new();
-    match Box::pin(root.jobs().acquire(&token))
+    match Box::pin(root.jobs().acquire(token))
         .as_mut()
         .poll(&mut Context::from_waker(Waker::noop()))
     {
@@ -248,6 +251,62 @@ fn mcp_confinement_fifo_device_and_directory_are_not_inputs() {
             .publish_new(&device_permit, "null", b"attack", &CancellationToken::new())
             .is_err()
     );
+    assert_eq!(sandbox.digest(), before);
+}
+
+#[test]
+fn mcp_confinement_cancelled_permit_cannot_commit_with_fresh_token() {
+    use jubarte_mcp::confinement::Error;
+    let sandbox = Sandbox::new();
+    let before = sandbox.digest();
+    let root = Root::open(&sandbox.root).unwrap();
+    let request = CancellationToken::new();
+    let admitted = permit_with_token(&root, &request);
+    let pending = root
+        .prepare_new(&admitted, "new/nested/out.docx", b"edited bytes")
+        .unwrap();
+    let staged = staging_path(&sandbox.root);
+    request.cancel();
+
+    let result = pending.commit(&CancellationToken::new());
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+    assert!(
+        !sandbox.root.join("new").exists(),
+        "cancelled output or parents survived"
+    );
+    assert!(!staged.exists(), "cancelled staging survived");
+    assert_eq!(sandbox.digest(), before);
+
+    drop(admitted);
+    let next = permit(&root);
+    root.publish_new(&next, "saved.docx", b"next job", &CancellationToken::new())
+        .unwrap();
+    assert_eq!(root.read(&next, "saved.docx").unwrap(), b"next job");
+}
+
+#[test]
+fn mcp_confinement_cancelled_permit_cannot_stage_or_publish_with_fresh_token() {
+    use jubarte_mcp::confinement::Error;
+    let sandbox = Sandbox::new();
+    let before = sandbox.digest();
+    let root = Root::open(&sandbox.root).unwrap();
+    let request = CancellationToken::new();
+    let admitted = permit_with_token(&root, &request);
+    request.cancel();
+
+    let prepared = root.prepare_new(&admitted, "stage/nested/out.docx", b"bytes");
+    assert!(
+        matches!(prepared, Err(Error::Cancelled)),
+        "cancelled permit staged output"
+    );
+    let published = root.publish_new(
+        &admitted,
+        "publish/nested/out.docx",
+        b"bytes",
+        &CancellationToken::new(),
+    );
+    assert!(matches!(published, Err(Error::Cancelled)), "{published:?}");
+    assert_eq!(user_entry_count(&sandbox.root), 0);
     assert_eq!(sandbox.digest(), before);
 }
 
