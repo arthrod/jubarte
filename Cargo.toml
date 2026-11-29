@@ -207,7 +207,8 @@ self-update = ["cli", "jubarte-cli/self-update"]
 # The renderer's 16 embedded font programs (Carlito, Liberation Sans, Serif
 # and Mono, #196), forwarded down every layer that carries the renderer.
 # `cli` alone does not turn them on: `--no-default-features --features
-# cli` is the slim build, whose renders take their faces from the machine
+# cli,fast-alloc` is the slim build (add `mcp` once layer 1 lands).
+# Its renders take their faces from the machine
 # (`jubarte doctor` says which it found) and refuse a document it cannot
 # draw with `FONT_UNAVAILABLE`.
 embedded-fonts = [
