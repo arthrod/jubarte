@@ -755,11 +755,25 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn mcp_ui_cancel_after_document_stops_reads_and_releases_permit() {
+    #[test]
+    fn mcp_ui_cancel_after_document_stops_reads_and_releases_permit() {
+        // Poll once: a free gate is ready at once, and a leaked permit must
+        // fail instead of hanging. A plain test keeps tokio's runtime macros
+        // out of the network tripwire's scope (#301).
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
+            Box::pin(future)
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+        }
         let gate = confinement::JobGate::default();
         let token = CancellationToken::new();
-        let permit = gate.acquire(&token).await.unwrap();
+        let Poll::Ready(Ok(permit)) = poll_once(gate.acquire(&token)) else {
+            panic!("a free gate grants its permit at once");
+        };
         let mut source = MemorySource {
             cancel_document: Some(token.clone()),
             ..Default::default()
@@ -773,17 +787,7 @@ mod tests {
         assert!(source.renders.is_empty());
         assert_eq!(result.unwrap_err().code, "CANCELLED");
         let next = CancellationToken::new();
-        // Poll once: a leaked permit must fail instead of hanging the test.
-        use std::{
-            future::Future,
-            task::{Context, Poll, Waker},
-        };
-        assert!(matches!(
-            Box::pin(gate.acquire(&next))
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop())),
-            Poll::Ready(Ok(_))
-        ));
+        assert!(matches!(poll_once(gate.acquire(&next)), Poll::Ready(Ok(_))));
     }
 
     #[test]

@@ -76,7 +76,7 @@ MCP_RUNTIME_CRATES = {"tokio", "mio", "socket2"}
 def tree_command(features: str) -> list[str]:
     """`cargo tree` over the normal dependencies of one feature set, on
     every target, one crate per line."""
-    command = ["cargo", "tree", "--offline", "-e", "normal", "--target", "all", "--no-default-features"]
+    command = ["cargo", "tree", "-e", "normal", "--target", "all", "--no-default-features"]
     if features:
         command += ["--features", features]
     return [*command, "--prefix", "none"]

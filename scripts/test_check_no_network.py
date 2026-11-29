@@ -164,6 +164,12 @@ class Tree(unittest.TestCase):
         self.assertEqual([c.count("--features") for c in commands], [0, 1, 1, 1])
         self.assertNotIn("self-update", " ".join(check_no_network.FEATURE_SETS))
 
+    def test_the_tree_may_resolve_other_targets_crates(self) -> None:
+        # `--target all` needs the manifests of crates no host build fetched
+        # (crunchy, under half on spirv); `--offline` failed CI there (#301).
+        for features in check_no_network.FEATURE_SETS:
+            self.assertNotIn("--offline", check_no_network.tree_command(features))
+
 
 class Main(unittest.TestCase):
     def write(self, text: str) -> Path:
