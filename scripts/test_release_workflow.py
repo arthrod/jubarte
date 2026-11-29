@@ -554,7 +554,88 @@ class Signing(unittest.TestCase):
         self.assertIn("scripts/sign_archives.sh", runs(sign))
 
 
-LINUX_RUNNER = "${{ vars.LINUX_RUNNER || 'self-hosted' }}"
+# Build containers are named by digest (#2559): a tag can be moved to another
+# image, a digest cannot. The tag stays in the reference for the reader
+# (docker ignores a tag next to a digest); docs/maintainers/build-images.md
+# says how to bump one.
+DIGEST_PIN = re.compile(r"^[a-z0-9][a-z0-9./_-]*(:[\w.-]+)?@sha256:[0-9a-f]{64}$")
+BUILD_IMAGE = re.compile(r"\bimage=(\S+?)\s*;;|docker run\b[^\n]*?\s(\S+)\s+(?:ba)?sh\s+scripts/build_")
+# The image maturin-action e83996d (v1.51.0) picks for each Linux row when
+# `container:` is empty (src/index.ts DEFAULT_CONTAINERS, on a runner of the
+# row's own architecture). A pin keeps the action's choice, so a wheel is
+# built in the image it was built in before the pin.
+MATURIN_DEFAULT_IMAGE = {
+    ("x86_64", "2_28"): "quay.io/pypa/manylinux_2_28_x86_64",
+    ("aarch64", "2_28"): "quay.io/pypa/manylinux_2_28_aarch64",
+    ("x86_64", "musllinux_1_2"): "ghcr.io/rust-cross/rust-musl-cross:x86_64-musl",
+    ("aarch64", "musllinux_1_2"): "ghcr.io/rust-cross/rust-musl-cross:aarch64-musl",
+}
+
+
+def build_images(job: dict) -> list[str]:
+    """Every image a step of `job` runs scripts/build_* in."""
+    refs = []
+    for step in job["steps"]:
+        text = re.sub(r"\\\n\s*", " ", step.get("run", ""))
+        if "scripts/build_" not in text:
+            continue
+        for assigned, positional in BUILD_IMAGE.findall(text):
+            ref = assigned or positional
+            if not ref.startswith('"$'):
+                refs.append(ref)
+    return refs
+
+
+def image_name(ref: str) -> str:
+    """`repo` for a manylinux ref, `repo:tag` for rust-musl-cross (its tag names the target)."""
+    name = ref.split("@", 1)[0]
+    repo, _, tag = name.rpartition(":") if ":" in name.split("/")[-1] else (name, "", "")
+    return name if repo.startswith("ghcr.io/rust-cross/") else repo
+
+
+class BuildPins(unittest.TestCase):
+    def setUp(self) -> None:
+        self.jobs = load()["jobs"]
+
+    def test_the_binaries_build_in_digest_pinned_images(self) -> None:
+        refs = build_images(self.jobs["binaries"])
+        # Two glibc images (x86_64, aarch64) and rust:alpine for musl.
+        self.assertEqual(len(refs), 3, refs)
+        for ref in refs:
+            self.assertRegex(ref, DIGEST_PIN)
+
+    def test_the_guard_catches_a_tag_only_image(self) -> None:
+        old = {"steps": [{"run": 'case "$a" in\n x86_64) image=quay.io/pypa/manylinux_2_28_x86_64 ;;\nesac\n'
+                          'docker run --rm "$image" bash scripts/build_manylinux_binary.sh "$t"\n'
+                          "docker run --rm -v x:/w rust:1-alpine \\\n  sh scripts/build_musl_binary.sh t"}]}
+        refs = build_images(old)
+        self.assertEqual(refs, ["quay.io/pypa/manylinux_2_28_x86_64", "rust:1-alpine"])
+        self.assertTrue(all(DIGEST_PIN.match(r) is None for r in refs))
+
+    def test_every_linux_wheel_names_its_container_by_digest(self) -> None:
+        wheels = self.jobs["wheels"]
+        (step,) = [s for s in wheels["steps"] if s.get("uses", "").startswith("PyO3/maturin-action@")]
+        self.assertEqual(step["with"].get("container"), "${{ matrix.container }}")
+        linux = 0
+        for row in wheels["strategy"]["matrix"]["include"]:
+            if "manylinux" not in row:
+                self.assertNotIn("container", row, row["artifact"])
+                continue
+            linux += 1
+            ref = row.get("container", "")
+            self.assertRegex(ref, DIGEST_PIN, row["artifact"])
+            self.assertEqual(image_name(ref), MATURIN_DEFAULT_IMAGE[(row["target"], row["manylinux"])], row["artifact"])
+        self.assertEqual(linux, 4)
+
+    def test_maturin_is_one_exact_version(self) -> None:
+        # Without it the action installs the newest maturin that fits
+        # jubarte-python/pyproject.toml's range, so a new maturin release
+        # changes the build of an unchanged tag.
+        (step,) = [s for s in self.jobs["wheels"]["steps"] if s.get("uses", "").startswith("PyO3/maturin-action@")]
+        self.assertRegex(str(step["with"].get("maturin-version", "")), r"^v\d+\.\d+\.\d+$")
+
+
+LINUX_RUNNER ="${{ vars.LINUX_RUNNER || 'self-hosted' }}"
 
 
 class Crates(unittest.TestCase):
