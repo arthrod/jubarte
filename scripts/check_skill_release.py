@@ -134,7 +134,7 @@ def artifacts(folder: Path, version: str) -> tuple[dict[str, Path], dict]:
 def metadata(paths: dict[str, Path], sizes: dict, version: str) -> dict[str, bytes]:
     outputs = {}
     marketplace = json.loads(generate(version)['.claude-plugin/marketplace.json'])
-    hashes = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in paths.items()}
+    hashes = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in sorted(paths.items())}
     for variant in VARIANTS:
         for target in TARGETS:
             record = json.loads(manifests(version, target, variant)['server.json'])
@@ -146,6 +146,7 @@ def metadata(paths: dict[str, Path], sizes: dict, version: str) -> dict[str, byt
         plugin['source']['sha256'] = hashes[plugin['source']['url'].rsplit('/', 1)[1]]
     outputs['marketplace.json'] = encode(marketplace)
     outputs['sizes.json'] = encode(sizes)
+    outputs['skill-artifact-digests.json'] = encode(hashes)
     return outputs
 
 

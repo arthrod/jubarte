@@ -247,7 +247,7 @@ class TrustedPublishing(unittest.TestCase):
             perms = job.get("permissions", {})
             if name in (*PUBLISH_JOBS, "publish-mcp-registry"):
                 self.assertEqual(perms, {"contents": "read", "id-token": "write"}, name)
-            elif name == "skill":
+            elif name == "skill-attest":
                 self.assertEqual(perms, {"contents": "read", "id-token": "write", "attestations": "write"}, name)
             elif name == "release":
                 self.assertEqual(perms, ATTEST_PERMISSIONS, name)

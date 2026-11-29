@@ -115,8 +115,12 @@ Registry acceptance remains unverified, and zero hashes make templates
 The release workflow derives its matrix from `TARGETS`, builds both variants
 sequentially, and preserves each executable. `scripts/build_skill.sh` uses the
 binary job's native runners and Alpine musl setup. MCPB packing uses
-`pnpm dlx @anthropic-ai/mcpb@2.1.2`; pnpm is pinned to 10.11.0. The skill job
-attests all skill ZIPs, market ZIPs and MCPBs before upload. Release signing
+`pnpm --dir packaging/mcpb exec mcpb` after an integrity-locked, frozen install
+with lifecycle scripts disabled; pnpm is pinned to 10.11.0. The build job has
+only contents-read permission. A separate read-only gate records all 30 digests
+in `skill-artifact-digests.json`. The attestation job downloads the gated assets,
+verifies those recorded digests, and attests the skill ZIPs, plugin ZIPs and MCPBs.
+It never runs the MCPB CLI. Release signing
 of legacy updater archives does not mutate these attested skill artifacts.
 OS code signing/notarization is not configured by this layer.
 

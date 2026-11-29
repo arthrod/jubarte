@@ -227,8 +227,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-      id-token: write
-      attestations: write
     strategy:
       fail-fast: false
       max-parallel: 3
@@ -258,6 +256,8 @@ jobs:
         run: |
           corepack enable
           corepack prepare pnpm@10.11.0 --activate
+      - name: Install integrity-locked MCPB CLI without lifecycle scripts
+        run: pnpm --dir packaging/mcpb install --frozen-lockfile --ignore-scripts
       - name: Build full then slim, preserving each executable
         run: |
           set -euo pipefail
@@ -295,8 +295,8 @@ jobs:
             if [ "$variant" = slim ]; then suffix=-slim; fi
             python3 scripts/check_skill_package.py "$desktop/skills/jubarte" \
               --variant "$variant" --archive "dist/jubarte-skill${suffix}-$VER-$PLATFORM.zip"
-            pnpm dlx @anthropic-ai/mcpb@2.1.2 validate "$desktop/manifest.json"
-            pnpm dlx @anthropic-ai/mcpb@2.1.2 pack "$desktop" "dist/jubarte-$variant-$VER-$PLATFORM.mcpb"
+            pnpm --dir packaging/mcpb exec mcpb validate "$PWD/$desktop/manifest.json"
+            pnpm --dir packaging/mcpb exec mcpb pack "$PWD/$desktop" "$PWD/dist/jubarte-$variant-$VER-$PLATFORM.mcpb"
             python3 scripts/package_skill.py --target "$ART" --variant "$variant" \
               --binary ".scratch/skill-binaries/$variant/$EXE" --output dist --market-dir "$market"
           done
@@ -314,16 +314,62 @@ jobs:
               shutil.make_archive(str(Path('dist') / row_names(ver, variant, art)[2][:-4]), 'zip', f'.scratch/market-{variant}')
           Path(f'dist/skill-sizes-{art}.json').write_text(json.dumps(sizes, indent=2) + '\n')
           PY
-      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
-        with:
-          subject-path: |
-            dist/*.zip
-            dist/*.mcpb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: skill-${{ matrix.artifact }}
           path: dist/
           if-no-files-found: error
+
+  skill-gate:
+    name: Validate skill assets and record digests
+    needs: [version, skill]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: skill-*
+          path: .scratch/skill-artifacts
+          merge-multiple: false
+      - name: Validate and record exact artifacts for attestation
+        env:
+          VER: ${{ needs.version.outputs.version }}
+        run: python3 scripts/check_skill_release.py .scratch/skill-artifacts --version "$VER" --prepare --stage dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skill-checked
+          path: dist/
+          if-no-files-found: error
+
+  skill-attest:
+    name: Attest gated skill artifacts
+    needs: [version, skill-gate]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: skill-checked
+          path: dist
+      - name: Verify downloaded bytes against gate digests
+        env:
+          VER: ${{ needs.version.outputs.version }}
+        run: python3 scripts/check_skill_release.py dist --version "$VER"
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/*.mcpb
 
   # PyPI abi3 wheels, one per row of README "Supported environments": the
   # release job attaches them to the GitHub release and publish-pypi uploads
@@ -433,7 +479,7 @@ jobs:
 
   release:
     name: GitHub release
-    needs: [version, binaries, wheels, sdist, skill]
+    needs: [version, binaries, wheels, sdist, skill-attest]
     runs-on: ubuntu-latest
     # id-token, attestations and artifact-metadata serve the provenance
     # attestation alone. This job runs outside the release environment, so
@@ -465,17 +511,11 @@ jobs:
           path: dist
           merge-multiple: true
 
-      # Preserve download directories: merging would hide duplicate asset names.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: skill-*
+          name: skill-checked
           path: .scratch/skill-artifacts
-          merge-multiple: false
-      - name: Fill Registry and marketplace hashes from validated final assets
-        env:
-          VER: ${{ needs.version.outputs.version }}
-        run: python3 scripts/check_skill_release.py .scratch/skill-artifacts --version "$VER" --prepare
-      - name: Skill release completeness gate before any publication
+      - name: Verify attested skill bytes and metadata before publication
         env:
           VER: ${{ needs.version.outputs.version }}
         run: python3 scripts/check_skill_release.py .scratch/skill-artifacts --version "$VER" --stage dist

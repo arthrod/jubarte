@@ -227,3 +227,41 @@ def test_integration_changed_desktop_readme_is_refused(dist):
     rewrite_wrapper(plugin, refresh_hash)
     with pytest.raises(ValueError, match='content'):
         prepare(dist, VERSION)
+
+
+def test_integration_gate_records_all_artifact_digests_and_refuses_drift(dist):
+    import hashlib
+    prepare(dist, VERSION)
+    digests = dist / 'skill-artifact-digests.json'
+    assert digests.is_file(), 'gate must record the bytes to attest in the next job'
+    expected = {name: hashlib.sha256((dist / name).read_bytes()).hexdigest()
+                for name in artifact_names(VERSION)}
+    assert json.loads(digests.read_bytes()) == expected
+    data = json.loads(digests.read_bytes())
+    data[next(iter(data))] = '0' * 64
+    digests.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match='metadata/hash'):
+        check_release(dist, VERSION)
+
+
+def test_gate_metadata_is_independent_of_download_discovery_order():
+    from check_skill_release import metadata
+    class Artifact:
+        def __init__(self, name):
+            self.name = name
+        def read_bytes(self):
+            return self.name.encode()
+    names = sorted(artifact_names(VERSION))
+    forward = {name: Artifact(name) for name in names}
+    reverse = {name: Artifact(name) for name in reversed(names)}
+    assert metadata(forward, {}, VERSION) == metadata(reverse, {}, VERSION)
+
+
+def test_integration_gate_verifies_reordered_download(dist, tmp_path):
+    import shutil
+    prepare(dist, VERSION)
+    downloaded = tmp_path / 'downloaded'
+    downloaded.mkdir()
+    for path in sorted(dist.iterdir(), reverse=True):
+        shutil.copyfile(path, downloaded / path.name)
+    assert check_release(downloaded, VERSION) == check_release(dist, VERSION)
