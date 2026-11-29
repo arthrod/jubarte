@@ -289,14 +289,16 @@ jobs:
             desktop=".scratch/desktop-$variant"
             python3 scripts/package_skill.py --target "$ART" --variant "$variant" \
               --binary ".scratch/skill-binaries/$variant/$EXE" --output dist \
-              --market-dir "$market" --mcpb-dir "$desktop"
+              --mcpb-dir "$desktop"
             PLATFORM="${ART//-/.}"
             suffix=""
             if [ "$variant" = slim ]; then suffix=-slim; fi
-            python3 scripts/check_skill_package.py "$market/skills/jubarte" \
+            python3 scripts/check_skill_package.py "$desktop/skills/jubarte" \
               --variant "$variant" --archive "dist/jubarte-skill${suffix}-$VER-$PLATFORM.zip"
             pnpm dlx @anthropic-ai/mcpb@2.1.2 validate "$desktop/manifest.json"
             pnpm dlx @anthropic-ai/mcpb@2.1.2 pack "$desktop" "dist/jubarte-$variant-$VER-$PLATFORM.mcpb"
+            python3 scripts/package_skill.py --target "$ART" --variant "$variant" \
+              --binary ".scratch/skill-binaries/$variant/$EXE" --output dist --market-dir "$market"
           done
           python3 - <<'PY'
           import json, os, shutil, sys

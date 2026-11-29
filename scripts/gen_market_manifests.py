@@ -63,7 +63,7 @@ def record_name(variant: str, target: str) -> str:
     return f"server-{variant}-{asset_platform(target)}.json"
 
 
-def manifests(version: str, target: str, variant: str) -> dict[str, bytes]:
+def manifests(version: str, target: str, variant: str, *, mcpb_sha256: str = "0" * 64) -> dict[str, bytes]:
     row = TARGETS[target]
     name = slug(variant, target)
     binary = "skills/jubarte/bin/" + row["exe"]
@@ -148,7 +148,7 @@ def manifests(version: str, target: str, variant: str) -> dict[str, bytes]:
             {
                 "registryType": "mcpb",
                 "identifier": f"{REPO}/releases/download/v{version}/{row_names(version, variant, target)[1]}",
-                "fileSha256": "0" * 64,
+                "fileSha256": mcpb_sha256,
                 "transport": {"type": "stdio"},
             }
         ],

@@ -19,14 +19,16 @@ python3 scripts/gen_market_manifests.py
 python3 scripts/gen_market_manifests.py --check
 python3 scripts/package_skill.py --variant slim --target macos-aarch64 \
   --binary target/skill/jubarte --output .scratch/l7/dist \
-  --market-dir .scratch/l7/market-slim \
   --mcpb-dir .scratch/l7/desktop-slim
 unzip .scratch/l7/dist/jubarte-skill-slim-0.20.0-macos.aarch64.zip -d .scratch/l7/clean
 python3 scripts/check_skill_package.py .scratch/l7/clean/jubarte --variant slim \
   --archive .scratch/l7/dist/jubarte-skill-slim-0.20.0-macos.aarch64.zip
-claude plugin validate --strict .scratch/l7/market-slim
 mcpb validate .scratch/l7/desktop-slim/manifest.json
 mcpb pack .scratch/l7/desktop-slim .scratch/l7/dist/jubarte-slim-0.20.0-macos.aarch64.mcpb
+python3 scripts/package_skill.py --variant slim --target macos-aarch64 \
+  --binary target/skill/jubarte --output .scratch/l7/dist \
+  --market-dir .scratch/l7/market-slim
+claude plugin validate --strict .scratch/l7/market-slim
 ```
 
 For full, build with `cargo build --locked --profile skill --features mcp`
@@ -206,3 +208,8 @@ rerun the publishing job. No bootstrap publication occurs during layer work.
 
 Release asset platform labels replace target hyphens with dots (for example,
 `macos.aarch64`). This reserves updater target tokens for CLI archives.
+
+Committed Registry manifests use zero hashes because no bundle exists in the
+source tree. Stage market wrappers after packing the MCPB in the same output
+directory: their server.json records carry that bundle's real SHA-256. The
+release gate compares it with the uploaded MCPB.

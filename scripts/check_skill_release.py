@@ -75,7 +75,7 @@ def checked_skill(path: Path, variant: str, target: str) -> tuple[dict, dict[str
     return measured, files
 
 
-def checked_wrapper(path: Path, files: dict[str, bytes], version: str, variant: str, target: str) -> None:
+def checked_wrapper(path: Path, files: dict[str, bytes], version: str, variant: str, target: str, mcpb_sha256: str) -> None:
     with zipfile.ZipFile(path) as archive:
         infos = archive.infolist()
         entries = []
@@ -98,7 +98,7 @@ def checked_wrapper(path: Path, files: dict[str, bytes], version: str, variant: 
     actual_skill = {n: b for n, b in payload.items() if n.startswith('skills/jubarte/')}
     if actual_skill != expected_skill:
         raise ValueError(f"wrapper payload differs from skill ZIP: {path.name}")
-    expected_manifests = manifests(version, target, variant)
+    expected_manifests = manifests(version, target, variant, mcpb_sha256=mcpb_sha256)
     if path.suffix == '.mcpb':
         expected_manifests = {'manifest.json': expected_manifests['manifest.json']}
     for name, content in expected_manifests.items():
@@ -119,7 +119,8 @@ def artifacts(folder: Path, version: str) -> tuple[dict[str, Path], dict]:
             skill, desktop, plugin = row_names(version, variant, target)
             measured, files = checked_skill(paths[skill], variant, target)
             for name in (desktop, plugin):
-                checked_wrapper(paths[name], files, version, variant, target)
+                checked_wrapper(paths[name], files, version, variant, target,
+                                hashlib.sha256(paths[desktop].read_bytes()).hexdigest())
             sizes[f'{variant}/{target}'] = measured
     return paths, sizes
 

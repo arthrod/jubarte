@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 from pathlib import Path
 import re
@@ -104,7 +105,11 @@ def stage_wrapper(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
             path.chmod(0o755 if name.startswith("bin/") else 0o644)
-        for name, data in manifests(version, target, variant).items():
+        # Desktop has no Registry record; market wrappers require the final bundle.
+        digest = "0" * 64 if desktop else hashlib.sha256(
+            (archive.parent / row_names(version, variant, target)[1]).read_bytes()
+        ).hexdigest()
+        for name, data in manifests(version, target, variant, mcpb_sha256=digest).items():
             if desktop and name != "manifest.json":
                 continue
             path = staging / name

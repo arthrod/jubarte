@@ -52,6 +52,9 @@ def test_integration_packages_canonical_bytes_and_stages_native_wrapper(tmp_path
     binary = tmp_path / "native"
     binary.write_bytes(native_header("macos-aarch64"))
     stage = tmp_path / "market"
+    from gen_market_manifests import row_names, version_at
+    (tmp_path / "one").mkdir()
+    (tmp_path / "one" / row_names(version_at(root), "slim", "macos-aarch64")[1]).write_bytes(b"bundle bytes")
     archive = package(root, "slim", "macos-aarch64", binary, tmp_path / "one", stage)
     second = package(root, "slim", "macos-aarch64", binary, tmp_path / "two")
     import tomllib
@@ -80,6 +83,9 @@ def test_integration_binary_symlink_is_refused(tmp_path):
     link.symlink_to(binary)
     with pytest.raises(ValueError, match="symlink"):
         package(Path(__file__).resolve().parents[1], "slim", "macos-aarch64", link, tmp_path / "out")
+    from gen_market_manifests import ROOT, row_names, version_at
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / row_names(version_at(ROOT), "slim", "macos-aarch64")[1]).write_bytes(b"bundle bytes")
     assert (
         main(
             [
@@ -102,6 +108,9 @@ def test_integration_package_cli_full_windows(tmp_path):
 
     binary = tmp_path / "native"
     binary.write_bytes(native_header("windows-x86_64"))
+    from gen_market_manifests import ROOT, row_names, version_at
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / row_names(version_at(ROOT), "slim", "macos-aarch64")[1]).write_bytes(b"bundle bytes")
     assert (
         main(
             [
@@ -188,6 +197,9 @@ def test_integration_mcpb_stage_contains_only_desktop_payload_and_user_readme(tm
     binary.write_bytes(native_header("macos-aarch64"))
     market = tmp_path / "market"
     desktop = tmp_path / "desktop"
+    from gen_market_manifests import ROOT, row_names, version_at
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / row_names(version_at(ROOT), "slim", "macos-aarch64")[1]).write_bytes(b"bundle bytes")
     assert (
         main(
             [
@@ -259,6 +271,8 @@ def test_integration_failed_stage_is_removed_and_retry_reports_original_error(tm
         del files["LICENSE"]
     archive = tmp_path / "input.zip"
     archive.write_bytes(zip_bytes(files))
+    from gen_market_manifests import row_names
+    (tmp_path / row_names("1.2.3", "slim", "macos-aarch64")[1]).write_bytes(b"bundle")
     folder = tmp_path / "stage"
     for _ in range(2):
         error = ValueError if desktop else FileNotFoundError

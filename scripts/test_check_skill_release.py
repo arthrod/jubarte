@@ -7,7 +7,7 @@ from pathlib import Path
 import zipfile
 
 import pytest
-from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, version_at
+from gen_market_manifests import row_names, ROOT, TARGETS, VARIANTS, manifests, version_at
 from package_skill import package, zip_bytes
 from test_package_skill import native_header
 
@@ -48,9 +48,11 @@ def dist(tmp_path):
         for variant in VARIANTS:
             market = tmp_path / f"market-{variant}-{target}"
             desktop = tmp_path / f"desktop-{variant}-{target}"
-            package(ROOT, variant, target, binary, output, market, desktop)
-            (output / f"jubarte-plugin-{variant}-{VERSION}-{target.replace(chr(45), chr(46))}.zip").write_bytes(bundle(market))
-            (output / f"jubarte-{variant}-{VERSION}-{target.replace(chr(45), chr(46))}.mcpb").write_bytes(bundle(desktop))
+            package(ROOT, variant, target, binary, output, mcpb_dir=desktop)
+            _, mcpb, plugin = row_names(VERSION, variant, target)
+            (output / mcpb).write_bytes(bundle(desktop))
+            package(ROOT, variant, target, binary, output, market_dir=market)
+            (output / plugin).write_bytes(bundle(market))
     return output
 
 
@@ -95,6 +97,15 @@ def rewrite_skill(dist, variant, transform):
         with zipfile.ZipFile(p, 'w', zipfile.ZIP_DEFLATED) as z:
             for n, b in entries.items():
                 z.writestr(n, b)
+
+    # A changed Desktop payload must have a matching Registry hash in the plugin.
+    import hashlib
+    _, desktop, plugin = row_names(VERSION, variant, 'macos-aarch64')
+    def update_hash(entries):
+        record = json.loads(entries['server.json'])
+        record['packages'][0]['fileSha256'] = hashlib.sha256((dist / desktop).read_bytes()).hexdigest()
+        entries['server.json'] = (json.dumps(record, indent=2) + '\n').encode()
+    rewrite_wrapper(dist / plugin, update_hash)
 
 
 def test_integration_full_over_16_mib_is_accepted_slim_is_refused(dist):
@@ -162,3 +173,35 @@ def test_integration_extra_skill_file_refused_even_when_wrappers_agree(dist, tmp
     with pytest.raises(ValueError, match='inventory'):
         check_release(dist, VERSION, tmp_path / 'stage')
     assert not (tmp_path / 'stage').exists()
+
+
+def rewrite_wrapper(path, transform):
+    with zipfile.ZipFile(path) as archive:
+        files = {name: archive.read(name) for name in archive.namelist()}
+    transform(files)
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+
+
+def test_integration_zero_wrapper_registry_hash_is_refused(dist):
+    from check_skill_release import row_names
+    plugin = dist / row_names(VERSION, 'slim', 'macos-aarch64')[2]
+    def zero(files):
+        record = json.loads(files['server.json'])
+        record['packages'][0]['fileSha256'] = '0' * 64
+        files['server.json'] = (json.dumps(record, indent=2) + '\n').encode()
+    rewrite_wrapper(plugin, zero)
+    with pytest.raises(ValueError, match='manifest'):
+        prepare(dist, VERSION)
+
+
+def test_integration_staged_wrapper_hash_names_the_uploaded_mcpb(dist):
+    import hashlib
+    from check_skill_release import row_names
+    for variant in VARIANTS:
+        for target in TARGETS:
+            _, desktop, plugin = row_names(VERSION, variant, target)
+            with zipfile.ZipFile(dist / plugin) as archive:
+                record = json.loads(archive.read('server.json'))
+            assert record['packages'][0]['fileSha256'] == hashlib.sha256((dist / desktop).read_bytes()).hexdigest()
