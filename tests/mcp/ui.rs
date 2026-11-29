@@ -771,20 +771,24 @@ fn mcp_ui_view_png_is_word_render_both_protocols() {
         let png = base64::engine::general_purpose::STANDARD
             .decode(image["data"].as_str().unwrap())
             .unwrap();
-        let expected = jubarte::convert::render(
-            &bytes,
-            jubarte::convert::PdfOptions {
-                revisions: jubarte::convert::RevisionStyle::Word,
-                ..Default::default()
-            },
-            jubarte::convert::RenderRequest {
-                pdf: false,
-                png_dpi: Some(72.0),
-                pages: Some(vec![0]),
-            },
-        )
-        .unwrap();
-        assert_eq!(png, expected.pngs[0], "the image must use Word revisions");
+        // The reference renders in a separate process under the server's
+        // font environment (host fonts off, the same empty font folder), so
+        // only the revision style can differ (#272).
+        let root = server._root.path();
+        let reference = root.join("reference.png");
+        let status = std::process::Command::new(env!("CARGO_BIN_EXE_jubarte"))
+            .arg("convert")
+            .arg(root.join("changes.docx"))
+            .args(["--revisions", "word", "--dpi", "72", "--pages", "1", "-o"])
+            .arg(&reference)
+            .env("JUBARTE_FONT_INDEX", "off")
+            .env("JUBARTE_SYSTEM_FONTS", "off")
+            .env("JUBARTE_FONT_DIR", root.join("fonts"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let expected = std::fs::read(root.join("reference-page-01.png")).unwrap();
+        assert_eq!(png, expected, "the image must use Word revisions");
         assert_eq!(result["structuredContent"]["rendered_pages"], json!([1]));
         server.eof();
     }
