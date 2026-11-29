@@ -155,13 +155,13 @@ fn doctor_text_says_the_same_without_json() {
         "{text}"
     );
     for family in SUBSTITUTES {
-        assert!(text.contains(&format!("{}: ", family)), "{family}: {text}");
+        assert!(text.contains(&format!("{family}: ")), "{family}: {text}");
         assert!(text.contains("stands in for"), "{text}");
     }
     if cfg!(feature = "embedded-fonts") {
         assert!(text.contains("missing: none"), "{text}");
         for family in SUBSTITUTES {
-            assert!(text.contains(&format!("{}: embedded", family)), "{text}");
+            assert!(text.contains(&format!("{family}: embedded")), "{text}");
         }
     } else {
         assert!(
@@ -169,7 +169,7 @@ fn doctor_text_says_the_same_without_json() {
             "{text}"
         );
         for family in SUBSTITUTES {
-            assert!(text.contains(&format!("{}: missing", family)), "{text}");
+            assert!(text.contains(&format!("{family}: missing")), "{text}");
         }
         assert!(
             text.contains("A document whose family is installed draws in it"),
