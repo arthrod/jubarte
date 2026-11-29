@@ -1806,9 +1806,16 @@ pub(crate) fn host_program_with(
 /// `bytes` as the slot's face, kept for the process (the catalogue is
 /// process-wide, like the faces read from system files).
 fn program_face(id: FaceId, bytes: Vec<u8>) -> Option<Face<'static>> {
+    // Reject malformed SFNT data before retaining bytes for the process.
     ttf_parser::Face::parse(&bytes, 0).ok()?;
-    let ps = ttf_postscript_name(&bytes).unwrap_or_else(|| id.postscript().to_string());
     let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+    face_from_program(id, bytes)
+}
+
+/// The renderer's program constructor, also used by doctor without leaking
+/// candidate bytes. A name-table match alone is not proof of loadability.
+pub(super) fn face_from_program(id: FaceId, bytes: &[u8]) -> Option<Face<'_>> {
+    let ps = ttf_postscript_name(bytes).unwrap_or_else(|| id.postscript().to_string());
     Face::from_bytes(id, bytes, sanitize_pdf_name(&ps))
 }
 

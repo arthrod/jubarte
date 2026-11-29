@@ -69,7 +69,7 @@ pub struct SubstituteFamily {
     pub stands_for: Vec<String>,
     /// The styles the embedded programs provide.
     pub embedded: Vec<FontStyle>,
-    /// The styles found installed on this machine.
+    /// Installed styles accepted by the renderer's face constructor.
     pub host: Vec<FontStyle>,
     /// The styles no source provides.
     pub missing: Vec<FontStyle>,
@@ -157,6 +157,7 @@ fn font_doctor_with(
             }
             let installed: Vec<(bool, bool)> = host_faces(substitute)
                 .into_iter()
+                .filter(|(_, bytes)| font::face_from_program(FaceId::SansRegular, bytes).is_some())
                 .map(|(style, _)| style)
                 .collect();
             // The build's programs answer first; the machine's faces are
@@ -189,7 +190,10 @@ fn font_doctor_with(
     let script_families = SCRIPT_FAMILIES
         .iter()
         .map(|name| {
-            let installed = host_faces(name);
+            let installed: Vec<_> = host_faces(name)
+                .into_iter()
+                .filter(|(_, bytes)| font::face_from_program(FaceId::SansRegular, bytes).is_some())
+                .collect();
             ScriptFamily {
                 family: (*name).to_string(),
                 host: FontStyle::ALL
@@ -285,8 +289,7 @@ mod tests {
 
     const ALL: [FontStyle; 4] = FontStyle::ALL;
 
-    /// A machine's faces, by family and (bold, italic): the names stand
-    /// for programs; the report reads the styles alone.
+    /// An in-memory machine catalogue using the renderer's font fixtures.
     fn host(families: &[(&str, &[(bool, bool)])]) -> impl Fn(&str) -> Vec<((bool, bool), Vec<u8>)> {
         let families: Vec<(String, Vec<(bool, bool)>)> = families
             .iter()
@@ -296,7 +299,17 @@ mod tests {
             families
                 .iter()
                 .filter(|(name, _)| name == family)
-                .flat_map(|(_, styles)| styles.iter().map(|style| (*style, Vec::new())))
+                .flat_map(|(_, styles)| {
+                    styles.iter().map(|style| {
+                        let id = match *style {
+                            (false, false) => FaceId::CarlitoRegular,
+                            (true, false) => FaceId::CarlitoBold,
+                            (false, true) => FaceId::CarlitoItalic,
+                            (true, true) => FaceId::CarlitoBoldItalic,
+                        };
+                        (*style, id.bytes().to_vec())
+                    })
+                })
                 .collect()
         }
     }
@@ -439,6 +452,39 @@ mod tests {
         let dirs = vec![PathBuf::from("/a"), PathBuf::from("/b")];
         let report = font_doctor_with(true, dirs.clone(), &host(&[]));
         assert_eq!(report.search_directories, dirs);
+    }
+
+    #[test]
+    fn doctor_rejects_unloadable_host_faces_including_script_candidates() {
+        let faces = |name: &str| match name {
+            "Carlito" => vec![
+                ((false, false), vec![0, 1, 2]),
+                ((true, false), FaceId::CarlitoBold.bytes().to_vec()),
+                ((false, true), FaceId::CarlitoItalic.bytes()[..16].to_vec()),
+            ],
+            "Mangal" => vec![((false, false), vec![0, 1, 2])],
+            _ => vec![],
+        };
+        let report = font_doctor_with(false, Vec::new(), &faces);
+        let carlito = family(&report, "Carlito");
+        assert_eq!(
+            carlito.host,
+            [FontStyle::Bold],
+            "only a face the renderer can construct is available"
+        );
+        assert_eq!(
+            carlito.missing,
+            [FontStyle::Regular, FontStyle::Italic, FontStyle::BoldItalic]
+        );
+        assert!(
+            report
+                .script_families
+                .iter()
+                .find(|f| f.family == "Mangal")
+                .unwrap()
+                .host
+                .is_empty()
+        );
     }
 
     #[test]
