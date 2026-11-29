@@ -517,5 +517,63 @@ def test_tree_refuses_a_text_file_that_grows_after_its_size_is_read(tmp_path, mo
         return result
 
     monkeypatch.setattr(Path, "stat", small_stat)
-    with pytest.raises(ValueError, match="grew past"):
+    with pytest.raises(ValueError, match="changed size"):
         check_skill_package.tree_entries(tmp_path)
+
+
+def _stat_reports(monkeypatch, target, reported):
+    import os
+    from pathlib import Path
+
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        result = real_stat(self, *args, **kwargs)
+        if self == target:
+            return os.stat_result((result.st_mode, 0, 0, 0, 0, 0, reported, 0, 0, 0))
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat)
+
+
+def test_tree_refuses_a_text_file_that_grows_below_the_read_bound(tmp_path, monkeypatch):
+    # Review of #293 (CodeRabbit): growth under the bound kept the old size.
+    import check_skill_package
+
+    monkeypatch.setattr(check_skill_package, "TEXT_READ_BOUND", 64)
+    skill = tmp_path / "SKILL.md"
+    skill.write_bytes(b"x" * 6)
+    _stat_reports(monkeypatch, skill, 4)
+    with pytest.raises(ValueError, match="changed size"):
+        check_skill_package.tree_entries(tmp_path)
+
+
+def test_tree_refuses_many_small_text_files_past_the_total_text_budget(tmp_path, monkeypatch):
+    # Each file is under the bound; together they are not. Refused before
+    # any of them is read into memory.
+    import check_skill_package
+
+    monkeypatch.setattr(check_skill_package, "TEXT_READ_BOUND", 8)
+    (tmp_path / "references").mkdir()
+    for n in range(3):
+        (tmp_path / "references" / f"r{n}.md").write_bytes(b"x" * 4)
+    reads = []
+    real_open = check_skill_package.Path.open
+    monkeypatch.setattr(check_skill_package.Path, "open", lambda self, *a, **k: reads.append(self) or real_open(self, *a, **k))
+    with pytest.raises(ValueError, match="text budget"):
+        check_skill_package.tree_entries(tmp_path)
+    assert reads == []
+
+
+def test_tree_refuses_more_than_512_files_before_reading_any(tmp_path, monkeypatch):
+    import check_skill_package
+
+    (tmp_path / "references").mkdir()
+    for n in range(513):
+        (tmp_path / "references" / f"r{n:03}.md").write_bytes(b"x")
+    reads = []
+    real_open = check_skill_package.Path.open
+    monkeypatch.setattr(check_skill_package.Path, "open", lambda self, *a, **k: reads.append(self) or real_open(self, *a, **k))
+    with pytest.raises(ValueError, match="513 > 512"):
+        check_skill_package.tree_entries(tmp_path)
+    assert reads == []

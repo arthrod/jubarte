@@ -144,7 +144,8 @@ def tree_entries(root: Path) -> list[Entry]:
     """Do not follow directory links or read special files."""
     if root.is_symlink() or not root.is_dir():
         raise ValueError("root must be a real directory, not a symlink")
-    entries = []
+    entries: list[Entry] = []
+    to_read: list[tuple[int, Path]] = []
 
     def visit(folder: Path) -> None:
         for path in sorted(folder.iterdir()):
@@ -162,19 +163,30 @@ def tree_entries(root: Path) -> list[Entry]:
                 # refuse it before reading it into memory.
                 if read and size > TEXT_READ_BOUND:
                     raise ValueError(f"{name} too large to check: {size} > {TEXT_READ_BOUND}")
-                content = b""
                 if read:
-                    # Read at most one byte past the bound: a file that grew
-                    # after the stat above is refused, not read whole.
-                    with path.open("rb") as handle:
-                        content = handle.read(TEXT_READ_BOUND + 1)
-                    if len(content) > TEXT_READ_BOUND:
-                        raise ValueError(f"{name} too large to check: grew past {TEXT_READ_BOUND}")
-                entries.append(Entry(name, size, content=content))
+                    to_read.append((len(entries), path))
+                entries.append(Entry(name, size))
             else:
                 raise ValueError(f"special file refused: {name}")
 
+    # First pass: names and sizes only. The file count and the total text
+    # to read are refused here, before any file is held in memory (#313).
     visit(root)
+    files = sum(1 for entry in entries if entry.kind == "file")
+    if files > 512:
+        raise ValueError(f"protocol files: {files} > 512")
+    text = sum(entries[index].size for index, _ in to_read)
+    if text > TEXT_READ_BOUND:
+        raise ValueError(f"text budget: {text} > {TEXT_READ_BOUND}")
+    # Second pass: read each text file with one byte to spare, so a file
+    # that changed after its stat, larger or smaller, is refused.
+    for index, path in to_read:
+        entry = entries[index]
+        with path.open("rb") as handle:
+            content = handle.read(entry.size + 1)
+        if len(content) != entry.size:
+            raise ValueError(f"{entry.name} changed size while checked: {entry.size} -> {len(content)}+")
+        entries[index] = Entry(entry.name, entry.size, content=content)
     return entries
 
 
