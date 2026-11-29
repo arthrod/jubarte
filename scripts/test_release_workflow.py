@@ -18,6 +18,7 @@ Run with PyYAML: `uv run --with pyyaml python3 scripts/test_release_workflow.py`
 from __future__ import annotations
 
 import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -558,8 +559,14 @@ class Signing(unittest.TestCase):
 # image, a digest cannot. The tag stays in the reference for the reader
 # (docker ignores a tag next to a digest); docs/maintainers/build-images.md
 # says how to bump one.
-DIGEST_PIN = re.compile(r"^[a-z0-9][a-z0-9./_-]*(:[\w.-]+)?@sha256:[0-9a-f]{64}$")
-BUILD_IMAGE = re.compile(r"\bimage=(\S+?)\s*;;|docker run\b[^\n]*?\s(\S+)\s+(?:ba)?sh\s+scripts/build_")
+DIGEST_PIN = re.compile(r"\A[a-z0-9][a-z0-9./_-]*(:[\w.-]+)?@sha256:[0-9a-f]{64}\Z")
+# A shell `image=` assignment, bare or in a `case` arm (`x86_64) image=… ;;`).
+IMAGE_ASSIGNMENT = re.compile(r"^\s*(?:(\S+)\)\s*)?(?:export\s+)?image=([^\s;]*)", re.M)
+# `docker run` options that take a value as the next word.
+DOCKER_RUN_VALUE_OPTIONS = {
+    "-v", "--volume", "-w", "--workdir", "-e", "--env", "--env-file", "-u", "--user",
+    "--name", "--platform", "--entrypoint", "--network", "--mount", "-p", "--publish",
+}
 # The image maturin-action e83996d (v1.51.0) picks for each Linux row when
 # `container:` is empty (src/index.ts DEFAULT_CONTAINERS, on a runner of the
 # row's own architecture). A pin keeps the action's choice, so a wheel is
@@ -570,20 +577,59 @@ MATURIN_DEFAULT_IMAGE = {
     ("x86_64", "musllinux_1_2"): "ghcr.io/rust-cross/rust-musl-cross:x86_64-musl",
     ("aarch64", "musllinux_1_2"): "ghcr.io/rust-cross/rust-musl-cross:aarch64-musl",
 }
+MATURIN_COMMAND = re.compile(r"\bmaturin\s+(?:sdist|build|publish|develop|upload)\b")
+PINNED_MATURIN_COMMAND = re.compile(r"\bpipx run --spec maturin==(\d+\.\d+\.\d+) maturin\s+(?:sdist|build|publish|develop|upload)\b")
 
 
-def build_images(job: dict) -> list[str]:
-    """Every image a step of `job` runs scripts/build_* in."""
-    refs = []
-    for step in job["steps"]:
-        text = re.sub(r"\\\n\s*", " ", step.get("run", ""))
-        if "scripts/build_" not in text:
+def joined(run: str) -> str:
+    """A run script with its backslash line continuations joined."""
+    return re.sub(r"\\\n\s*", " ", run)
+
+
+def docker_run_images(line: str) -> list[str | None]:
+    """The image word of each `docker run` on `line`; None where none is found."""
+    images: list[str | None] = []
+    for segment in re.split(r"\bdocker\s+run\b", line)[1:]:
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            images.append(None)
             continue
-        for assigned, positional in BUILD_IMAGE.findall(text):
-            ref = assigned or positional
-            if not ref.startswith('"$'):
-                refs.append(ref)
-    return refs
+        image, i = None, 0
+        while i < len(words):
+            if words[i] in DOCKER_RUN_VALUE_OPTIONS:
+                i += 2
+            elif words[i].startswith("-"):
+                i += 1
+            else:
+                image = words[i]
+                break
+        images.append(image)
+    return images
+
+
+def build_invocations(job: dict) -> list[tuple[str | None, str]]:
+    """(image, line) for each line of `job` that runs scripts/build_*.
+
+    The image is the `docker run` image on that line, `$image` when it is
+    the variable, and None when the build runs outside a container."""
+    found = []
+    for step in job["steps"]:
+        for line in joined(step.get("run", "")).splitlines():
+            if "scripts/build_" in line:
+                images = docker_run_images(line)
+                found.append((images[0] if len(images) == 1 else None, line.strip()))
+    return found
+
+
+def image_assignments(job: dict) -> list[tuple[str, str]]:
+    """(case arm or "", value) for every `image=` in a step that runs scripts/build_*."""
+    found = []
+    for step in job["steps"]:
+        text = joined(step.get("run", ""))
+        if "scripts/build_" in text:
+            found += IMAGE_ASSIGNMENT.findall(text)
+    return found
 
 
 def image_name(ref: str) -> str:
@@ -593,24 +639,61 @@ def image_name(ref: str) -> str:
     return name if repo.startswith("ghcr.io/rust-cross/") else repo
 
 
+def build_image_problems(job: dict) -> list[str]:
+    """Why the builds of `job` do not run in digest-pinned images; empty when they do."""
+    problems = []
+    assignments = image_assignments(job)
+    for arm, value in assignments:
+        if not DIGEST_PIN.search(value):
+            problems.append(f"image={value!r} is not pinned by digest")
+        if arm in ("x86_64", "aarch64") and arm not in image_name(value):
+            problems.append(f"the {arm} arm builds in {value!r}")
+    for image, line in build_invocations(job):
+        if image is None:
+            problems.append(f"no single container image for: {line}")
+        elif image == "$image":
+            if not assignments:
+                problems.append(f"$image is never assigned for: {line}")
+        elif not DIGEST_PIN.search(image):
+            problems.append(f"{image!r} is not pinned by digest: {line}")
+    return problems
+
+
 class BuildPins(unittest.TestCase):
     def setUp(self) -> None:
         self.jobs = load()["jobs"]
 
     def test_the_binaries_build_in_digest_pinned_images(self) -> None:
-        refs = build_images(self.jobs["binaries"])
-        # Two glibc images (x86_64, aarch64) and rust:alpine for musl.
-        self.assertEqual(len(refs), 3, refs)
-        for ref in refs:
-            self.assertRegex(ref, DIGEST_PIN)
+        binaries = self.jobs["binaries"]
+        self.assertEqual(build_image_problems(binaries), [])
+        # The glibc build (two arms) and the musl build.
+        self.assertEqual(len(build_invocations(binaries)), 2)
+        self.assertEqual(sorted(arm for arm, _ in image_assignments(binaries)), ["aarch64", "x86_64"])
 
-    def test_the_guard_catches_a_tag_only_image(self) -> None:
-        old = {"steps": [{"run": 'case "$a" in\n x86_64) image=quay.io/pypa/manylinux_2_28_x86_64 ;;\nesac\n'
-                          'docker run --rm "$image" bash scripts/build_manylinux_binary.sh "$t"\n'
-                          "docker run --rm -v x:/w rust:1-alpine \\\n  sh scripts/build_musl_binary.sh t"}]}
-        refs = build_images(old)
-        self.assertEqual(refs, ["quay.io/pypa/manylinux_2_28_x86_64", "rust:1-alpine"])
-        self.assertTrue(all(DIGEST_PIN.match(r) is None for r in refs))
+    def test_the_guard_catches_an_unpinned_build(self) -> None:
+        pin = "quay.io/pypa/manylinux_2_28_x86_64:t@sha256:" + "a" * 64
+        aarch = "quay.io/pypa/manylinux_2_28_aarch64:t@sha256:" + "b" * 64
+        case = f'case "$a" in\n x86_64) image={pin} ;;\n aarch64) image={aarch} ;;\nesac\n'
+        build = 'docker run --rm -v "$PWD":/work -w /work "$image" \\\n  bash scripts/build_manylinux_binary.sh "$t"\n'
+        bad = {
+            "tag-only case arm": case.replace(pin, "quay.io/pypa/manylinux_2_28_x86_64") + build,
+            "tag-only override after the case": case + "image=quay.io/pypa/manylinux_2_28_x86_64:latest\n" + build,
+            "arms swapped": case.replace(pin, "@X").replace(aarch, pin).replace("@X", aarch) + build,
+            "tag-only literal": "docker run --rm -v x:/w rust:1-alpine \\\n  sh scripts/build_musl_binary.sh t",
+            "through sh -ec": "docker run --rm rust:1-alpine sh -ec 'scripts/build_musl_binary.sh t'",
+            "on the host": "sh -ec 'scripts/build_musl_binary.sh t'",
+            "another variable": case + build.replace('"$image"', '"$IMAGE"'),
+        }
+        for label, run in bad.items():
+            with self.subTest(label):
+                self.assertNotEqual(build_image_problems({"steps": [{"run": run}]}), [])
+        self.assertEqual(build_image_problems({"steps": [{"run": case + build}]}), [])
+
+    def test_a_digest_pin_is_the_whole_reference(self) -> None:
+        pin = "quay.io/pypa/manylinux_2_28_x86_64:t@sha256:" + "a" * 64
+        self.assertRegex(pin, DIGEST_PIN)
+        for bad in (pin + "\n", pin + " ", " " + pin, pin[:-1], "quay.io/pypa/manylinux_2_28_x86_64:t"):
+            self.assertIsNone(DIGEST_PIN.search(bad), repr(bad))
 
     def test_every_linux_wheel_names_its_container_by_digest(self) -> None:
         wheels = self.jobs["wheels"]
@@ -630,9 +713,22 @@ class BuildPins(unittest.TestCase):
     def test_maturin_is_one_exact_version(self) -> None:
         # Without it the action installs the newest maturin that fits
         # jubarte-python/pyproject.toml's range, so a new maturin release
-        # changes the build of an unchanged tag.
+        # changes the build of an unchanged tag. The sdist job runs maturin
+        # through pipx, which must name the same version.
         (step,) = [s for s in self.jobs["wheels"]["steps"] if s.get("uses", "").startswith("PyO3/maturin-action@")]
-        self.assertRegex(str(step["with"].get("maturin-version", "")), r"^v\d+\.\d+\.\d+$")
+        version = str(step["with"].get("maturin-version", ""))
+        self.assertRegex(version, r"^v\d+\.\d+\.\d+$")
+        for name, job in self.jobs.items():
+            for s in job.get("steps", []):
+                run = joined(s.get("run", ""))
+                commands = MATURIN_COMMAND.findall(run)
+                pinned = PINNED_MATURIN_COMMAND.findall(run)
+                self.assertEqual(len(pinned), len(commands), f"{name}: {run}")
+                self.assertEqual(set(pinned) - {version[1:]}, set(), name)
+
+    def test_the_sdist_is_built_by_the_pinned_maturin(self) -> None:
+        runs_ = [joined(s.get("run", "")) for s in self.jobs["sdist"]["steps"]]
+        self.assertTrue(any(PINNED_MATURIN_COMMAND.search(r) for r in runs_), runs_)
 
 
 LINUX_RUNNER ="${{ vars.LINUX_RUNNER || 'self-hosted' }}"

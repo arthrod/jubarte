@@ -3,12 +3,15 @@
 
 # Build images and tools in the release
 
-`release.yml` builds the shipped binaries and wheels inside containers. Every
+`release.yml` builds the shipped Linux binaries and wheels inside containers
+(macOS and Windows build on the runner itself). Every
 container is named by digest (`image:tag@sha256:…`), so a tag that is moved to
 another image changes nothing until a maintainer bumps the pin. Docker ignores
 the tag when a digest is present; the tag is there so a reader can tell what
-the pin tracks. `scripts/test_release_workflow.py` (`BuildPins`) fails if a build
-image loses its digest. Pinned 2026-11-29 (#2559):
+the pin tracks. `scripts/test_release_workflow.py` (`BuildPins`) reads the image of each
+`docker run` that runs `scripts/build_*` and every `image=` that build can
+take, and fails on one without a digest or on a case arm that names another
+architecture's image. Pinned 2026-11-29 (#2559):
 
 | Where | Image | Tag the pin tracks |
 | --- | --- | --- |
@@ -27,7 +30,10 @@ action's choice. The smoke-test images (`ubuntu:20.04`, `debian:10`,
 artifact, so they stay on tags.
 
 The same job pins `maturin-version`. Unset, the action installs the newest
-maturin that `jubarte-python/pyproject.toml` allows (`>=1.14,<2.0`).
+maturin that `jubarte-python/pyproject.toml` allows (`>=1.14,<2.0`). The
+`sdist` job runs that same maturin (`pipx run --spec maturin==1.16.0`), and
+the test fails on any maturin run in `release.yml` that names another version
+or none.
 
 `scripts/build_manylinux_binary.sh` checks `rustup-init` 1.28.2 against the
 SHA-256 that `static.rust-lang.org/rustup/archive/1.28.2/<target>/rustup-init.sha256`
@@ -56,7 +62,7 @@ later release is built with.
    release notes). A digest from a fork or a mirror is not a bump.
 
 To bump maturin, change `maturin-version` to the new `vX.Y.Z` tag of
-`PyO3/maturin` in the same way. Keep it inside the `pyproject.toml` range.
+`PyO3/maturin`, and the `sdist` job's `maturin==X.Y.Z` with it. Keep it inside the `pyproject.toml` range.
 
 ## What is still fetched unpinned
 
@@ -69,9 +75,13 @@ checksum:
 - the maturin binary from `github.com/PyO3/maturin/releases`, now one fixed
   version;
 - `uv` (`curl https://astral.sh/uv/install.sh | sh`) when the image lacks it,
-  then `uv tool install patchelf`;
+  and `uv tool install patchelf` when the image has no `patchelf`;
 - `pip install --user cffi`.
 
 All of these go over HTTPS from the projects' own hosts. Closing them means
 replacing maturin-action with a script like `scripts/build_manylinux_binary.sh`
 that checksums each download. That is out of scope for #2559.
+
+The `sdist` job also runs `pipx run uv build jubarte-python/compat`: `uv` is
+the newest release, and it fetches the compat package's build backend from
+PyPI at the newest version its `pyproject.toml` allows (`uv_build>=0.9,<0.14`).
