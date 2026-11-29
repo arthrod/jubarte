@@ -562,13 +562,31 @@ jobs:
       - run: python3 scripts/test_check_skill_dir.py
       - run: python3 scripts/test_deny_build_pins.py
       - run: python3 scripts/test_mcp_inventory.py
+      # pytest, jsonschema and pyrefly for the skill scripts: hash-verified
+      # wheels only, never a build (SonarCloud S8541, S8544; #313).
+      - run: uv pip install --no-build --require-hashes -r scripts/ci-skill-requirements.txt
       - name: skill packaging and release script tests
         run: >-
-          PYTHONPATH=scripts uv run --no-project --with pytest --with pyyaml==6.0.3
-          pytest -q scripts/test_check_skill_package.py scripts/test_check_skill_release.py
+          PYTHONPATH=scripts python3 -m pytest -q
+          scripts/test_check_skill_package.py scripts/test_check_skill_release.py
           scripts/test_gen_market_manifests.py scripts/test_package_skill.py
           scripts/test_skill_docs.py scripts/test_skill_release_workflow.py
           scripts/test_sync_skill.py scripts/test_pin_marketplace.py
+      # Type check (pyrefly.toml) of the skill stack's Python: its scripts
+      # and their tests (CodeRabbit Type-Safety gate, #313).
+      - name: skill scripts type check
+        run: >-
+          pyrefly check
+          scripts/check_binding_fonts.py scripts/check_links.py scripts/check_no_network.py
+          scripts/check_skill_dir.py scripts/check_skill_package.py scripts/check_skill_release.py
+          scripts/gen_market_manifests.py scripts/library_readmes.py scripts/package_skill.py
+          scripts/pin_marketplace.py scripts/sync_skill.py scripts/sync_ui_card.py
+          scripts/test_check_skill_dir.py scripts/test_check_skill_package.py
+          scripts/test_check_skill_release.py scripts/test_gen_market_manifests.py
+          scripts/test_package_skill.py scripts/test_skill_docs.py
+          scripts/test_skill_release_workflow.py scripts/test_sync_skill.py
+          scripts/test_pin_marketplace.py scripts/test_publish_crates.py
+          scripts/test_deny_build_pins.py scripts/test_mcp_inventory.py
       - run: python3 scripts/test_docs_workflow.py
       - run: python3 scripts/test_codeql_config.py
       - run: python3 scripts/test_ci_runners.py
