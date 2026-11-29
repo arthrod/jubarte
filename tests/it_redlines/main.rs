@@ -73,6 +73,7 @@ mod m22_alternate_content_resolve;
 mod m23_nested_table_run_nesting;
 mod m24_strict_namespaces;
 mod m2550_windows_del_before_ins;
+mod m2552_windows_mid_row_cell_insert;
 mod m25_sanitize_sdt_pr;
 mod m26_paragraph_mark_order;
 mod m27_namespace_prefix_preserve;
