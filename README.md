@@ -420,7 +420,7 @@ Python wheel, the npm CLI) is in the [per-surface guides](#documentation).
 | `jubarte edit` | Edit a document: -p WHERE with --anchor, --content, --delete, --resolve, --reply, --accept, --reject, --strike, --restore or --style (several -p per command), or a JSON plan. Writes FILE_modified.docx (--in-place replaces FILE; --out-dir: the bundle), then prints SUCCESS and a fenced before/after diff of the full agent views (refusal: exit 3) |
 | `jubarte add` | Add a paragraph, a comment or a reply: -p WHERE --content TEXT (several -p per command). Writes FILE_modified.docx, as edit does (--in-place replaces FILE), and prints SUCCESS and a fenced before/after diff of the full agent views |
 | `jubarte capabilities` | What this binary can do, for agents choosing an operation |
-| `jubarte doctor` | Report what this build can draw with: the fonts compiled in, the folders searched, and the open substitute faces found on this machine |
+| `jubarte doctor` | Report what this build can draw with: the fonts compiled in, the folders searched, and the four open substitute families found on this machine. Also lists installed script fallback candidates. This is not a document-specific availability check |
 | `jubarte visual-diff` | Compare rendered pages pixel by pixel (different pages: exit 5) |
 | `jubarte comments` | List comments, threads and the text they annotate |
 | `jubarte append` | Join documents in order, preserving images, styles, lists and notes |

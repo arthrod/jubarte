@@ -570,7 +570,7 @@ What this binary can do, for agents choosing an operation
 
 ## jubarte doctor
 
-Report what this build can draw with: the fonts compiled in, the folders searched, and the open substitute faces found on this machine
+Report what this build can draw with: the fonts compiled in, the folders searched, and the four open substitute families found on this machine. Also lists installed script fallback candidates. This is not a document-specific availability check
 
 | Flag | Aliases | Value | Default | Possible values | Notes | Help |
 |-|-|-|-|-|-|-|

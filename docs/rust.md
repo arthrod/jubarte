@@ -275,7 +275,9 @@ Tasks:
                 full agent views
   capabilities  What this binary can do, for agents choosing an operation
   doctor        Report what this build can draw with: the fonts compiled in, the folders
-                searched, and the open substitute faces found on this machine
+                searched, and the four open substitute families found on this machine.
+                Also lists installed script fallback candidates. This is not a
+                document-specific availability check
   visual-diff   Compare rendered pages pixel by pixel (different pages: exit 5)
   comments      List comments, threads and the text they annotate
   append        Join documents in order, preserving images, styles, lists and notes
@@ -1702,7 +1704,8 @@ Options:
 ```text
 $ jubarte doctor --help
 Report what this build can draw with: the fonts compiled in, the folders searched, and
-the open substitute faces found on this machine
+the four open substitute families found on this machine. Also lists installed script
+fallback candidates. This is not a document-specific availability check
 
 Usage: jubarte doctor [OPTIONS]
 
