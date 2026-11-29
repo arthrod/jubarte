@@ -47,7 +47,6 @@ choices!(Format {
 });
 choices!(Action {
     #[default]
-    List,
     Add,
     Reply,
     Resolve
@@ -110,10 +109,14 @@ impl CommentId {
         }
     }
 }
+input!(CommentsList {
+    pub file: String,
+    pub author: Option<String>,
+    #[serde(default)] pub latest: bool,
+});
 input!(Comments {
     pub file: String,
-    #[serde(default)] pub action: Action,
-    #[serde(default)] pub latest: bool,
+    pub action: Action,
     pub out: Option<String>,
     pub author: Option<String>,
     pub datetime: Option<String>,
