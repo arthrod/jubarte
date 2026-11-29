@@ -303,6 +303,7 @@ fn a_slim_build_draws_with_the_faces_of_jubartes_own_font_folder() {
     assert!(physical.contains(&"LiberationSans-BoldItalic"), "{report}");
 }
 
+#[cfg(feature = "cli")]
 #[test]
 fn doctor_takes_json_and_nothing_else() {
     let result: Value = serde_json::from_str(&jubarte::cli::parse_json(
