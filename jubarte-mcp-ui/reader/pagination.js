@@ -27,13 +27,17 @@ const nodeHidden = (node, mode) =>
   (mode === "accepted" ? "deletion" : mode === "original" ? "insertion" : "");
 /** The card's type size, in px, for a paragraph Word sizes at `fontSizePt`
  * (#102): its own size, else its style's, else Normal's, else 11pt, at 96 dpi
- * (12pt is 16px). Table cells stay inside the 29px row grid until rows take
- * Word's heights. */
-export function typeSize(data, inTable, normalPt) {
-  const pt = data.fontSizePt ?? data.paragraphProperties?.fontSizePt;
-  const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
-  if (inTable) return pt ? clamp((pt * 4) / 3, 9, 14) : 14;
-  return ((pt ?? data.documentStyle?.fontSizePt ?? normalPt ?? 11) * 4) / 3;
+ * (12pt is 16px), in the body and in table cells alike. */
+export function typeSize(data, _inTable, normalPt) {
+  return (
+    ((data.fontSizePt ??
+      data.paragraphProperties?.fontSizePt ??
+      data.documentStyle?.fontSizePt ??
+      normalPt ??
+      11) *
+      4) /
+    3
+  );
 }
 /** A block's line box in px (#102): Word's height for its face, size and line rule. */
 function blockLineBox(source, sizePx, spacing) {
@@ -205,8 +209,8 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
         data.paragraphProperties?.spacing ?? data.cellSpacing,
         data.documentStyle,
         result.metadata?.styles?.Normal,
-          gridPitchFor(data),
-        );
+        gridPitchFor(data),
+      );
       let line = 0;
       let current = [];
       let anchor = pos + 1;
@@ -1037,7 +1041,13 @@ function PagedDocument({ result, composed, onSelect }) {
               firstLine && b?.attrs.sourceData?.anchor
                 ? "paged-" + b.attrs.sourceData.anchor
                 : undefined,
-            style: { position: "absolute", left: 0, top: line.y, height: 29, width: "100%" },
+            style: {
+              position: "absolute",
+              left: 0,
+              top: line.y,
+              height: line.advance ?? 29,
+              width: "100%",
+            },
           },
           ...(firstLine ? aliasEls(b?.attrs.sourceData?.aliases, anchorIds) : []),
           firstLine && b?.attrs.first && context?.marker
