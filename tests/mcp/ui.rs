@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const URI: &str = "ui://jubarte/document.html";
-const PIN: &str = "1962218428215a16eaf1ca874c1d930a2e53f47a2cd3884d6aa17dfcd879b8b0";
+const PIN: &str = "9513c5c8a34f292c5554640454d98feeed9a171edcab9b14a8dca98aef634e50";
 
 fn start(legacy: bool) -> Server {
     let mut server = Server::start();
@@ -46,7 +46,7 @@ fn mcp_ui_resource_pin_both_protocols() {
         let content = &response["result"]["contents"][0];
         assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
         let bytes = content["text"].as_str().unwrap().as_bytes();
-        assert_eq!(bytes.len(), 3_504_444);
+        assert_eq!(bytes.len(), 3_508_485);
         let digest: String = Sha256::digest(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
