@@ -78,7 +78,7 @@ input!(Compare {
     pub revised: String,
     pub out: String,
     pub author: Option<String>,
-    /// Fixed epoch when omitted. Pass the same --datetime to the CLI for parity.
+    /// Current UTC time (whole seconds) when omitted. Use an explicit date for parity.
     pub datetime: Option<String>,
     #[serde(default)] pub mode: Mode,
 });

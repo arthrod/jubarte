@@ -10,6 +10,7 @@ use jubarte_edit::{
     changes,
     comparer::{CompareMode, WmlComparerSettings},
     edit, inspect, markdown,
+    util::datetime::utc_now_iso8601,
 };
 use jubarte_render::convert;
 use params::*;
@@ -19,8 +20,6 @@ use rmcp::{
 };
 use serde_json::{Value, json};
 use std::{path::Path, sync::Arc};
-
-const EPOCH: &str = "1970-01-01T00:00:00Z";
 
 pub(crate) fn catalog() -> Vec<Tool> {
     vec![
@@ -345,8 +344,8 @@ fn basename(file: &str) -> Option<String> {
         .map(|s| s.to_string_lossy().into_owned())
 }
 fn settings(author: Option<&str>, date: Option<&str>, mode: Mode) -> Result<WmlComparerSettings> {
-    let date =
-        jubarte_edit::util::datetime::parse_datetime(date.unwrap_or(EPOCH)).map_err(invalid)?;
+    let date = date.map_or_else(utc_now_iso8601, str::to_owned);
+    let date = jubarte_edit::util::datetime::parse_datetime(&date).map_err(invalid)?;
     Ok(WmlComparerSettings::new(match mode {
         Mode::Word => CompareMode::Word,
         Mode::WordWindows => CompareMode::WordWindows,
@@ -421,7 +420,7 @@ fn compute(root: &Root, permit: &JobPermit, name: &str, args: Value) -> Result<W
                 "plan.source_sha256",
             )?;
             if plan.get("date").is_none_or(Value::is_null) {
-                plan["date"] = json!(EPOCH);
+                plan["date"] = json!(utc_now_iso8601());
             }
             let parsed = edit::EditPlan::from_json(&plan.to_string())?;
             if p.dry_run {
@@ -593,7 +592,7 @@ fn comments(read: &impl Fn(&str) -> Result<Vec<u8>>, p: &Comments) -> Result<Wor
         }
         Action::List => unreachable!("handled above"),
     };
-    let plan = json!({"schema_version":1,"source_sha256":inspect::source_sha256(&bytes),"author":author,"date":p.datetime.as_deref().unwrap_or(EPOCH),"existing_revisions":"keep","operations":[operation]});
+    let plan = json!({"schema_version":1,"source_sha256":inspect::source_sha256(&bytes),"author":author,"date":p.datetime.clone().unwrap_or_else(utc_now_iso8601),"existing_revisions":"keep","operations":[operation]});
     let result = edit::apply_plan_json(&bytes, &plan.to_string())?;
     Ok(Work::file(out.into(), result.redline))
 }
@@ -649,7 +648,7 @@ fn convert_document(read: &impl Fn(&str) -> Result<Vec<u8>>, p: Convert) -> Resu
                 text,
                 &markdown::DocxOptions {
                     author: p.author.clone().unwrap_or_else(|| "Jubarte".into()),
-                    date: p.datetime.clone().unwrap_or_else(|| EPOCH.into()),
+                    date: p.datetime.clone().unwrap_or_else(utc_now_iso8601),
                     author_fixed: p.author.is_some(),
                     date_fixed: p.datetime.is_some(),
                     track_changes: track,

@@ -62,8 +62,10 @@ tools advertise `destructiveHint: false`, `openWorldHint: false`, and
 `idempotentHint: true`: repeated writes cannot overwrite an existing output.
 
 Dates omitted from compare/diff/conversion/comment mutation or an edit plan
-(including a null plan date) use `1970-01-01T00:00:00Z`. For byte comparisons,
-pass that same date explicitly to the CLI, whose default is the current time.
+(including a null plan date) use the current UTC time at whole-second precision,
+like the CLI. For reproducible byte comparisons, pass one explicit datetime to
+both MCP and the CLI. Scrub preserves existing revision dates; it does not
+create revision timestamps or accept a datetime argument.
 Author defaults to `Jubarte` except comment mutations, which require an author.
 
 PNG output follows the CLI: `out: "pages.png"` publishes

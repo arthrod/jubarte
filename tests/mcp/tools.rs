@@ -610,27 +610,162 @@ fn mcp_tools_custom_palette_cli_parity() {
     );
     server.eof();
 }
+// These are integration tests: the live clock and subprocess are intentional.
+fn date_window() -> (String, String) {
+    use jubarte::util::datetime::{civil_from_unix_secs, iso8601};
+    let seconds = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap();
+    (
+        iso8601(civil_from_unix_secs(seconds - 120)),
+        iso8601(civil_from_unix_secs(seconds + 120)),
+    )
+}
+fn assert_current_date(date: &str, window: &(String, String)) {
+    assert_eq!(date.len(), 20, "whole-second UTC date: {date}");
+    assert!(date.ends_with('Z'), "UTC date: {date}");
+    assert!(
+        date >= window.0.as_str() && date <= window.1.as_str(),
+        "date {date} is outside call window {window:?}"
+    );
+}
+fn assert_current_revisions(docx: &[u8], window: &(String, String)) {
+    let changes = jubarte::changes::list_logical_changes(docx).unwrap();
+    assert!(!changes.is_empty(), "fixture must produce revisions");
+    for change in changes {
+        assert_current_date(change.date.as_deref().expect("revision date"), window);
+    }
+}
 #[test]
-fn mcp_tools_null_plan_date_is_deterministic() {
+fn mcp_tools_compare_omitted_datetime_is_now() {
     let mut server = fixture();
-    let mut plan = plan(&server);
-    plan["date"] = Value::Null;
+    let window = date_window();
     ok(
         &mut server,
-        "docx_edit_plan",
-        json!({"file":"a.docx","out":"null-date.docx","plan":plan}),
+        "docx_compare",
+        json!({"original":"a.docx","revised":"b.docx","out":"now.docx"}),
     );
-    plan["date"] = json!("1970-01-01T00:00:00Z");
-    std::fs::write(server._root.path().join("epoch.json"), plan.to_string()).unwrap();
-    cli(
-        &server,
-        &["edit", "a.docx", "--plan", "epoch.json", "-o", "epoch.docx"],
+    let output = bytes(&server, "now.docx");
+    ok(
+        &mut server,
+        "docx_scrub",
+        json!({"file":"now.docx","out":"scrubbed.docx"}),
     );
-    assert!(
-        bytes(&server, "null-date.docx") == bytes(&server, "epoch.docx"),
-        "null date must use the reproducible epoch"
+    let scrubbed = bytes(&server, "scrubbed.docx");
+    server.eof();
+    assert_current_revisions(&output, &window);
+    assert_current_revisions(&scrubbed, &window);
+    let dates = |docx: &[u8]| {
+        jubarte::changes::list_logical_changes(docx)
+            .unwrap()
+            .into_iter()
+            .map(|change| change.date)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        dates(&output),
+        dates(&scrubbed),
+        "scrub preserves revision dates"
+    );
+}
+#[test]
+fn mcp_tools_null_and_omitted_plan_date_is_now() {
+    for null in [false, true] {
+        let mut server = fixture();
+        let mut plan = plan(&server);
+        if null {
+            plan["date"] = Value::Null;
+        } else {
+            plan.as_object_mut().unwrap().remove("date");
+        }
+        let window = date_window();
+        ok(
+            &mut server,
+            "docx_edit_plan",
+            json!({"file":"a.docx","out":"now.docx","plan":plan}),
+        );
+        let output = bytes(&server, "now.docx");
+        server.eof();
+        assert_current_revisions(&output, &window);
+    }
+}
+#[test]
+fn mcp_tools_comments_omitted_datetime_is_now() {
+    let mut server = fixture();
+    let window = date_window();
+    ok(
+        &mut server,
+        "docx_comments",
+        json!({"file":"a.docx","out":"comment.docx",
+        "action":"add","author":"Legal","paragraph":"p0","text":"Review"}),
+    );
+    ok(
+        &mut server,
+        "docx_comments",
+        json!({"file":"comment.docx","out":"reply.docx",
+        "action":"reply","author":"Legal","comment_id":"c0","text":"Agreed"}),
+    );
+    let comments = ok(
+        &mut server,
+        "docx_comments",
+        json!({"file":"reply.docx","action":"list"}),
     );
     server.eof();
+    let comments = comments.as_array().unwrap();
+    assert_eq!(comments.len(), 2);
+    for comment in comments {
+        assert_current_date(comment["date"].as_str().unwrap(), &window);
+    }
+}
+#[test]
+fn mcp_tools_convert_omitted_datetime_is_now() {
+    let mut server = fixture();
+    std::fs::write(
+        server._root.path().join("tracked.md"),
+        "Payment in {~~30~>45~~} days.\n",
+    )
+    .unwrap();
+    let window = date_window();
+    ok(
+        &mut server,
+        "docx_convert",
+        json!({"file":"tracked.md","out":"now.docx","to":"docx"}),
+    );
+    let output = bytes(&server, "now.docx");
+    server.eof();
+    assert_current_revisions(&output, &window);
+}
+#[test]
+fn mcp_tools_diff_omitted_datetime_is_now() {
+    let mut server = fixture();
+    let window = date_window();
+    let result = ok(
+        &mut server,
+        "docx_diff",
+        json!({"old":"a.docx","new":"b.docx"}),
+    );
+    server.eof();
+    let patch = result["diff"].as_str().unwrap();
+    let dates: Vec<_> = patch
+        .as_bytes()
+        .windows(20)
+        .filter_map(|bytes| {
+            let date = std::str::from_utf8(bytes).ok()?;
+            (date.ends_with('Z') && jubarte::util::datetime::parse_datetime(date).is_ok())
+                .then_some(date)
+        })
+        .collect();
+    assert!(
+        !dates.is_empty(),
+        "patch must contain attribution dates: {patch}"
+    );
+    for date in dates {
+        assert_current_date(date, &window);
+    }
 }
 #[test]
 fn mcp_tools_markdown_images_stay_confined_and_match_cli() {
