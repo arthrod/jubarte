@@ -136,3 +136,32 @@ fn a_cell_inserted_mid_row_marks_only_inserted_text_and_both_resolutions_hold() 
         "Accept All gives the revision's row"
     );
 }
+
+/// An extra empty cell is a tracked change both listings report: the
+/// revision list (`get_revisions`, a port of PowerTools'
+/// `WmlComparer.GetRevisions`, which reads atoms) through the cell's
+/// inserted paragraph mark, and the changes listing as a cell insertion
+/// (Sourcery on jandira-tech/jubarte#2552).
+#[test]
+fn an_extra_empty_cell_is_listed_by_both_listings() {
+    let original = docx::docx(&row(&["A", "B"]));
+    let revised = docx::docx(&row(&["A", "B", ""]));
+    let settings = WmlComparerSettings::new(CompareMode::WordWindows);
+    let compared = compare_documents_with_settings(&original, &revised, &settings)
+        .expect("the compare succeeds");
+    let revisions = jubarte::document_comparer::get_revisions(&compared, &settings)
+        .expect("the revision list reads the redline");
+    assert!(!revisions.is_empty(), "the revision list is empty");
+    let changes =
+        jubarte::changes::list_logical_changes(&compared).expect("the changes listing reads it");
+    assert!(
+        changes
+            .iter()
+            .any(|c| c.kind == jubarte::changes::ChangeKind::Insertion && c.target == "table_cell"),
+        "no cell insertion is listed: {:?}",
+        changes
+            .iter()
+            .map(|c| (c.kind, c.target))
+            .collect::<Vec<_>>()
+    );
+}
