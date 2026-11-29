@@ -11,10 +11,9 @@
 ## Plans that get refused
 
 - `find` must occur exactly once per paragraph without `occurrence`.
-- Run text is plain: no tabs or newlines inside `text`/`replacement`.
-- A range crossing a tab, break, field, hyperlink, or content control is
-  refused; edit the words on either side. A changed word inside a link or
-  field refuses a `rewrite` too.
+- A range crossing a tab, break, field, hyperlink, or content control in
+  the source is refused; edit the words on either side. A changed word
+  inside a link or field refuses a `rewrite` too.
 - Two inserts at the same position keep plan order; a replace plus an
   insert inside its range is `OVERLAPPING_EDITS`.
 - `delete_paragraph` refuses section-break paragraphs and single-paragraph
@@ -45,8 +44,16 @@
   `inside` holder is resolved away goes with it. Accepting a deleted
   paragraph mark joins it to the next paragraph, as Word does.
 - `convert --track-changes accept|reject` and `accept`/`reject` offer
-  `--keep-nested-comment` (default off): keeps a wholly removed anchor's
-  thread on an empty untracked anchor instead of dropping it.
+  `--keep-nested-comment` (default off). Offer it when removing a revision
+  would remove an entire comment anchor and its replies: it keeps the
+  thread on an empty untracked anchor at the removed text's position
+  instead of dropping it. Partial overlaps keep the existing behavior. A
+  kept thread reads `kept c0 and its reply c1 on an empty anchor in p1`,
+  so the report confirms the preservation.
+- Without `--skip-failed`, operations apply all or none. With it, each
+  passing operation lands, failed ones and their groups are left out, and
+  the remaining failures in `PLAN.failed.json` still need fixing on the
+  output before the requested edit is complete.
 
 ## Verification
 
@@ -65,14 +72,33 @@
   contract.orig.docx`) and validate against it.
 - `check` in this build only runs `--expect` contracts whose
   `source.sha256` names the file's own bytes.
+- `jubarte accept review/redline.docx -o check.docx` then `jubarte read
+  check.docx` must show the text of `jubarte read review/clean.docx`. That
+  is the accepted-output consistency check: it confirms the two outputs
+  agree, not by itself that every edit was tracked. An untracked
+  modification present in both outputs would also agree, so assess
+  tracked-edit provenance separately: validate the redline against the
+  preserved original and the intended author
+  (`jubarte validate review/redline.docx --original contract.orig.docx
+  --author Claude`). Under `existing_revisions: keep`, accept only your
+  own changes (`jubarte accept review/redline.docx --author Claude -o
+  check.docx`, the author the plan names).
+- `validate --original --author` also fails on another author's comment
+  you deleted, reworded, resolved, or reopened, and on a comment or reply
+  not signed with `--author` (`FOREIGN_COMMENT`).
 
 ## Slim builds and fonts
 
-- Reading, editing, comparing, and validating need no fonts.
-- PDF and PNG layout substitutes missing fonts and warns. On builds that
-  ship it, `jubarte doctor` shows the embedding mode, the missing
-  families and styles, and the search directories; on this checkout the
-  0.20.0 binary predates it, so use `convert --report` /
-  `--font-report` and `--fail-on-substitution` to audit substitution.
-- A host-supplied font directory is `$JUBARTE_FONT_DIR`, then
-  `~/.local/share/jubarte/fonts`.
+- Reading, editing, comparing, and validating need no fonts. Page layout
+  does: `read` without `--no-page-markers` lays out pages, and PDF/PNG
+  rendering substitutes missing fonts and warns.
+- A host-supplied font directory is `$JUBARTE_FONT_DIR`, then the
+  platform directory: macOS `~/Library/Application Support/jubarte/fonts`,
+  Windows `%APPDATA%\jubarte\fonts`, Linux `$XDG_DATA_HOME/jubarte/fonts`
+  or its fallback (`~/.local/share/jubarte/fonts`). For reading without
+  layout, use `read --no-page-markers`, `--json`, or `--for-edit`.
+- On builds that ship it, `jubarte doctor` shows the embedding mode, the
+  missing families and styles, and the search directories; this checkout's
+  0.20.0 binary predates it, so use `convert --report` / `--font-report`
+  and `--fail-on-substitution` to audit substitution. Treat `doctor` as
+  available only when `jubarte doctor --help` succeeds.

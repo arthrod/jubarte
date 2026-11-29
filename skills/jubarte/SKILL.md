@@ -12,7 +12,9 @@ metadata:
 `jubarte` reads a `.docx` into addressable paragraphs, applies exact edits
 as Word tracked changes with comments, produces the clean copy, and renders
 pages to PDF and PNG from its own layout engine. You never touch
-`word/document.xml`.
+`word/document.xml`. Do NOT use for PDFs, spreadsheets, or Google Docs; a
+legacy `.doc` is converted to `.docx` first (see
+[commands](references/commands.md#convert-file)).
 
 ## Three ways to run (same text, every build)
 
@@ -23,12 +25,19 @@ pages to PDF and PNG from its own layout engine. You never touch
    a shell: `docx_read`, `docx_edit_plan`, `docx_compare`, `docx_accept`,
    `docx_reject`, `docx_changes`, `docx_comments`, `docx_validate`,
    `docx_convert`, `docx_diff`, `docx_scrub`, `docx_capabilities`,
-   `docx_doctor`. Arguments mirror the CLI flags below by name.
-3. **Slim build.** PDF and PNG layout needs fonts installed on the host.
-   Builds newer than 0.20.0 ship `jubarte doctor` for this; on this checkout
-   run `jubarte --help` to see whether your build has it, else use
-   `convert --report` and `--fail-on-substitution` below. Reading, editing,
-   comparing, and validating need no fonts.
+   `docx_doctor`. Each tool's input schema (from `tools/list`) is
+   authoritative; where a name below differs, the schema wins. Path
+   arguments are relative to the server's `--root`. The reference files
+   below are read from the same server
+   (`skill://jubarte/references/commands.md`,
+   `skill://jubarte/references/edit-plans.md`,
+   `skill://jubarte/references/markdown-dialect.md`,
+   `skill://jubarte/references/gotchas.md`); use the MCP workflow with the
+   available tools, and do not prescribe shell commands in this context.
+3. **Slim build.** PDF and PNG layout needs fonts installed on the host
+   ([gotchas](references/gotchas.md#slim-builds-and-fonts)). Reading with
+   `--no-page-markers`, `--json`, or `--for-edit`, plus editing,
+   comparing, and validating, needs no fonts.
 
 New documents come from jubarte's own Markdown-to-DOCX conversion
 (`jubarte convert draft.md -o draft.docx`, optionally
@@ -81,13 +90,15 @@ jubarte validate review/redline.docx --original contract.orig.docx --author Clau
   `visual-diff` exits 5 when pages differ, 0 when none does. `convert`
   exits 4 under `--fail-on-substitution` when a font was substituted.
   `validate` exits 2 on any error, on any `word` or `edits` finding, and
-  with `--strict` on any warning.
+  with `--strict` on any warning. Full receipt contract:
+  [commands](references/commands.md#outputs-exit-codes-receipts).
 - Validate the delivered file against the preserved original, not an
   intermediate. `--original` is the document the user gave you, and
   `--author` is the author your plan or flags wrote.
 - `read`, `changes`, `comments`, `compare` without `-o`, `diff`, and
   `capabilities` print what they read; `-q` silences only the `wrote`
-  lines, the SUCCESS block, and the edit summary.
+  lines, the SUCCESS block, and the edit summary. Details:
+  [commands](references/commands.md#outputs-exit-codes-receipts).
 
 ## 1. Read before you edit
 
@@ -110,8 +121,9 @@ skips the layout pass. The header's `sha256:` line is the plan's
 ## 2. Edit with a plan
 
 A plan is JSON: author, optional date, the source hash, and operations.
-Each operation names one paragraph and one exact anchor; anything ambiguous
-fails the whole plan and nothing is written.
+Without `--skip-failed`, anything ambiguous fails the whole plan (exit 3)
+and nothing is written; with it, passing operations land and failures go
+to `PLAN.failed.json`.
 
 ```json
 {
@@ -132,12 +144,15 @@ jubarte edit contract.docx --plan plan.json --out-dir review --pdf --png --dpi 1
 
 This writes `review/clean.docx`, `review/redline.docx`,
 `review/patch.diff`, and `review/report.jsonl` (plus PDFs and page PNGs
-with the flags). Exit 0 means every operation matched exactly once. The
-available `kind` values, paragraph selectors, `fill_control`, and every
-refusal code: [edit plans](references/edit-plans.md). Small fixes can use
-`-p WHERE` flags instead of a plan file
+with the flags). Exit 0 means every operation matched exactly once. Each
+operation supplies the fields required by its kind: paragraph selectors
+and text anchors, when required, must resolve uniquely unless the
+operation explicitly supports another matching policy. The available
+`kind` values, paragraph selectors, `fill_control`, top-level revision
+policy, and every refusal code: [edit plans](references/edit-plans.md).
+Small fixes can use `-p WHERE` flags instead of a plan file
 (`-p p12 --anchor … --content …`, several `-p` per command);
-[commands](references/commands.md) lists them.
+[commands](references/commands.md#edit-file-plan-or--p-flags) lists them.
 
 ## 3. Verify
 
@@ -157,13 +172,16 @@ jubarte accept review/redline.docx -o check.docx
 ```
 
 `read check.docx` must show the text of `read review/clean.docx`: that is
-the every-edit-is-tracked check. Under `--author`, accept only your own
-changes. `jubarte validate review/redline.docx --original contract.docx
---author Claude` runs that check plus the Word-validity check in one, and
-also fails on another author's comment you deleted, reworded, resolved, or
-reopened (`FOREIGN_COMMENT`). `--repair out.docx` fixes what it can and
-lists what it cannot. Audit rules (`--rules a11y,style,structure`,
-`--strict`) and refusals that come back empty: [gotchas](references/gotchas.md).
+the accepted-output consistency check (the two outputs agree). It does not
+by itself prove every edit was tracked, so run the tracked-edit check too:
+`jubarte validate review/redline.docx --original contract.docx --author
+Claude` runs Word-validity plus tracked-edit provenance in one, and also
+fails on another author's comment you deleted, reworded, resolved, or
+reopened, or on a comment or reply not signed `--author`
+(`FOREIGN_COMMENT`). Under `existing_revisions: keep`, accept only your own
+changes (`--author` with the plan's author). `--repair out.docx` fixes what
+it can and lists what it cannot. Audit rules (`--rules a11y,style,structure`,
+`--strict`) and refusals that come back empty: [gotchas](references/gotchas.md#verification).
 
 ## 4. Compare, accept, reject, scrub
 
@@ -180,7 +198,8 @@ edited.md -o redline.docx` redlines only the Markdown's edits. `jubarte
 diff old new` prints the changes as a patch (`--format critic` for two
 Markdown files as CriticMarkup, `-o changes.patch` to file it).
 `jubarte append a.docx b.docx -o ab.docx` joins documents on a new page
-(`--carry-comments` keeps body-anchored threads, else they are dropped with
-a warning). `jubarte scrub` renames every author to `Author`, drops rsids
-(`--rsids`), document properties (`--docprops`), and comments
-(`--comments`) as asked. Details: [commands](references/commands.md).
+(`--carry-comments` keeps body- and note-anchored threads, else they are
+dropped with a warning). With no selectors, `jubarte scrub` anonymizes
+authors and removes rsids, document properties, and all comments;
+selectors (`--rsids`, `--docprops`, `--comments`, `--author-alias`) select
+only those. Details: [commands](references/commands.md).
