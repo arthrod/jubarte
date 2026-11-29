@@ -98,6 +98,7 @@ fn manifests(legacy: bool) {
     cache(&listed["result"], legacy);
     let skill = &skills[0];
     assert_eq!(skill["uri"], SKILL);
+    assert_eq!(skill["frontmatter"]["metadata"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(skill["frontmatter"]["name"], "jubarte");
     let disk = source_files();
     let description = std::str::from_utf8(&disk["SKILL.md"])
