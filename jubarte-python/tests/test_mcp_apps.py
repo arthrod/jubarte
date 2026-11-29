@@ -143,7 +143,10 @@ def test_the_card_is_a_resource_read_as_an_mcp_app(tmp_path: Path) -> None:
 def test_the_card_ships_inside_the_package() -> None:
     html = resources.files("jubarte").joinpath("ui/document.html").read_text(encoding="utf-8")
     assert html.startswith("<!doctype html>")
-    assert len(html.encode()) < 3 * 1024 * 1024
+    # 3.34 MiB in the 0.20 fold: 2.1 MiB of it is the 22 embedded faces, whose
+    # subsets carry every Latin range src/fonts.js advertises (K90, K93). The
+    # bound catches an accidental full font or a bundled dependency, not that.
+    assert len(html.encode()) < 4 * 1024 * 1024
     # Nothing in it is fetched: no absolute or protocol-relative asset URLs.
     for needle in (
         'src="http',
