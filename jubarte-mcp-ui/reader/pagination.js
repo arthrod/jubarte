@@ -529,7 +529,15 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
     for (const info of runMap.values())
       if (info.footnoteId != null && endnoteIds.has(String(info.footnoteId))) info.endnote = true;
   }
-  return { blocks, footnotes, endnoteIds, runMap, notices: [...notices], geometry };
+  return {
+    blocks,
+    footnotes,
+    endnoteIds,
+    runMap,
+    notices: [...notices],
+    geometry,
+    defaultFont: defaultTypography(result).defaultFont,
+  };
 }
 export function applyListGeometry(snapshot, runtime) {
   const width =
@@ -538,7 +546,7 @@ export function applyListGeometry(snapshot, runtime) {
     snapshot.geometry.margins.rightPx;
   const all = snapshot.blocks.concat(snapshot.footnotes.flatMap((n) => n.blocks));
   const lanes = new Map();
-  const font = '400 16px "Source Serif 4", Georgia, serif';
+  const font = `400 ${snapshot.defaultFont ?? defaultTypography().defaultFont}`;
   function measure(text, face = font) {
     const run = {
       id: "marker-measure",
@@ -608,6 +616,19 @@ export function applyListGeometry(snapshot, runtime) {
   }
   return snapshot;
 }
+/** The composer's default font and line, from the document's Normal style:
+ * its family and size, or Word's Calibri 11pt where it names none. A run
+ * without a font of its own, and a list marker measured without one, take
+ * these (gitar on arthrod/jubarte#105: both used to read Source Serif). */
+export function defaultTypography(result) {
+  const normal = result?.metadata?.styles?.Normal;
+  const sizePt = Number.isFinite(normal?.fontSizePt) && normal.fontSizePt > 0 ? normal.fontSizePt : 11;
+  const px = (sizePt * 4) / 3;
+  return {
+    defaultFont: `${px}px ${faceFor(normal?.fontFamily).stack}`,
+    defaultLineHeightPx: (lineBox(normal?.fontFamily, sizePt).height * 4) / 3,
+  };
+}
 export function composeDocument(
   result,
   { mode = "tracked", geometry = resolvePageGeometry(result) } = {},
@@ -616,7 +637,7 @@ export function composeDocument(
   const options = defaultPremirrorOptions({
     page: geometry.page,
     margins: geometry.margins,
-    typography: { defaultFont: '16px "Source Serif 4", Georgia, serif', defaultLineHeightPx: 29 },
+    typography: defaultTypography(result),
     policies: {
       widowLinesMin: 2,
       orphanLinesMin: 2,

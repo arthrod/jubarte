@@ -17,7 +17,7 @@
 // A source family with no twin whose line height Word's evidence gives keeps it
 // (FAMILY_LINES, #123), whatever face draws its letters.
 import metrics from "./face-metrics.json" with { type: "json" };
-import { faceFor } from "./faces.mjs";
+import { faceFor, firstName } from "./faces.mjs";
 
 /** Measure a selected CSS stack in ems, after the page's fonts have loaded.
  * An inline span gives the font box; an empty inline-block marks its baseline.
@@ -207,19 +207,21 @@ function wordMetrics(family, face) {
 // embeds in its PDFs (074_docx_lots_of_comments_byword.pdf), 1923 + 577 + 0 of 2048 units.
 const FAMILY_LINES = { aptos: { ascent: 1923 / 2048, descent: 577 / 2048, lineGap: 0 } };
 const familyKey = (family) =>
-  String(family ?? "")
-    .split(",")[0]
-    .replace(/["']/g, "")
-    .trim()
+  firstName(family)
     .toLowerCase()
     .replace(/[\s_-]+/g, "");
 
 export function lineBox(family, sizePt, { line, rule = "auto" } = {}, measure = measureFace) {
   const selected = faceFor(family);
   const measured = measure(selected.stack);
-  const face =
-    FAMILY_LINES[familyKey(family)] ??
-    (measured ? wordMetrics(family, measured) : metrics[selected.bundled]);
+  // Own keys only: a family named `constructor` or `toString` would read
+  // Object.prototype's (gitar on arthrod/jubarte#121).
+  const key = familyKey(family);
+  const face = Object.hasOwn(FAMILY_LINES, key)
+    ? FAMILY_LINES[key]
+    : measured
+      ? wordMetrics(family, measured)
+      : metrics[selected.bundled];
   const ascent = face.ascent * sizePt;
   const descent = face.descent * sizePt;
   const single = ascent + descent + face.lineGap * sizePt;

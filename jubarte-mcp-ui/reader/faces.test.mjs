@@ -81,3 +81,9 @@ test("the stack ends in a generic family", () => {
   assert.match(faceFor("Times New Roman").stack, /, serif$/);
   assert.match(faceFor("Courier New").stack, /, monospace$/);
 });
+
+test("a quoted first name keeps its comma (CodeRabbit on arthrod/jubarte#105)", () => {
+  const face = faceFor('"Foo, Bar", serif');
+  assert.ok(face.stack.startsWith('"Foo, Bar", '), face.stack);
+  assert.ok(faceFor("'Foo, Bar'").stack.startsWith('"Foo, Bar", '), faceFor("'Foo, Bar'").stack);
+});

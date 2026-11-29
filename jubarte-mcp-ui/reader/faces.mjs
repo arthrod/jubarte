@@ -39,12 +39,17 @@ const TWINS = {
   cousine: "Jubarte Page Mono",
 };
 
-/** A family's first name, unquoted. */
-function firstName(family) {
-  const first = String(family ?? "")
-    .split(",")[0]
-    .trim();
-  return first.replace(/^(["'])(.*)\1$/, "$2").trim();
+/** A family's first name, unquoted. A quoted name keeps its commas: CSS
+ * lists `"Foo, Bar", serif` as one family, then `serif` (CodeRabbit on
+ * arthrod/jubarte#105). */
+export function firstName(family) {
+  const text = String(family ?? "").trim();
+  const quote = text[0];
+  if (quote === '"' || quote === "'") {
+    const close = text.indexOf(quote, 1);
+    if (close > 0) return text.slice(1, close).trim();
+  }
+  return text.split(",")[0].replace(/["']/g, "").trim();
 }
 
 /** The renderer's key: lower case, without spaces or hyphens, and without a

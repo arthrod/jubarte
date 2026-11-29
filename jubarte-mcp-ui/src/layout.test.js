@@ -1995,3 +1995,27 @@ describe("pictures take their extent on the page (#95)", () => {
     done();
   });
 });
+
+describe("the composer's defaults follow Normal (gitar on arthrod/jubarte#105)", () => {
+  let defaultTypography;
+  beforeAll(async () => {
+    ({ defaultTypography } = await import("../reader/pagination.js"));
+  });
+  const styled = (normal) =>
+    parseJubarte(`---\nview: tracked\npage: Letter portrait\nstyles:\n  Normal: ${normal}\n---\n\nText.\n`);
+  it.each([
+    ["Arial 12pt", "Arial", 16],
+    ["Times New Roman 10pt", "Times New Roman", 40 / 3],
+  ])("Normal %s", (normal, family, px) => {
+    const typography = defaultTypography(styled(normal));
+    expect(typography.defaultFont).not.toContain("Source Serif");
+    expect(typography.defaultFont).toContain(family);
+    expect(typography.defaultFont.startsWith(`${px}px `)).toBe(true);
+    expect(typography.defaultLineHeightPx).toBeGreaterThan(px);
+  });
+  it("no Normal is Word's Calibri 11pt", () => {
+    const typography = defaultTypography(parseJubarte("Text.\n"));
+    expect(typography.defaultFont).toContain("Calibri");
+    expect(typography.defaultFont.startsWith(`${(11 * 4) / 3}px `)).toBe(true);
+  });
+});

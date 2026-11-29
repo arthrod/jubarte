@@ -294,3 +294,11 @@ test("Aptos takes its own line height, whatever face draws its letters (#123)", 
   // The class face still measures the families it stands for.
   assert.equal(lineBox("Verdana", 11).height, lineBox("Arial", 11).height);
 });
+
+test("a family named after an Object property still measures (gitar on arthrod/jubarte#121)", () => {
+  for (const family of ["Constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    const box = lineBox(family, 11);
+    assert.ok(Number.isFinite(box.ascent) && box.ascent > 0, `${family}: ${JSON.stringify(box)}`);
+    assert.ok(Number.isFinite(box.height) && box.height > 0, `${family}: ${JSON.stringify(box)}`);
+  }
+});
