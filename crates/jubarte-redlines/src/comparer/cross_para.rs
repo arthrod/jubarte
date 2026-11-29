@@ -680,6 +680,12 @@ fn render(st: &Stream, region: &Region, windows: bool) -> Option<Rendered> {
     for c in cells {
         let lslice: &[Tok] = c.left.map_or(&[], |(p, s, n)| &left[p][s..s + n]);
         let rslice: &[Tok] = c.right.map_or(&[], |(p, s, n)| &right[p][s..s + n]);
+        // A cell's own table is bounded too: the pass-2 windows cap units,
+        // but a cell can span several windows once the construct drops their
+        // anchors (CodeRabbit on arthrod/jubarte#160).
+        if !within_lcs_cap(lslice, rslice) {
+            return None;
+        }
         for (op, l, r) in token_diff(lslice, rslice, c.mark == Mark::Equal) {
             if op == Op::Equal
                 && anchor_opens.is_none()
@@ -1841,9 +1847,11 @@ fn segment_region(
                             item: fn(usize) -> MergedItem| {
                 loop {
                     let fire = if windows {
+                        // At the region's end nothing follows to take an
+                        // empty paragraph sitting on the edge: it fires here.
                         *ub < unpaired.len()
                             && off[unpaired[*ub] + 1] <= *cur
-                            && off[unpaired[*ub]] < to
+                            && (off[unpaired[*ub]] < to || to == off[off.len() - 1])
                     } else {
                         *ub < unpaired.len()
                             && off[unpaired[*ub] + 1] <= *cur
@@ -2077,6 +2085,14 @@ enum Op {
 /// tokens, unanchored punctuation matches dropped, then each gap emitted as a
 /// shared whitespace prefix, deletions, insertions and a shared whitespace
 /// suffix. Returns per-token ops `(op, left index, right index)`.
+/// Whether [`token_diff`]'s LCS table for `left` × `right` stays within
+/// [`LCS_CELL_CAP`]: it counts the tokens that are not connectives.
+fn within_lcs_cap(left: &[Tok], right: &[Tok]) -> bool {
+    let n = left.iter().filter(|t| !t.connective()).count();
+    let m = right.iter().filter(|t| !t.connective()).count();
+    n.saturating_mul(m) <= LCS_CELL_CAP
+}
+
 fn token_diff(left: &[Tok], right: &[Tok], ends_at_retained_mark: bool) -> Vec<(Op, usize, usize)> {
     let (n, m) = (left.len(), right.len());
     let mut edits = Vec::new();
@@ -2831,6 +2847,44 @@ mod windows_stream_tests {
             ]
         );
         assert_eq!(marks.len(), 2, "each revised paragraph closes on its mark");
+    }
+
+    /// The revised region closes on an empty paragraph: it starts and ends at
+    /// the region's last offset, so the last window must still fire its mark,
+    /// or the cells leave the revision's final mark out and the region falls
+    /// back to the paragraph script (CodeRabbit on arthrod/jubarte#160).
+    #[test]
+    fn windows_closes_a_region_ending_on_an_empty_paragraph() {
+        let xml = format!(
+            r#"<w:document xmlns:w="{}"><w:body>{}{}{}</w:body></w:document>"#,
+            W::URI,
+            paragraph(&["alpha", " ", "will", " ", "omega"]),
+            paragraph(&["beta", " ", "will", " ", "gamma"]),
+            paragraph(&[])
+        );
+        let mut dom = Dom::new();
+        let doc = dom.parse_xdocument(&xml);
+        let root = dom.root(doc).expect("the document parses");
+        let body = dom.element(root, &W::body()).expect("a body");
+        let settings = WmlComparerSettings::new(CompareMode::WordWindows);
+        let st = stream(&dom, &settings, body, 1);
+        let region = Region {
+            left: vec![0],
+            right: vec![0, 1],
+            pairs: Vec::new(),
+            run_ends_story: false,
+        };
+        let (left, right) = member_tokens(&st, &region);
+        let cells = segment_region(&left, &right, &[], false, true)
+            .expect("the Windows segmenter lays the region out");
+        assert!(covers(&cells, &left, true), "the original is covered");
+        assert!(
+            covers(&cells, &right, false),
+            "the empty paragraph's mark is emitted"
+        );
+        let (out, marks) = render(&st, &region, true).expect("Windows renders what it segments");
+        assert_eq!(marks.len(), 2, "each revised paragraph closes on its mark");
+        assert_eq!(script(&dom, &out).last().map(String::as_str), Some("+"));
     }
 }
 
@@ -3676,6 +3730,9 @@ mod public_option_source_ownership_tests {
             let right_units = build_units(&right_flat, &[0, right.len()], 0, right.len());
             assert_eq!((left_units.len(), right_units.len()), (1001, 1001));
             assert!(left_units.len() * right_units.len() > LCS_CELL_CAP);
+            // render's per-cell bound reads the same tokens.
+            assert!(!within_lcs_cap(&left, &right));
+            assert!(within_lcs_cap(&left[..10], &right[..10]));
             // These are two real paragraph members with the same lexical bag.
             // The ordinary pair exceeds pass 1's cap; the story-final pair's
             // unequal first word leaves the whole capped pass-2 residue.
