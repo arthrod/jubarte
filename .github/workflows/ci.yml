@@ -560,6 +560,7 @@ jobs:
       - run: python3 scripts/test_release_workflow.py
       # The skill packaging, marketplace and release scripts' tests.
       - run: python3 scripts/test_check_skill_dir.py
+      - run: python3 scripts/test_deny_build_pins.py
       - run: python3 scripts/test_mcp_inventory.py
       - name: skill packaging and release script tests
         run: >-

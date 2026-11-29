@@ -173,7 +173,8 @@ build-script = "972aa1b636718062956763ba6925986e236eb4adb67ba1b8e7c0dcc5dc94f506
 name = "rmcp"
 build-script = "31b905abf91292bab290271e993e347e06a1944e6305f742f69dbd01e6b89349"
 
-# Embed the reviewed, text-only skill catalog at build time.
+# Embed the reviewed, text-only skill catalog at build time. Re-reviewed
+# for 08c13087c, which only adds the symlink check on skill/jubarte itself.
 [[bans.build.bypass]]
 name = "jubarte-mcp"
-build-script = "fe598beaa85869379de7fd4e7b5e24d1af947565225363623d8ec6559fd434d3"
+build-script = "fb9d11a1f148537ce52897a56a1d7554315bb2833c527d86a0f406723316ffaa"
