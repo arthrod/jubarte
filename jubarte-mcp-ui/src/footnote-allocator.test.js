@@ -180,3 +180,24 @@ describe("a carried paragraph without its own range keeps only the words still t
       ]);
     });
 });
+
+describe("a new page refits the label room once a tall note is placed (CodeRabbit on #121)", () => {
+  it("the note after a frame-high picture needs its label and separator room again", () => {
+    const line = {
+      id: "t",
+      type: "paragraph",
+      attrs: {},
+      pmRange: { from: 0, to: 4 },
+      runs: [{ id: "tr", text: "NOTE", pmRange: { from: 0, to: 4 } }],
+    };
+    const a = allocator([[picture()], [line]], 150);
+    a.beginPage();
+    reference(a, ["1"], 10);
+    a.fillRemainder(0);
+    expect(words([a.finishPage(0)])).toEqual(["PIC"]);
+    a.beginPage();
+    // 10px of body leaves 140px: note 2 needs 12 + 20 + 10 = 42, so it no
+    // longer fits under a body that ends at 140.
+    expect(a.accept([{ runs: [{ footnoteId: "2" }] }], 140)).toBe(false);
+  });
+});

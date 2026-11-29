@@ -95,7 +95,9 @@ export function createFootnoteAllocator({snapshot, composeLines, width, height, 
  function restore(state) { scheduled = new Set(state.scheduled); pending = cloneEntries(state.pending); requests = cloneEntries(state.requests); allocations = cloneEntries(state.allocations); active = state.active; live = state.live ?? live;
   // The restored notes still to place size the label room again, in the frame as it is now (#126).
   fitDecoration(); }
- function beginPage() { requests = cloneEntries(pending); allocations = []; active = false; live = true; }
+ // A page sizes the label room for the notes still to place: once a tall note is
+ // placed, a later one needs its label and separator room back (CodeRabbit, #121).
+ function beginPage() { requests = cloneEntries(pending); allocations = []; active = false; live = true; fitDecoration(); }
  function referenceIds(lines) {
   const ids = [];
   for (const line of lines) for (const run of line.runs || []) {
