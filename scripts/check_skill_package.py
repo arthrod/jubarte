@@ -135,6 +135,11 @@ def check_entries(entries: list[Entry], variant: str = "slim") -> dict:
     }
 
 
+# The most bytes a text file the checks read (SKILL.md, references, JSON
+# manifests) may hold: the protocol's archive ceiling.
+TEXT_READ_BOUND = 16_777_216
+
+
 def tree_entries(root: Path) -> list[Entry]:
     """Do not follow directory links or read special files."""
     if root.is_symlink() or not root.is_dir():
@@ -151,12 +156,13 @@ def tree_entries(root: Path) -> list[Entry]:
                 entries.append(Entry(name, 0, "directory"))
                 visit(path)
             elif stat.S_ISREG(mode):
-                content = (
-                    path.read_bytes()
-                    if name == "SKILL.md" or name.startswith("references/") or name.lower().endswith(".json")
-                    else b""
-                )
-                entries.append(Entry(name, path.stat().st_size, content=content))
+                size = path.stat().st_size
+                read = name == "SKILL.md" or name.startswith("references/") or name.lower().endswith(".json")
+                # No text file this check reads may pass the protocol ceiling:
+                # refuse it before reading it into memory.
+                if read and size > TEXT_READ_BOUND:
+                    raise ValueError(f"{name} too large to check: {size} > {TEXT_READ_BOUND}")
+                entries.append(Entry(name, size, content=path.read_bytes() if read else b""))
             else:
                 raise ValueError(f"special file refused: {name}")
 
@@ -228,26 +234,33 @@ FULL_ARCHIVE_BOUND = 67_108_864
 def archive_entries(archive: zipfile.ZipFile, variant: str = "protocol") -> list[Entry]:
     entries = []
     for info in archive.infolist():
-        # Require exactly one top-level skill folder, never normalize untrusted names.
+        # Require exactly one top-level skill folder, never normalize untrusted
+        # names: Python cuts a name at NUL and rewrites separators, so the
+        # name it reports must be the one the archive holds.
+        if info.orig_filename != info.filename:
+            raise ValueError(f"unsafe archive name: {info.orig_filename!r}")
         if not info.filename.startswith("jubarte/"):
             raise ValueError(f"archive path outside jubarte/: {info.filename}")
         name = info.filename[len("jubarte/") :]
-        if info.is_dir():
-            name = name[:-1]
-            if not name:
-                continue
         mode = info.external_attr >> 16
         kind = "directory" if info.is_dir() else "file"
         if stat.S_ISLNK(mode):
             kind = "symlink"
         elif stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR}:
             kind = "special"
+        if info.is_dir():
+            name = name[:-1]
+            # The root record is skipped only once its type is a directory.
+            if not name:
+                if kind != "directory":
+                    raise ValueError(f"{kind} refused: jubarte/")
+                continue
         # Sizes come from the central directory before any decompression.
         entries.append(Entry(name, info.file_size, kind))
     # Validate names/kinds and advertised sizes before touching payloads.
     check_entries(
         [Entry(e.name, e.size, e.kind, b"{}" if e.name.lower().endswith(".json") else b"") for e in entries],
-        "full" if variant == "full" else "protocol",
+        variant if variant in {"slim", "full"} else "protocol",
     )
     if variant == "full" and sum(e.size for e in entries) > FULL_ARCHIVE_BOUND:
         raise ValueError(f"full archive bytes: over {FULL_ARCHIVE_BOUND}")

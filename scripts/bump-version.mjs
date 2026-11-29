@@ -143,12 +143,20 @@ function main() {
   }
 
   const cargoNext = bumpCargoVersions(cargo, next);
-  writeFileSync(cargoPath, cargoNext);
-
-  for (const directory of ["skills/jubarte", "crates/jubarte-mcp/skill/jubarte"]) {
+  // Compute every required rewrite before the first write: a missing or
+  // malformed skill copy then leaves Cargo.toml at the old version, so a
+  // retry is not skipped as "already" bumped.
+  const skills = ["skills/jubarte", "crates/jubarte-mcp/skill/jubarte"].map((directory) => {
     const skillPath = join(root, directory, "SKILL.md");
-    writeFileSync(skillPath, bumpSkillVersion(readFileSync(skillPath, "utf8"), next));
-  }
+    try {
+      return [skillPath, bumpSkillVersion(readFileSync(skillPath, "utf8"), next)];
+    } catch (error) {
+      console.error(`${skillPath}: ${error.message} — nothing written`);
+      process.exit(1);
+    }
+  });
+  writeFileSync(cargoPath, cargoNext);
+  for (const [skillPath, text] of skills) writeFileSync(skillPath, text);
 
   // Optional: README badge / install line if present
   const readmePath = join(root, "README.md");

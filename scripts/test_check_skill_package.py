@@ -420,3 +420,71 @@ def test_full_archive_still_has_a_decompression_bound():
     with zipfile.ZipFile(_deflated_zeros(67_108_865)) as archive:
         with pytest.raises(ValueError):
             archive_entries(archive, "full")
+
+
+# Review of #293 (gitar-bot, CodeRabbit): archive and tree preflight.
+def _zip(members):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for info, data in members:
+            archive.writestr(info, data)
+    return buffer.getvalue()
+
+
+def test_slim_archive_preflight_uses_slim_limits_before_reading_payloads():
+    import io
+    import zipfile
+
+    from check_skill_package import archive_entries
+
+    members = [(f"jubarte/references/r{i}.md", b"x") for i in range(129)]
+    with zipfile.ZipFile(io.BytesIO(_zip(members))) as archive:
+        with pytest.raises(ValueError, match="slim files"):
+            archive_entries(archive, "slim")
+
+
+def test_archive_member_names_python_truncated_at_nul_are_refused():
+    import io
+    import zipfile
+
+    from check_skill_package import archive_entries
+
+    data = _zip([("jubarte/SKILL.mdXtail", b"---\n")]).replace(b"jubarte/SKILL.mdXtail", b"jubarte/SKILL.md\x00tail")
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.infolist()[0].filename == "jubarte/SKILL.md"
+        with pytest.raises(ValueError, match="unsafe archive name"):
+            archive_entries(archive, "slim")
+
+
+def test_root_record_with_link_mode_is_refused():
+    import io
+    import stat
+    import zipfile
+
+    from check_skill_package import archive_entries
+
+    root = zipfile.ZipInfo("jubarte/")
+    root.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(io.BytesIO(_zip([(root, b""), ("jubarte/SKILL.md", b"---\n")]))) as archive:
+        with pytest.raises(ValueError, match="symlink"):
+            archive_entries(archive, "slim")
+
+
+def test_integration_oversized_text_is_refused_before_it_is_read(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from check_skill_package import tree_entries
+
+    (tmp_path / "SKILL.md").touch()
+    with open(tmp_path / "SKILL.md", "r+b") as handle:
+        handle.truncate(2 * 1024 * 1024 * 1024)  # sparse: no disk used
+
+    def refuse(self):
+        raise AssertionError(f"read {self}")
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    with pytest.raises(ValueError, match="too large"):
+        tree_entries(tmp_path)

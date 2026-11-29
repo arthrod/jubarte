@@ -53,6 +53,20 @@ class CheckSkillDir(unittest.TestCase):
             d = make_skill(Path(t), body="See [x](../../docs/MARKDOWN.md).\n")
             self.assertTrue(any("leaves" in e for e in check_skill_dir.check(d)))
 
+    def test_links_with_titles_are_checked(self) -> None:
+        # Review of #291 (CodeRabbit): a title must not hide the target.
+        for link, error in [('references/nope.md "Guide"', "no such file"),
+                            ("../../docs/MARKDOWN.md 'Guide'", "leaves"),
+                            ("references/a.md (Guide)", None)]:
+            with self.subTest(link=link), tempfile.TemporaryDirectory() as t:
+                d = make_skill(Path(t), body=f"See [x]({link}).\n")
+                (d / "references" / "a.md").write_text("# A\n")
+                errors = check_skill_dir.check(d)
+                if error is None:
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertTrue(any(error in e for e in errors), errors)
+
     def test_missing_file_link(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             d = make_skill(Path(t), body="See [x](references/nope.md).\n")

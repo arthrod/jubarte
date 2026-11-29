@@ -5,6 +5,7 @@
 """Sync the canonical skill into the published MCP crate; --check never writes."""
 
 import argparse
+import shutil
 import re
 from pathlib import Path
 
@@ -52,10 +53,20 @@ def main() -> int:
     for name in changed:
         target = DESTINATION / name
         if name in source:
+            # A folder the canonical skill turned into a file goes first.
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(source[name])
         else:
-            target.unlink()
+            # Gone already when its folder became a file above.
+            if target.is_file() or target.is_symlink():
+                target.unlink()
+    # Folders the canonical skill no longer has, deepest first.
+    for folder in sorted((p for p in DESTINATION.rglob("*") if p.is_dir() and not p.is_symlink()),
+                         key=lambda p: len(p.parts), reverse=True):
+        if not any(folder.iterdir()):
+            folder.rmdir()
     print(f"synced {len(source)} skill files ({len(changed)} changed)")
     return 0
 

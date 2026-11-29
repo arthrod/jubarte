@@ -27,7 +27,8 @@ MAX_SKL_LINES = 500
 MAX_SKL_BYTES = 24576
 MAX_REF_BYTES = 262144
 
-LINK_RE = re.compile(r"\[[^\]]*\]\(([^)\s]+)\)")
+# A link's destination, before an optional CommonMark title ("…", '…' or (…)).
+LINK_RE = re.compile(r"""\[[^\]]*\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)""")
 
 
 def slugify(heading: str) -> str:

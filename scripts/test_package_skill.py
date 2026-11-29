@@ -285,3 +285,46 @@ def test_integration_failed_stage_is_removed_and_retry_reports_original_error(tm
             stage_wrapper(tmp_path, folder, files, "1.2.3", "macos-aarch64", "slim", archive, desktop)
         assert not folder.exists()
     assert not list(tmp_path.glob("stage.partial*"))
+
+
+def test_integration_failed_staging_leaves_no_archive_or_wrapper(tmp_path, monkeypatch):
+    # Review of #293 (gitar-bot): a failed wrapper stage publishes nothing.
+    from pathlib import Path
+
+    import package_skill
+    from gen_market_manifests import ROOT, row_names, version_at
+
+    binary = tmp_path / "native"
+    binary.write_bytes(native_header("macos-aarch64"))
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / row_names(version_at(ROOT), "slim", "macos-aarch64")[1]).write_bytes(b"bundle bytes")
+    calls = []
+    real = package_skill.check_tree
+
+    def fail_second(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 2:
+            raise ValueError("staged tree refused")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(package_skill, "check_tree", fail_second)
+    with pytest.raises(ValueError, match="staged tree refused"):
+        package_skill.package(Path(ROOT), "slim", "macos-aarch64", binary, out, tmp_path / "market", tmp_path / "desktop")
+    assert sorted(p.name for p in out.iterdir()) == [row_names(version_at(ROOT), "slim", "macos-aarch64")[1]]
+    assert not (tmp_path / "market").exists() and not (tmp_path / "desktop").exists()
+
+
+def test_integration_full_payload_over_the_archive_bound_is_refused_before_writing(tmp_path):
+    # Review of #293 (CodeRabbit): the gate refuses a full archive past 64 MiB.
+    from pathlib import Path
+
+    from check_skill_package import FULL_ARCHIVE_BOUND
+    from gen_market_manifests import ROOT
+    from package_skill import package
+
+    binary = tmp_path / "native"
+    binary.write_bytes(native_header("macos-aarch64") + b"\0" * FULL_ARCHIVE_BOUND)
+    with pytest.raises(ValueError, match="full archive bytes"):
+        package(Path(ROOT), "full", "macos-aarch64", binary, tmp_path / "out")
+    assert not (tmp_path / "out").exists() or not any((tmp_path / "out").iterdir())

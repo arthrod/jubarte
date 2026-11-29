@@ -10,13 +10,14 @@ import hashlib
 import io
 from pathlib import Path
 import re
+import shutil
 import stat
 import struct
 import sys
 import tempfile
 import zipfile
 
-from check_skill_package import Entry, check_entries, check_tree, tree_entries
+from check_skill_package import FULL_ARCHIVE_BOUND, Entry, check_entries, check_tree, tree_entries
 from gen_market_manifests import ROOT, TARGETS, VARIANTS, PLUGIN_ICON, manifests, slug, version_at, row_names
 from sync_license_files import bundle
 
@@ -165,13 +166,27 @@ def package(
     check_binary(binary_data, target)
     files = package_files(root, target, binary_data)
     check_entries([Entry(name, len(data), content=data) for name, data in files.items()], variant)
+    # The release gate reads a full archive only up to this bound.
+    if variant == "full" and sum(len(data) for data in files.values()) > FULL_ARCHIVE_BOUND:
+        raise ValueError(f"full archive bytes: over {FULL_ARCHIVE_BOUND}")
     output.mkdir(parents=True, exist_ok=True)
     archive = output / row_names(version, variant, target)[0]
-    archive.write_bytes(zip_bytes(files))
-    if market_dir is not None:
-        stage_wrapper(root, market_dir, files, version, target, variant, archive, False)
-    if mcpb_dir is not None:
-        stage_wrapper(root, mcpb_dir, files, version, target, variant, archive, True)
+    # Nothing is published unless every step succeeds: the archive takes its
+    # name last, and a wrapper staged before a failure is removed.
+    partial = archive.with_name(archive.name + ".partial")
+    staged: list[Path] = []
+    try:
+        partial.write_bytes(zip_bytes(files))
+        for folder, desktop in ((market_dir, False), (mcpb_dir, True)):
+            if folder is not None:
+                stage_wrapper(root, folder, files, version, target, variant, partial, desktop)
+                staged.append(folder)
+        partial.replace(archive)
+    except BaseException:
+        partial.unlink(missing_ok=True)
+        for folder in staged:
+            shutil.rmtree(folder, ignore_errors=True)
+        raise
     return archive
 
 

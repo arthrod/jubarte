@@ -73,6 +73,19 @@ class ReadmePins(unittest.TestCase):
             self.assertIn('  version: "0.10.2"', text, directory)
             self.assertTrue(text.endswith("body\n"), directory)
 
+    def test_a_malformed_skill_copy_writes_nothing(self) -> None:
+        # Review of #291 (CodeAnt): every rewrite is computed before the first
+        # write, so a retry still finds the old version everywhere.
+        (self.tmp / SKILL_COPIES[1] / "SKILL.md").write_text("no frontmatter\n")
+        (self.tmp / "README.md").write_text("no pins\n")
+        r = subprocess.run(
+            ["bun", str(self.tmp / "scripts" / "bump-version.mjs"), "0.10.2"],
+            capture_output=True, text=True, timeout=60,
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual((self.tmp / "Cargo.toml").read_text(), CARGO)
+        self.assertEqual((self.tmp / SKILL_COPIES[0] / "SKILL.md").read_text(), SKILL)
+
     def test_socket_badge_follows_the_bump(self) -> None:
         out = self.bump(
             "https://badge.socket.dev/cargo/package/jubarte-redlines/0.10.1\n", "0.10.2"
