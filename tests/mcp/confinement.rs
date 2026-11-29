@@ -12,9 +12,15 @@ use std::{
 };
 
 fn permit(root: &Root) -> JobPermit {
-    use std::{future::Future, task::{Context, Poll, Waker}};
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
     let token = CancellationToken::new();
-    match Box::pin(root.jobs().acquire(&token)).as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+    match Box::pin(root.jobs().acquire(&token))
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
         Poll::Ready(Ok(permit)) => permit,
         _ => panic!("test job was not admitted"),
     }
@@ -229,7 +235,9 @@ fn mcp_confinement_cancelled_edit_publishes_nothing() {
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
-    let pending = root.prepare_new(&permit, "cancelled.docx", b"edited bytes").unwrap();
+    let pending = root
+        .prepare_new(&permit, "cancelled.docx", b"edited bytes")
+        .unwrap();
     assert!(!sandbox.root.join("cancelled.docx").exists());
     let token = CancellationToken::new();
     token.cancel();
@@ -256,14 +264,28 @@ fn mcp_confinement_cancelled_nested_output_removes_only_created_parents() {
     let permit = permit(&root);
     let token = CancellationToken::new();
     token.cancel();
-    let pending = root.prepare_new(&permit, "cancelled/a/b/out.docx", b"bytes").unwrap();
+    let pending = root
+        .prepare_new(&permit, "cancelled/a/b/out.docx", b"bytes")
+        .unwrap();
     assert!(pending.commit(&token).is_err());
     assert_eq!(fs::read_dir(&sandbox.root).unwrap().count(), 0);
     fs::create_dir(sandbox.root.join("existing")).unwrap();
-    drop(root.prepare_new(&permit, "existing/a/b/out.docx", b"bytes").unwrap());
+    drop(
+        root.prepare_new(&permit, "existing/a/b/out.docx", b"bytes")
+            .unwrap(),
+    );
     assert!(sandbox.root.join("existing").is_dir());
-    assert_eq!(fs::read_dir(sandbox.root.join("existing")).unwrap().count(), 0);
-    root.publish_new(&permit, "existing/a/b/saved", b"bytes", &CancellationToken::new()).unwrap();
+    assert_eq!(
+        fs::read_dir(sandbox.root.join("existing")).unwrap().count(),
+        0
+    );
+    root.publish_new(
+        &permit,
+        "existing/a/b/saved",
+        b"bytes",
+        &CancellationToken::new(),
+    )
+    .unwrap();
     assert_eq!(root.read(&permit, "existing/a/b/saved").unwrap(), b"bytes");
 }
 
@@ -277,7 +299,10 @@ fn mcp_confinement_cancelled_parent_replacement_is_preserved() {
     fs::rename(sandbox.root.join("new"), sandbox.root.join("owned")).unwrap();
     fs::create_dir(sandbox.root.join("new")).unwrap();
     drop(pending);
-    assert!(sandbox.root.join("new").is_dir(), "foreign empty parent removed");
+    assert!(
+        sandbox.root.join("new").is_dir(),
+        "foreign empty parent removed"
+    );
     assert!(!sandbox.root.join("owned").exists(), "owned chain leaked");
 }
 
@@ -369,11 +394,19 @@ fn mcp_confinement_cleanup_preserves_foreign_empty_directory() {
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
     let pending = root.prepare_new(&permit, "new", b"bytes").unwrap();
-    let scratch = fs::read_dir(&sandbox.root).unwrap().next().unwrap().unwrap().path();
+    let scratch = fs::read_dir(&sandbox.root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     fs::rename(&scratch, sandbox.root.join("owned-staging")).unwrap();
     fs::create_dir(&scratch).unwrap();
     drop(pending);
-    assert!(scratch.is_dir(), "cleanup removed a foreign empty directory");
+    assert!(
+        scratch.is_dir(),
+        "cleanup removed a foreign empty directory"
+    );
 }
 
 #[cfg(unix)]
@@ -398,7 +431,9 @@ fn mcp_confinement_input_symlink_swap_never_reads_outside_bytes() {
             }
         });
         barrier.wait();
-        (0..256).map(|_| root.read(&permit, "input")).collect::<Vec<_>>()
+        (0..256)
+            .map(|_| root.read(&permit, "input"))
+            .collect::<Vec<_>>()
     });
     assert_eq!(sandbox.digest(), before);
     for bytes in reads.into_iter().flatten() {
@@ -444,10 +479,14 @@ fn mcp_confinement_shared_root_gate_bounds_admission() {
 fn mcp_confinement_startup_sweeps_only_stale_private_staging() {
     use std::time::{Duration, SystemTime};
     let sandbox = Sandbox::new();
-    let stale = sandbox.root.join("nested/.jubarte-0123456789abcdef0123456789abcdef.partial");
+    let stale = sandbox
+        .root
+        .join("nested/.jubarte-0123456789abcdef0123456789abcdef.partial");
     fs::create_dir_all(&stale).unwrap();
     fs::write(stale.join("bytes"), b"unpublished").unwrap();
-    let future = sandbox.root.join(".jubarte-ffffffffffffffffffffffffffffffff.partial");
+    let future = sandbox
+        .root
+        .join(".jubarte-ffffffffffffffffffffffffffffffff.partial");
     fs::create_dir(&future).unwrap();
     fs::write(future.join("bytes"), b"active").unwrap();
     let mut options = fs::OpenOptions::new();
@@ -455,10 +494,15 @@ fn mcp_confinement_startup_sweeps_only_stale_private_staging() {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(0x02000000); // FILE_FLAG_BACKUP_SEMANTICS
+        options.custom_flags(0x02000000).access_mode(0x0100); // BACKUP_SEMANTICS, WRITE_ATTRIBUTES
     }
-    options.open(&future).unwrap().set_times(fs::FileTimes::new().set_modified(
-        SystemTime::now() + Duration::from_secs(86400))).unwrap();
+    options
+        .open(&future)
+        .unwrap()
+        .set_times(
+            fs::FileTimes::new().set_modified(SystemTime::now() + Duration::from_secs(86400)),
+        )
+        .unwrap();
     let foreign = sandbox.root.join(".jubarte-not-our-staging.partial");
     fs::create_dir(&foreign).unwrap();
     let root = Root::open(&sandbox.root).unwrap();
@@ -466,8 +510,21 @@ fn mcp_confinement_startup_sweeps_only_stale_private_staging() {
     assert!(!stale.exists(), "stale unpublished bytes survive startup");
     assert_eq!(fs::read(future.join("bytes")).unwrap(), b"active");
     assert!(foreign.is_dir());
-    assert!(root.read(&permit, ".jubarte-ffffffffffffffffffffffffffffffff.partial/bytes").is_err());
-    assert!(root.prepare_new(&permit, ".jubarte-ffffffffffffffffffffffffffffffff.partial/out", b"x").is_err());
+    assert!(
+        root.read(
+            &permit,
+            ".jubarte-ffffffffffffffffffffffffffffffff.partial/bytes"
+        )
+        .is_err()
+    );
+    assert!(
+        root.prepare_new(
+            &permit,
+            ".jubarte-ffffffffffffffffffffffffffffffff.partial/out",
+            b"x"
+        )
+        .is_err()
+    );
 }
 
 #[cfg(unix)]
@@ -485,11 +542,33 @@ fn mcp_confinement_staging_is_private_and_sweep_never_follows_links() {
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
     assert_eq!(sandbox.digest(), before);
-    assert!(sandbox.root.join(name).symlink_metadata().unwrap().is_symlink());
+    assert!(
+        sandbox
+            .root
+            .join(name)
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
     let pending = root.prepare_new(&permit, "new/out", b"private").unwrap();
-    let scratch = fs::read_dir(sandbox.root.join("new")).unwrap().next().unwrap().unwrap().path();
-    assert_eq!(fs::metadata(&scratch).unwrap().permissions().mode() & 0o777, 0o700);
-    assert_eq!(fs::metadata(scratch.join("bytes")).unwrap().permissions().mode() & 0o777, 0o600);
+    let scratch = fs::read_dir(sandbox.root.join("new"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    assert_eq!(
+        fs::metadata(&scratch).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(
+        fs::metadata(scratch.join("bytes"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
     drop(pending);
 }
 
@@ -499,10 +578,16 @@ fn mcp_confinement_read_rejects_oversized_input() {
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
     let file = fs::File::create(sandbox.root.join("large.docx")).unwrap();
-    file.set_len(jubarte_mcp::confinement::MAX_INPUT_BYTES + 1).unwrap();
-    let error = root.read(&permit, "large.docx").err().expect("oversized input admitted");
+    file.set_len(jubarte_mcp::confinement::MAX_INPUT_BYTES + 1)
+        .unwrap();
+    let error = root
+        .read(&permit, "large.docx")
+        .expect_err("oversized input admitted");
     assert!(error.to_string().starts_with("INPUT_TOO_LARGE:"));
-    assert!(matches!(error, jubarte_mcp::confinement::Error::InputTooLarge));
+    assert!(matches!(
+        error,
+        jubarte_mcp::confinement::Error::InputTooLarge
+    ));
 }
 
 #[test]
@@ -532,23 +617,47 @@ fn mcp_confinement_permit_cannot_authorize_another_root() {
     fs::write(sandbox.root.join("input"), b"input").unwrap();
     assert!(root.read(&permit, "input").is_err());
     assert!(root.prepare_new(&permit, "out", b"bytes").is_err());
-    assert!(root.publish_new(&permit, "out", b"bytes", &CancellationToken::new()).is_err());
+    assert!(
+        root.publish_new(&permit, "out", b"bytes", &CancellationToken::new())
+            .is_err()
+    );
     assert!(!sandbox.root.join("out").exists());
 }
 
 #[test]
 fn mcp_confinement_dependencies_use_workspace_versions() {
-    let workspace = include_str!("../../Cargo.toml").split("[workspace.dependencies]").nth(1).unwrap().split("\n[").next().unwrap();
+    let workspace = include_str!("../../Cargo.toml")
+        .split("[workspace.dependencies]")
+        .nth(1)
+        .unwrap()
+        .split("\n[")
+        .next()
+        .unwrap();
     for (name, manifest) in [
-        ("tokio-util", include_str!("../../crates/jubarte-mcp/Cargo.toml")),
+        (
+            "tokio-util",
+            include_str!("../../crates/jubarte-mcp/Cargo.toml"),
+        ),
         ("libc", include_str!("../../crates/jubarte-edit/Cargo.toml")),
-        ("cap-primitives", include_str!("../../crates/jubarte-edit/Cargo.toml")),
+        (
+            "cap-primitives",
+            include_str!("../../crates/jubarte-edit/Cargo.toml"),
+        ),
     ] {
-        assert!(manifest.lines().any(|line| line == format!("{name} = {{ workspace = true }}")), "{name} bypasses workspace versions");
-        assert!(workspace.lines().any(|line| line.starts_with(&format!("{name} = "))), "workspace omits {name}");
+        assert!(
+            manifest
+                .lines()
+                .any(|line| line == format!("{name} = {{ workspace = true }}")),
+            "{name} bypasses workspace versions"
+        );
+        assert!(
+            workspace
+                .lines()
+                .any(|line| line.starts_with(&format!("{name} = "))),
+            "workspace omits {name}"
+        );
     }
 }
-
 
 #[cfg(windows)]
 #[path = "confinement_windows.rs"]
@@ -560,8 +669,16 @@ fn mcp_confinement_cleanup_preserves_unowned_names_directory() {
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
     let pending = root.prepare_new(&permit, "out", b"bytes").unwrap();
-    let scratch = fs::read_dir(&sandbox.root).unwrap().next().unwrap().unwrap().path();
+    let scratch = fs::read_dir(&sandbox.root)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
     fs::create_dir(scratch.join("names")).unwrap();
     drop(pending);
-    assert!(scratch.join("names").is_dir(), "cleanup removed an unowned directory inside staging");
+    assert!(
+        scratch.join("names").is_dir(),
+        "cleanup removed an unowned directory inside staging"
+    );
 }

@@ -25,9 +25,12 @@ The adapter does not depend on `jubarte-cli`.
 ## Confinement API (Layer 3)
 
 `confinement::Root` holds `jubarte_edit::publication::OutputRoot` for the
-server lifetime. `read` opens a regular file through that handle. Paths are
-portable UTF-8 relative names: traversal, absolute/Windows paths, NULs and
-reserved device names are refused. Capability resolution prevents symlinks
+server lifetime. `read(&permit, path)` opens a regular file through that handle
+and rejects inputs above `MAX_INPUT_BYTES` (512 MiB) with `INPUT_TOO_LARGE`,
+including files that grow during the read. Input names accept ordinary host
+punctuation and Unicode; exports retain the stricter portable-name policy.
+Traversal, absolute/Windows namespaces, NULs and reserved device names are
+refused. Capability resolution prevents symlinks
 from escaping the root; regular in-root hard links remain readable.
 
 `publish_new(&permit, path, bytes, &context.ct)` stages verified bytes and checks the
@@ -36,11 +39,19 @@ For separate computation/staging/commit phases, use `prepare_new` and then
 `PendingOutput::commit(&context.ct)`. Both `read` and `prepare_new` also require
 `&JobPermit` from this root's gate; a pending output borrows it until commit or
 drop. A permit from another root is refused. Dropping the pending output cleans up
-staging best effort. Existing destinations are always refused, including
+staging and the directories this job created, deepest-first and best effort.
+Pre-existing or substituted directories are preserved. Existing destinations are always refused, including
 input aliases, symlinks and files with multiple hard links. Atomic no-clobber
 installation also refuses a destination created after staging. Publication
 errors retain committed paths, durability uncertainty and cleanup warnings.
 Cancellation arriving after the final checkpoint cannot undo a commit.
+
+At root open, the server sweeps directories matching
+`.jubarte-<32 lowercase hex digits>.partial` whose modification time precedes
+startup. It uses no-follow directory opens, removes only recognized staging
+contents, and preserves newer, unfamiliar or inaccessible entries. Staging
+names are reserved from MCP reads and writes. Unix staging directories and
+bytes are created with modes `0700` and `0600` respectively.
 
 All heavy tool handlers must share `Root::jobs()`: acquire a `JobPermit`
 before starting computation, then move it, the request token and an

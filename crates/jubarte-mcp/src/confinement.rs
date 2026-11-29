@@ -17,7 +17,10 @@ pub const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>, Error> {
     let mut bytes = Vec::new();
-    reader.take(limit + 1).read_to_end(&mut bytes).map_err(Error::Io)?;
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(Error::Io)?;
     if bytes.len() as u64 > limit {
         return Err(Error::InputTooLarge);
     }
@@ -70,7 +73,10 @@ impl Root {
         self.check_permit(permit)?;
         refuse_private_path(path).map_err(Error::Io)?;
         OutputRoot::validate_read_path(Path::new(path)).map_err(Error::Io)?;
-        let file = self.output.open_regular(Path::new(path)).map_err(Error::Io)?;
+        let file = self
+            .output
+            .open_regular(Path::new(path))
+            .map_err(Error::Io)?;
         if file.metadata().map_err(Error::Io)?.len() > MAX_INPUT_BYTES {
             return Err(Error::InputTooLarge);
         }
@@ -99,8 +105,14 @@ impl Root {
 }
 
 fn refuse_private_path(path: &str) -> io::Result<()> {
-    if path.split('/').any(jubarte_edit::publication::is_staging_name) {
-        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "private staging path"));
+    if path
+        .split('/')
+        .any(jubarte_edit::publication::is_staging_name)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "private staging path",
+        ));
     }
     Ok(())
 }
@@ -248,21 +260,32 @@ impl PendingOutput<'_> {
 impl Root {
     fn check_permit(&self, permit: &JobPermit) -> Result<(), Error> {
         if !Arc::ptr_eq(&self.jobs.running, permit._running.semaphore()) {
-            return Err(Error::Io(io::Error::new(io::ErrorKind::InvalidInput, "permit belongs to another root")));
+            return Err(Error::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "permit belongs to another root",
+            )));
         }
         Ok(())
     }
 
     /// Stage new output bytes without publishing them. The output must not
     /// exist: this also rejects every existing input alias, including hard links.
-    pub fn prepare_new<'permit>(&self, permit: &'permit JobPermit, path: &str, bytes: &[u8]) -> Result<PendingOutput<'permit>, Error> {
+    pub fn prepare_new<'permit>(
+        &self,
+        permit: &'permit JobPermit,
+        path: &str,
+        bytes: &[u8],
+    ) -> Result<PendingOutput<'permit>, Error> {
         self.check_permit(permit)?;
         validate_path(path).map_err(Error::Io)?;
         let staged = self
             .output
             .prepare_new(Path::new(path), bytes)
             .map_err(Error::Io)?;
-        Ok(PendingOutput { staged, _permit: permit })
+        Ok(PendingOutput {
+            staged,
+            _permit: permit,
+        })
     }
 }
 
@@ -272,7 +295,11 @@ mod tests {
 
     #[test]
     fn mcp_confinement_read_bound_handles_growth_and_exact_limit() {
-        for (input, limit, accepted) in [(b"".as_slice(), 0, true), (b"abcd", 4, true), (b"abcde", 4, false)] {
+        for (input, limit, accepted) in [
+            (b"".as_slice(), 0, true),
+            (b"abcd", 4, true),
+            (b"abcde", 4, false),
+        ] {
             let result = read_bounded(io::Cursor::new(input), limit);
             if accepted {
                 assert_eq!(result.unwrap(), input);
@@ -281,8 +308,15 @@ mod tests {
             }
         }
         let mut reader = io::Cursor::new(b"abcdef");
-        assert!(matches!(read_bounded(&mut reader, 2), Err(Error::InputTooLarge)));
-        assert_eq!(reader.position(), 3, "must stop after the one-byte overflow probe");
+        assert!(matches!(
+            read_bounded(&mut reader, 2),
+            Err(Error::InputTooLarge)
+        ));
+        assert_eq!(
+            reader.position(),
+            3,
+            "must stop after the one-byte overflow probe"
+        );
     }
 
     #[test]
@@ -405,12 +439,20 @@ mod job_tests {
         let active = ready(poll(Box::pin(gate.acquire(&running_token)).as_mut()));
         let token = CancellationToken::new();
         let mut waiting: Vec<_> = (0..4).map(|_| Box::pin(gate.acquire(&token))).collect();
-        for future in &mut waiting { assert!(poll(future.as_mut()).is_pending()); }
+        for future in &mut waiting {
+            assert!(poll(future.as_mut()).is_pending());
+        }
         running_token.cancel();
         for future in &mut waiting {
-            assert!(matches!(poll(future.as_mut()), Poll::Ready(Err(Error::Busy))), "waiter wedged behind cancelled synchronous work");
+            assert!(
+                matches!(poll(future.as_mut()), Poll::Ready(Err(Error::Busy))),
+                "waiter wedged behind cancelled synchronous work"
+            );
         }
-        assert!(matches!(poll(Box::pin(gate.acquire(&token)).as_mut()), Poll::Ready(Err(Error::Busy))));
+        assert!(matches!(
+            poll(Box::pin(gate.acquire(&token)).as_mut()),
+            Poll::Ready(Err(Error::Busy))
+        ));
         drop(active);
         drop(ready(poll(Box::pin(gate.acquire(&token)).as_mut())));
     }

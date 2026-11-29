@@ -323,7 +323,11 @@ pub fn publish_paths(
 pub fn is_staging_name(name: &str) -> bool {
     name.strip_prefix(".jubarte-")
         .and_then(|s| s.strip_suffix(".partial"))
-        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+        .is_some_and(|s| {
+            s.len() == 32
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
 }
 
 fn open_dir_nofollow(parent: &cap_std::fs::Dir, name: &Path) -> io::Result<cap_std::fs::Dir> {
@@ -334,7 +338,14 @@ fn open_dir_nofollow(parent: &cap_std::fs::Dir, name: &Path) -> io::Result<cap_s
 fn remove_empty_owned(dir: cap_std::fs::Dir) -> io::Result<()> {
     match dir.remove_open_dir() {
         Ok(()) => Ok(()),
-        Err(e) if matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound) => Ok(()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound
+            ) =>
+        {
+            Ok(())
+        }
         Err(e) => Err(e),
     }
 }
@@ -344,17 +355,30 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
     // can safely inspect. Refuse to traverse them, rather than opening aliases.
     let entries = match dir.entries() {
         Ok(entries) => entries,
-        Err(e) if matches!(e.kind(), io::ErrorKind::NotADirectory | io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => return Ok(()),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::NotADirectory
+                    | io::ErrorKind::NotFound
+                    | io::ErrorKind::PermissionDenied
+            ) =>
+        {
+            return Ok(());
+        }
         Err(e) => return Err(e),
     };
     for entry in entries {
         let entry = entry?;
-        let Ok(metadata) = entry.metadata() else { continue };
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
         if !metadata.is_dir() || metadata.is_symlink() {
             continue;
         }
         let name = entry.file_name();
-        let Ok(child) = open_dir_nofollow(dir, Path::new(&name)) else { continue };
+        let Ok(child) = open_dir_nofollow(dir, Path::new(&name)) else {
+            continue;
+        };
         if name.to_str().is_some_and(is_staging_name) {
             if child.dir_metadata()?.modified()?.into_std() >= before {
                 continue;
@@ -372,7 +396,10 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
                     for claim in names.entries()? {
                         let claim = claim?;
                         let metadata = claim.metadata()?;
-                        if metadata.is_file() && !metadata.is_symlink() && metadata.modified()?.into_std() < before {
+                        if metadata.is_file()
+                            && !metadata.is_symlink()
+                            && metadata.modified()?.into_std() < before
+                        {
                             claim.remove_file()?;
                         }
                     }
@@ -395,11 +422,17 @@ fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
     let bad = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("unsafe {} path: {}", if export { "export" } else { "input" }, path.display()),
+            format!(
+                "unsafe {} path: {}",
+                if export { "export" } else { "input" },
+                path.display()
+            ),
         )
     };
     let text = path.to_str().ok_or_else(bad)?;
-    if text.is_empty() || (text.as_bytes().get(1) == Some(&b':') && text.as_bytes()[0].is_ascii_alphabetic()) {
+    if text.is_empty()
+        || (text.as_bytes().get(1) == Some(&b':') && text.as_bytes()[0].is_ascii_alphabetic())
+    {
         return Err(bad());
     }
     for part in text.split('/') {
@@ -409,15 +442,23 @@ fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
             || part.len() > 255
             || ((export || cfg!(windows)) && part.ends_with(['.', ' ']))
             || part.chars().any(|c| {
-                c.is_control() || c == '\\'
-                    || ((export || cfg!(windows)) && matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
-                    || (export && matches!(c, '%' | '\u{061c}' | '\u{200e}' | '\u{200f}'
+                c.is_control()
+                    || c == '\\'
+                    || ((export || cfg!(windows))
+                        && matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+                    || (export
+                        && matches!(c, '%' | '\u{061c}' | '\u{200e}' | '\u{200f}'
                         | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
             })
         {
             return Err(bad());
         }
-        let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or("")
+            .trim_end()
+            .to_ascii_uppercase();
         if matches!(
             stem.as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
@@ -542,7 +583,9 @@ impl StagedFile {
         if self.fail_cleanup {
             return Err(io::Error::other("injected cleanup"));
         }
-        let substituted_symlink = self.parent.symlink_metadata(name)
+        let substituted_symlink = self
+            .parent
+            .symlink_metadata(name)
             .is_ok_and(|metadata| metadata.is_symlink());
         // Remove only our staging entries through the held directory. Never
         // recurse through `name`: a different real directory may occupy it.
@@ -566,8 +609,10 @@ impl StagedFile {
         }
         self.scratch_name = None;
         if substituted_symlink {
-            return Err(io::Error::new(io::ErrorKind::PermissionDenied,
-                "preserved substituted staging symlink"));
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "preserved substituted staging symlink",
+            ));
         }
         Ok(())
     }
@@ -819,7 +864,10 @@ impl Backend for FsBackend<'_> {
             // Even an empty foreign directory is not ours to clean up.
             scratch.create_dir_with(NAMES, &builder)?;
             let names = open_dir_nofollow(scratch, Path::new(NAMES))?;
-            holder.names.set(names).map_err(|_| io::Error::other("name registry already initialized"))?;
+            holder
+                .names
+                .set(names)
+                .map_err(|_| io::Error::other("name registry already initialized"))?;
         }
         let names = holder.names.get().expect("owned name registry");
         match names.symlink_metadata(&staged.target) {
