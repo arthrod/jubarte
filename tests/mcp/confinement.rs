@@ -42,8 +42,11 @@ fn staging_path(root: &Path) -> PathBuf {
 }
 
 fn user_entry_count(root: &Path) -> usize {
-    fs::read_dir(root).unwrap().map(Result::unwrap)
-        .filter(|e| e.file_name() != ".jubarte-staging").count()
+    fs::read_dir(root)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|e| e.file_name() != ".jubarte-staging")
+        .count()
 }
 
 struct Sandbox {
@@ -494,7 +497,11 @@ fn mcp_confinement_startup_sweeps_only_stale_private_staging() {
         .join("nested/.jubarte-0123456789abcdef0123456789abcdef.partial");
     fs::create_dir_all(&stale).unwrap();
     fs::write(stale.join("bytes"), b"unpublished").unwrap();
-    fs::write(stale.join(".jubarte-owner-v1"), b"jubarte private staging v1\n").unwrap();
+    fs::write(
+        stale.join(".jubarte-owner-v1"),
+        b"jubarte private staging v1\n",
+    )
+    .unwrap();
     let future = sandbox
         .root
         .join(".jubarte-ffffffffffffffffffffffffffffffff.partial");
@@ -518,7 +525,11 @@ fn mcp_confinement_startup_sweeps_only_stale_private_staging() {
     fs::create_dir(&foreign).unwrap();
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
-    assert_eq!(fs::read(stale.join("bytes")).unwrap(), b"unpublished", "legacy staging without owner locks must be preserved");
+    assert_eq!(
+        fs::read(stale.join("bytes")).unwrap(),
+        b"unpublished",
+        "legacy staging without owner locks must be preserved"
+    );
     assert_eq!(fs::read(future.join("bytes")).unwrap(), b"active");
     assert!(foreign.is_dir());
     assert!(

@@ -145,7 +145,9 @@ impl std::fmt::Display for Error {
         match self {
             Self::InputTooLarge => f.write_str("INPUT_TOO_LARGE: input exceeds 512 MiB"),
             Self::Busy => f.write_str("BUSY: queue full"),
-            Self::Stalled => f.write_str("STALLED: cancelled worker still running; wait for exit or restart server"),
+            Self::Stalled => f.write_str(
+                "STALLED: cancelled worker still running; wait for exit or restart server",
+            ),
             Self::Cancelled => f.write_str("CANCELLED: output was not published"),
             Self::Io(error) => error.fmt(f),
             Self::Publication(error) => error.fmt(f),
@@ -203,7 +205,12 @@ impl JobGate {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        if self.active.borrow().as_ref().is_some_and(CancellationToken::is_cancelled) {
+        if self
+            .active
+            .borrow()
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
             return Err(Error::Stalled);
         }
         let admitted = self
@@ -520,18 +527,35 @@ mod wake_tests {
     fn mcp_confinement_cancel_during_admission_never_returns_a_permit() {
         struct CancelOnWake(CancellationToken);
         impl Wake for CancelOnWake {
-            fn wake(self: Arc<Self>) { self.0.cancel(); }
+            fn wake(self: Arc<Self>) {
+                self.0.cancel();
+            }
         }
         let gate = JobGate::default();
         let token = CancellationToken::new();
         let waker = Waker::from(Arc::new(CancelOnWake(token.clone())));
         let mut status = gate.active.subscribe();
         let mut changed = Box::pin(status.changed());
-        assert!(changed.as_mut().poll(&mut Context::from_waker(&waker)).is_pending());
-        let result = Box::pin(gate.acquire(&token)).as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        assert!(token.is_cancelled(), "status wake must cancel during this poll");
+        assert!(
+            changed
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        let result = Box::pin(gate.acquire(&token))
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
+        assert!(
+            token.is_cancelled(),
+            "status wake must cancel during this poll"
+        );
         assert!(matches!(result, Poll::Ready(Err(Error::Cancelled))));
-        assert!(matches!(Box::pin(gate.acquire(&CancellationToken::new())).as_mut().poll(&mut Context::from_waker(Waker::noop())), Poll::Ready(Ok(_))));
+        assert!(matches!(
+            Box::pin(gate.acquire(&CancellationToken::new()))
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(_))
+        ));
     }
 
     #[test]
