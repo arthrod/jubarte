@@ -56,11 +56,15 @@ legacy `.doc` is converted to `.docx` first (see
    comes back as a tool result (report JSON, receipts, field lists) — not
    as a shell exit code and never as files on stdout; where this skill
    cites exit codes or `--dry-run` `next:` commands, those describe the
-   CLI surface only.
+   CLI surface only. `docx_validate` checks Word validity only: the
+   tracked-edit provenance audit of [Verify](#3-verify) (`validate
+   --original --author`) has no MCP tool. Check provenance with
+   `docx_changes` (every change carries your author) and `docx_diff`
+   between the original and the accepted output.
 3. **Slim build.** PDF and PNG layout needs fonts installed on the host
-   ([gotchas](references/gotchas.md#slim-builds-and-fonts)). Reading with
-   `--no-page-markers`, `--json`, or `--for-edit`, plus editing,
-   comparing, and validating, needs no fonts.
+   ([gotchas](references/gotchas.md#slim-builds-and-fonts)). Reading,
+   editing, comparing, and validating need no fonts; without them a
+   read's page markers can be estimates (`--no-page-markers` omits them).
 
 New documents come from jubarte's own Markdown-to-DOCX conversion
 (`jubarte convert draft.md -o draft.docx`, optionally

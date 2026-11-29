@@ -12,7 +12,8 @@ Read `skills/jubarte/SKILL.md` and its references before editing. Use
 `docx_edit_plan` with that hash and an explicit output path. Use `docx_compare`
 to compare two versions, `docx_changes` to inspect changes, and `docx_accept`
 or `docx_reject` to resolve them. `docx_validate` checks the package;
-`docx_preview` and `docx_image` provide rendered previews.
+`docx_view` with `path` and `pages` (for example `[1]`) returns rendered
+page PNGs; `docx_preview` and `docx_image` serve the document card.
 
 The slim variant uses host fonts. Check `docx_doctor` before rendering;
 reading, editing, comparing and validating do not require fonts.

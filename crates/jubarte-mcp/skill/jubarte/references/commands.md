@@ -180,7 +180,8 @@ exception: typed actions and template generation never fall back to
 `FILE_modified.docx`. The typed `replace|rewrite|insert|delete` actions
 require explicit `-o`/`--out-dir` (or `--save-plan`); `edit template`
 requires `-o PLAN.json` or `--dry-run` and takes neither `--out-dir` nor
-`--save-plan`; `edit apply` takes `--plan` plus `-o`/`--out-dir`.
+`--save-plan`; `edit apply` takes `--plan` plus `-o`/`--out-dir`, or
+`--dry-run` to prepare and validate the candidate without writing it.
 
 ## add `<FILE>` (paragraph, comment, reply)
 

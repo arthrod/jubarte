@@ -37,6 +37,15 @@ fn walk(root: &Path, directory: &Path, files: &mut Vec<String>) {
 fn main() {
     println!("cargo:rerun-if-changed=skill/jubarte");
     let root = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("skill/jubarte");
+    // read_dir follows a link, so the root's own type is checked first: a
+    // linked skill/jubarte could embed files from outside the package.
+    assert!(
+        fs::symlink_metadata(&root)
+            .expect("packaged skill")
+            .file_type()
+            .is_dir(),
+        "skill/jubarte must be a real directory, not a symlink"
+    );
     let mut files = Vec::new();
     walk(&root, &root, &mut files);
     files.sort();
