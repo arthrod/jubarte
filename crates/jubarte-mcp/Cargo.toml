@@ -27,6 +27,12 @@ workspace = true
 [dependencies]
 rmcp = { workspace = true }
 tokio = { workspace = true, features = ["sync", "macros"] }
-jubarte-edit = { workspace = true }
+jubarte-edit = { workspace = true, features = ["render"] }
+jubarte-doc = { workspace = true }
+jubarte-render = { workspace = true }
 # RequestContext::ct uses this already-locked SDK dependency.
 tokio-util = { workspace = true }
+
+# Already locked workspace serializers; no new third-party packages.
+serde = { workspace = true }
+serde_json = { workspace = true }

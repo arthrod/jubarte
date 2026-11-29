@@ -6,9 +6,19 @@
 use super::*;
 const DATE: &str = "2026-01-01T00:00:00Z";
 const NAMES: &[&str] = &[
-    "docx_read", "docx_edit_plan", "docx_compare", "docx_accept", "docx_reject",
-    "docx_changes", "docx_comments", "docx_validate", "docx_convert", "docx_diff",
-    "docx_scrub", "docx_capabilities", "docx_doctor",
+    "docx_read",
+    "docx_edit_plan",
+    "docx_compare",
+    "docx_accept",
+    "docx_reject",
+    "docx_changes",
+    "docx_comments",
+    "docx_validate",
+    "docx_convert",
+    "docx_diff",
+    "docx_scrub",
+    "docx_capabilities",
+    "docx_doctor",
 ];
 
 fn call(server: &mut Server, name: &str, args: Value) -> Value {
@@ -22,10 +32,16 @@ fn call(server: &mut Server, name: &str, args: Value) -> Value {
     let text = result["content"][0]["text"].as_str().unwrap();
     assert!(!text.is_empty());
     let list = server.request(&modern("tools/list", "2026-07-28"));
-    let tool = list["result"]["tools"].as_array().unwrap().iter()
-        .find(|t| t["name"] == name).unwrap();
-    jsonschema::validator_for(&tool["outputSchema"]).unwrap()
-        .validate(&result["structuredContent"]).unwrap();
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+        .unwrap();
+    jsonschema::validator_for(&tool["outputSchema"])
+        .unwrap()
+        .validate(&result["structuredContent"])
+        .unwrap();
     result
 }
 fn ok(server: &mut Server, name: &str, args: Value) -> Value {
@@ -40,11 +56,18 @@ fn refused(server: &mut Server, name: &str, args: Value, code: &str) {
 }
 fn cli(server: &Server, args: &[&str]) -> Vec<u8> {
     let output = Command::new(env!("CARGO_BIN_EXE_jubarte"))
-        .current_dir(server._root.path()).args(args)
+        .current_dir(server._root.path())
+        .args(args)
         .env("JUBARTE_FONT_INDEX", "off")
         .env("JUBARTE_SYSTEM_FONTS", "off")
-        .env("JUBARTE_FONT_DIR", server._root.path().join("fonts")).output().unwrap();
-    assert!(output.status.success(), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        .env("JUBARTE_FONT_DIR", server._root.path().join("fonts"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     output.stdout
 }
 fn bytes(server: &Server, file: &str) -> Vec<u8> {
@@ -52,9 +75,22 @@ fn bytes(server: &Server, file: &str) -> Vec<u8> {
 }
 fn fixture() -> Server {
     let server = Server::start();
-    for (name, text) in [("a.md", "Payment in 30 days.\n"), ("b.md", "Payment in 45 days.\n")] {
+    for (name, text) in [
+        ("a.md", "Payment in 30 days.\n"),
+        ("b.md", "Payment in 45 days.\n"),
+    ] {
         std::fs::write(server._root.path().join(name), text).unwrap();
-        cli(&server, &["convert", name, "-o", &name.replace(".md", ".docx"), "--datetime", DATE]);
+        cli(
+            &server,
+            &[
+                "convert",
+                name,
+                "-o",
+                &name.replace(".md", ".docx"),
+                "--datetime",
+                DATE,
+            ],
+        );
     }
     std::fs::write(server._root.path().join("bad.docx"), b"broken").unwrap();
     server
@@ -64,8 +100,13 @@ fn plan(server: &Server) -> Value {
         "author":"Legal", "date":DATE, "operations":[{"kind":"replace","paragraph":"p0","find":"30","replacement":"45"}]})
 }
 fn jsonl(bytes: &[u8]) -> Value {
-    json!(String::from_utf8_lossy(bytes).lines().filter(|s| !s.is_empty())
-        .map(|line| serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>())
+    json!(
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .filter(|s| !s.is_empty())
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    )
 }
 #[test]
 fn mcp_tools_list_has_schemas_and_annotations() {
@@ -76,170 +117,738 @@ fn mcp_tools_list_has_schemas_and_annotations() {
     for name in NAMES {
         let tool = tools.iter().find(|t| t["name"] == *name).unwrap();
         for key in ["inputSchema", "outputSchema"] {
-            assert_eq!(tool[key]["$schema"], "https://json-schema.org/draft/2020-12/schema");
+            assert_eq!(
+                tool[key]["$schema"],
+                "https://json-schema.org/draft/2020-12/schema"
+            );
             jsonschema::validator_for(&tool[key]).unwrap();
         }
         assert_eq!(tool["annotations"]["destructiveHint"], false);
         assert_eq!(tool["annotations"]["openWorldHint"], false);
-        let read_only = matches!(*name, "docx_read"|"docx_changes"|"docx_validate"|"docx_diff"|"docx_capabilities"|"docx_doctor");
+        let read_only = matches!(
+            *name,
+            "docx_read"
+                | "docx_changes"
+                | "docx_validate"
+                | "docx_diff"
+                | "docx_capabilities"
+                | "docx_doctor"
+        );
         assert_eq!(tool["annotations"]["readOnlyHint"], read_only);
         assert!(tool["annotations"]["idempotentHint"].is_boolean());
     }
+    server.eof();
 }
 #[test]
 fn mcp_tools_stale_plan_writes_nothing() {
     let mut server = fixture();
-    let mut plan = plan(&server); plan["source_sha256"] = json!("0".repeat(64));
-    refused(&mut server,"docx_edit_plan",json!({"file":"a.docx","out":"new/out.docx","plan":plan}),"STALE_SOURCE");
+    let mut plan = plan(&server);
+    plan["source_sha256"] = json!("0".repeat(64));
+    refused(
+        &mut server,
+        "docx_edit_plan",
+        json!({"file":"a.docx","out":"new/out.docx","plan":plan}),
+        "STALE_SOURCE",
+    );
     assert!(!server._root.path().join("new").exists());
+    server.eof();
 }
 #[test]
 fn mcp_tools_valid_plan_round_trips() {
-    let mut server = fixture(); let plan = plan(&server);
-    std::fs::write(server._root.path().join("plan.json"),plan.to_string()).unwrap();
-    let dry = ok(&mut server,"docx_edit_plan",json!({"file":"a.docx","out":"dry.docx","plan":plan,"dry_run":true}));
-    assert_eq!(dry["dry_run"],true); assert!(!server._root.path().join("dry.docx").exists());
-    ok(&mut server,"docx_edit_plan",json!({"file":"a.docx","out":"edit.docx","plan":plan}));
-    cli(&server,&["edit","a.docx","--plan","plan.json","-o","cli.docx"]);
-    assert_eq!(bytes(&server,"edit.docx"),bytes(&server,"cli.docx"));
-    ok(&mut server,"docx_accept",json!({"file":"edit.docx","out":"clean.docx","all":true}));
-    let view=ok(&mut server,"docx_read",json!({"file":"clean.docx"}));
-    assert!(view["markdown"].as_str().unwrap().contains("Payment in 45 days."));
+    let mut server = fixture();
+    let plan = plan(&server);
+    std::fs::write(server._root.path().join("plan.json"), plan.to_string()).unwrap();
+    let dry = ok(
+        &mut server,
+        "docx_edit_plan",
+        json!({"file":"a.docx","out":"dry.docx","plan":plan,"dry_run":true}),
+    );
+    assert_eq!(dry["dry_run"], true);
+    assert!(!server._root.path().join("dry.docx").exists());
+    ok(
+        &mut server,
+        "docx_edit_plan",
+        json!({"file":"a.docx","out":"edit.docx","plan":plan}),
+    );
+    cli(
+        &server,
+        &["edit", "a.docx", "--plan", "plan.json", "-o", "cli.docx"],
+    );
+    assert_eq!(bytes(&server, "edit.docx"), bytes(&server, "cli.docx"));
+    ok(
+        &mut server,
+        "docx_accept",
+        json!({"file":"edit.docx","out":"clean.docx","all":true}),
+    );
+    let view = ok(&mut server, "docx_read", json!({"file":"clean.docx"}));
+    assert!(
+        view["markdown"]
+            .as_str()
+            .unwrap()
+            .contains("Payment in 45 days.")
+    );
+    server.eof();
 }
 #[test]
 fn mcp_tools_output_exists_refused() {
-    let mut server=fixture(); let original=bytes(&server,"a.docx");
-    refused(&mut server,"docx_accept",json!({"file":"b.docx","out":"a.docx","all":true}),"EXISTS");
-    assert_eq!(bytes(&server,"a.docx"),original);
+    let mut server = fixture();
+    let original = bytes(&server, "a.docx");
+    refused(
+        &mut server,
+        "docx_accept",
+        json!({"file":"b.docx","out":"a.docx","all":true}),
+        "EXISTS",
+    );
+    assert_eq!(bytes(&server, "a.docx"), original);
+    server.eof();
 }
 #[test]
 fn mcp_tools_escape_refused() {
-    let mut server=fixture();
-    refused(&mut server,"docx_read",json!({"file":"../a.docx"}),"PATH_REFUSED");
-    refused(&mut server,"docx_accept",json!({"file":"a.docx","out":"../escape.docx","all":true}),"PATH_REFUSED");
+    let mut server = fixture();
+    refused(
+        &mut server,
+        "docx_read",
+        json!({"file":"../a.docx"}),
+        "PATH_REFUSED",
+    );
+    refused(
+        &mut server,
+        "docx_accept",
+        json!({"file":"a.docx","out":"../escape.docx","all":true}),
+        "PATH_REFUSED",
+    );
+    server.eof();
 }
 #[test]
 fn mcp_tools_read_cli_parity() {
-    let mut server=fixture();
-    for (view,track) in [("tracked","all"),("clean","accept"),("original","reject")] {
-        let got=ok(&mut server,"docx_read",json!({"file":"a.docx","view":view,"range":"p0"}));
-        assert_eq!(got["markdown"].as_str().unwrap().as_bytes(),cli(&server,&["read","a.docx","--track-changes",track,"-p","p0"]));
+    let mut server = fixture();
+    for (view, track) in [
+        ("tracked", "all"),
+        ("clean", "accept"),
+        ("original", "reject"),
+    ] {
+        let got = ok(
+            &mut server,
+            "docx_read",
+            json!({"file":"a.docx","view":view,"range":"p0"}),
+        );
+        assert_eq!(
+            got["markdown"].as_str().unwrap().as_bytes(),
+            cli(
+                &server,
+                &["read", "a.docx", "--track-changes", track, "-p", "p0"]
+            )
+        );
     }
-    refused(&mut server,"docx_read",json!({"file":"bad.docx"}),"INVALID_DOCX");
+    refused(
+        &mut server,
+        "docx_read",
+        json!({"file":"bad.docx"}),
+        "INVALID_DOCX",
+    );
+    server.eof();
 }
 #[test]
 fn mcp_tools_compare_cli_parity() {
-    let mut server=fixture();
-    for mode in ["word","word-windows"] {
-        let out=format!("{mode}.docx"); let oracle=format!("cli-{mode}.docx");
-        ok(&mut server,"docx_compare",json!({"original":"a.docx","revised":"b.docx","out":out,"author":"Legal","datetime":DATE,"mode":mode}));
-        cli(&server,&["compare","a.docx","b.docx","-o",&oracle,"--author","Legal","--datetime",DATE,"--mode",mode]);
-        assert_eq!(bytes(&server,&out),bytes(&server,&oracle));
+    let mut server = fixture();
+    for mode in ["word", "word-windows"] {
+        let out = format!("{mode}.docx");
+        let oracle = format!("cli-{mode}.docx");
+        ok(
+            &mut server,
+            "docx_compare",
+            json!({"original":"a.docx","revised":"b.docx","out":out,"author":"Legal","datetime":DATE,"mode":mode}),
+        );
+        cli(
+            &server,
+            &[
+                "compare",
+                "a.docx",
+                "b.docx",
+                "-o",
+                &oracle,
+                "--author",
+                "Legal",
+                "--datetime",
+                DATE,
+                "--mode",
+                mode,
+            ],
+        );
+        assert_eq!(bytes(&server, &out), bytes(&server, &oracle));
     }
-    refused(&mut server,"docx_compare",json!({"original":"bad.docx","revised":"b.docx","out":"bad-out.docx"}),"INVALID_DOCX");
+    refused(
+        &mut server,
+        "docx_compare",
+        json!({"original":"bad.docx","revised":"b.docx","out":"bad-out.docx"}),
+        "INVALID_DOCX",
+    );
+    server.eof();
 }
 #[test]
 fn mcp_tools_resolution_and_lists_cli_parity() {
-    let mut server=fixture();
-    cli(&server,&["compare","a.docx","b.docx","-o","r.docx","--datetime",DATE]);
-    for command in ["changes","comments","validate"] {
-        let name=format!("docx_{command}");
-        let got=ok(&mut server,&name,json!({"file":"r.docx"}));
-        assert_eq!(got,jsonl(&cli(&server,&[command,"r.docx","--json"])));
-        refused(&mut server,&name,json!({"file":"bad.docx"}),"INVALID_DOCX");
+    let mut server = fixture();
+    cli(
+        &server,
+        &[
+            "compare",
+            "a.docx",
+            "b.docx",
+            "-o",
+            "r.docx",
+            "--datetime",
+            DATE,
+        ],
+    );
+    for command in ["changes", "comments", "validate"] {
+        let name = format!("docx_{command}");
+        let got = ok(&mut server, &name, json!({"file":"r.docx"}));
+        assert_eq!(got, jsonl(&cli(&server, &[command, "r.docx", "--json"])));
+        refused(
+            &mut server,
+            &name,
+            json!({"file":"bad.docx"}),
+            "INVALID_DOCX",
+        );
     }
-    for command in ["accept","reject","scrub"] {
-        let name=format!("docx_{command}"); let out=format!("{command}.docx"); let oracle=format!("cli-{out}");
-        ok(&mut server,&name,json!({"file":"r.docx","out":out}));
-        cli(&server,&[command,"r.docx","-o",&oracle]);
-        assert_eq!(bytes(&server,&out),bytes(&server,&oracle));
-        refused(&mut server,&name,json!({"file":"bad.docx","out":"bad-out.docx"}),"INVALID_DOCX");
+    for command in ["accept", "reject", "scrub"] {
+        let name = format!("docx_{command}");
+        let out = format!("{command}.docx");
+        let oracle = format!("cli-{out}");
+        ok(&mut server, &name, json!({"file":"r.docx","out":out}));
+        cli(&server, &[command, "r.docx", "-o", &oracle]);
+        assert_eq!(bytes(&server, &out), bytes(&server, &oracle));
+        refused(
+            &mut server,
+            &name,
+            json!({"file":"bad.docx","out":"bad-out.docx"}),
+            "INVALID_DOCX",
+        );
     }
+    server.eof();
 }
 #[test]
 fn mcp_tools_convert_cli_parity() {
-    let mut server=fixture();
-    for to in ["pdf","png","md","docx"] {
-        let out=format!("out.{to}"); let oracle=format!("cli.{to}");
-        let file=if to=="docx" {"a.md"} else {"a.docx"};
-        ok(&mut server,"docx_convert",json!({"file":file,"out":out,"to":to,"revisions":"word","datetime":DATE}));
-        cli(&server,&["convert",file,"-o",&oracle,"--revisions","word","--datetime",DATE]);
-        let (out,oracle)=if to=="png" {("out-page-01.png".to_string(),"cli-page-01.png".to_string())} else {(out,oracle)};
-        assert_eq!(bytes(&server,&out),bytes(&server,&oracle),"{to}");
+    let mut server = fixture();
+    for to in ["pdf", "png", "md", "docx"] {
+        let out = format!("out.{to}");
+        let oracle = format!("cli.{to}");
+        let file = if to == "docx" { "a.md" } else { "a.docx" };
+        let render = to == "pdf" || to == "png";
+        let mut args = json!({"file":file,"out":out,"to":to,"datetime":DATE});
+        if render {
+            args["revisions"] = json!("word");
+        }
+        ok(&mut server, "docx_convert", args);
+        let mut args = vec!["convert", file, "-o", &oracle, "--datetime", DATE];
+        if render {
+            args.extend(["--revisions", "word"]);
+        }
+        cli(&server, &args);
+        let (out, oracle) = if to == "png" {
+            ("out-page-01.png".to_string(), "cli-page-01.png".to_string())
+        } else {
+            (out, oracle)
+        };
+        assert_eq!(bytes(&server, &out), bytes(&server, &oracle), "{to}");
     }
-    refused(&mut server,"docx_convert",json!({"file":"bad.docx","out":"bad.pdf","to":"pdf"}),"INVALID_DOCX");
+    refused(
+        &mut server,
+        "docx_convert",
+        json!({"file":"bad.docx","out":"bad.pdf","to":"pdf"}),
+        "INVALID_DOCX",
+    );
+    server.eof();
 }
 #[test]
 fn mcp_tools_diff_cli_parity() {
-    let mut server=fixture();
-    let got=ok(&mut server,"docx_diff",json!({"old":"a.docx","new":"b.docx","datetime":DATE}));
-    assert_eq!(got["diff"].as_str().unwrap().as_bytes(),cli(&server,&["diff","a.docx","b.docx","--datetime",DATE]));
-    refused(&mut server,"docx_diff",json!({"old":"bad.docx","new":"b.docx"}),"INVALID_DOCX");
+    let mut server = fixture();
+    let got = ok(
+        &mut server,
+        "docx_diff",
+        json!({"old":"a.docx","new":"b.docx","datetime":DATE}),
+    );
+    assert_eq!(
+        got["diff"].as_str().unwrap().as_bytes(),
+        cli(&server, &["diff", "a.docx", "b.docx", "--datetime", DATE])
+    );
+    refused(
+        &mut server,
+        "docx_diff",
+        json!({"old":"bad.docx","new":"b.docx"}),
+        "INVALID_DOCX",
+    );
+    server.eof();
 }
 #[test]
 fn mcp_tools_capabilities_and_doctor_cli_parity() {
-    let mut server=Server::start();
-    for command in ["capabilities","doctor"] {
-        let name=format!("docx_{command}");
-        let got=ok(&mut server,&name,json!({}));
-        let expected:Value=serde_json::from_slice(&cli(&server,&[command,"--json"])).unwrap();
-        assert_eq!(got,expected);
-        refused(&mut server,&name,json!({"unexpected":true}),"INVALID_ARGUMENT");
+    let mut server = Server::start();
+    for command in ["capabilities", "doctor"] {
+        let name = format!("docx_{command}");
+        let got = ok(&mut server, &name, json!({}));
+        let expected: Value = serde_json::from_slice(&cli(&server, &[command, "--json"])).unwrap();
+        assert_eq!(got, expected);
+        refused(
+            &mut server,
+            &name,
+            json!({"unexpected":true}),
+            "INVALID_ARGUMENT",
+        );
     }
+    server.eof();
 }
 #[test]
 fn mcp_tools_consulting_letter_end_to_end() {
-    let mut server=Server::start();
-    for file in ["original.docx","revised.docx"] {
-        std::fs::copy(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/adoption/08-accept-reject").join(file),server._root.path().join(file)).unwrap();
+    let mut server = Server::start();
+    for file in ["original.docx", "revised.docx"] {
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("examples/adoption/08-accept-reject")
+                .join(file),
+            server._root.path().join(file),
+        )
+        .unwrap();
     }
-    ok(&mut server,"docx_compare",json!({"original":"original.docx","revised":"revised.docx","out":"redline.docx","datetime":DATE}));
-    cli(&server,&["compare","original.docx","revised.docx","-o","oracle.docx","--datetime",DATE]);
-    assert_eq!(bytes(&server,"redline.docx"),bytes(&server,"oracle.docx"));
-    let changes=ok(&mut server,"docx_changes",json!({"file":"redline.docx"}));
-    assert_eq!(changes,jsonl(&cli(&server,&["changes","redline.docx","--json"])));
-    ok(&mut server,"docx_accept",json!({"file":"redline.docx","out":"accepted.docx"}));
-    cli(&server,&["accept","redline.docx","-o","cli-accepted.docx"]);
-    assert_eq!(bytes(&server,"accepted.docx"),bytes(&server,"cli-accepted.docx"));
-    assert_eq!(ok(&mut server,"docx_validate",json!({"file":"accepted.docx"})),jsonl(&cli(&server,&["validate","accepted.docx","--json"])));
-    ok(&mut server,"docx_convert",json!({"file":"accepted.docx","out":"accepted.pdf","to":"pdf","revisions":"word"}));
-    cli(&server,&["convert","accepted.docx","-o","cli-accepted.pdf","--revisions","word"]);
-    assert_eq!(bytes(&server,"accepted.pdf"),bytes(&server,"cli-accepted.pdf"));
+    ok(
+        &mut server,
+        "docx_compare",
+        json!({"original":"original.docx","revised":"revised.docx","out":"redline.docx","datetime":DATE}),
+    );
+    cli(
+        &server,
+        &[
+            "compare",
+            "original.docx",
+            "revised.docx",
+            "-o",
+            "oracle.docx",
+            "--datetime",
+            DATE,
+        ],
+    );
+    assert_eq!(
+        bytes(&server, "redline.docx"),
+        bytes(&server, "oracle.docx")
+    );
+    let changes = ok(&mut server, "docx_changes", json!({"file":"redline.docx"}));
+    assert_eq!(
+        changes,
+        jsonl(&cli(&server, &["changes", "redline.docx", "--json"]))
+    );
+    ok(
+        &mut server,
+        "docx_accept",
+        json!({"file":"redline.docx","out":"accepted.docx"}),
+    );
+    cli(
+        &server,
+        &["accept", "redline.docx", "-o", "cli-accepted.docx"],
+    );
+    assert_eq!(
+        bytes(&server, "accepted.docx"),
+        bytes(&server, "cli-accepted.docx")
+    );
+    assert_eq!(
+        ok(
+            &mut server,
+            "docx_validate",
+            json!({"file":"accepted.docx"})
+        ),
+        jsonl(&cli(&server, &["validate", "accepted.docx", "--json"]))
+    );
+    ok(
+        &mut server,
+        "docx_convert",
+        json!({"file":"accepted.docx","out":"accepted.pdf","to":"pdf","revisions":"word"}),
+    );
+    cli(
+        &server,
+        &[
+            "convert",
+            "accepted.docx",
+            "-o",
+            "cli-accepted.pdf",
+            "--revisions",
+            "word",
+        ],
+    );
+    assert_eq!(
+        bytes(&server, "accepted.pdf"),
+        bytes(&server, "cli-accepted.pdf")
+    );
+    server.eof();
 }
 #[test]
 fn mcp_tools_comments_mutations_cli_parity() {
-    let mut server=fixture();
-    for (action,input,out,operation) in [
-        ("add","a.docx","comment.docx",json!({"kind":"comment","paragraph":"p0","find":"30","text":"Review"})),
-        ("reply","comment.docx","reply.docx",json!({"kind":"reply_comment","comment_id":"c0","text":"Agreed"})),
-        ("resolve","reply.docx","resolved.docx",json!({"kind":"resolve_comment","comment_id":"c0"})),
+    let mut server = fixture();
+    for (action, input, out, operation) in [
+        (
+            "add",
+            "a.docx",
+            "comment.docx",
+            json!({"kind":"comment","paragraph":"p0","find":"30","text":"Review"}),
+        ),
+        (
+            "reply",
+            "comment.docx",
+            "reply.docx",
+            json!({"kind":"reply_comment","comment_id":"c0","text":"Agreed"}),
+        ),
+        (
+            "resolve",
+            "reply.docx",
+            "resolved.docx",
+            json!({"kind":"resolve_comment","comment_id":"c0"}),
+        ),
     ] {
-        let mut args=json!({"file":input,"out":out,"action":action,"author":"Legal","datetime":DATE});
-        for (key,value) in operation.as_object().unwrap() { if key!="kind" {args[key]=value.clone();} }
-        ok(&mut server,"docx_comments",args);
-        let p=json!({"schema_version":1,"source_sha256":jubarte::inspect::source_sha256(&bytes(&server,input)),"author":"Legal","date":DATE,"existing_revisions":"keep","operations":[operation]});
-        std::fs::write(server._root.path().join("comment-plan.json"),p.to_string()).unwrap();
-        let oracle=format!("cli-{out}");
-        cli(&server,&["edit",input,"--plan","comment-plan.json","-o",&oracle]);
-        assert_eq!(bytes(&server,out),bytes(&server,&oracle));
+        let mut args =
+            json!({"file":input,"out":out,"action":action,"author":"Legal","datetime":DATE});
+        for (key, value) in operation.as_object().unwrap() {
+            if key != "kind" {
+                args[key] = value.clone();
+            }
+        }
+        ok(&mut server, "docx_comments", args);
+        let p = json!({"schema_version":1,"source_sha256":jubarte::inspect::source_sha256(&bytes(&server,input)),"author":"Legal","date":DATE,"existing_revisions":"keep","operations":[operation]});
+        std::fs::write(server._root.path().join("comment-plan.json"), p.to_string()).unwrap();
+        let oracle = format!("cli-{out}");
+        cli(
+            &server,
+            &["edit", input, "--plan", "comment-plan.json", "-o", &oracle],
+        );
+        assert_eq!(bytes(&server, out), bytes(&server, &oracle));
     }
-    let got=ok(&mut server,"docx_comments",json!({"file":"resolved.docx","action":"list"}));
-    assert_eq!(got,jsonl(&cli(&server,&["comments","resolved.docx","--json"])));
-    refused(&mut server,"docx_comments",json!({"file":"a.docx","action":"reply","out":"bad-comment.docx","author":"Legal","comment_id":"c999","text":"Reply"}),"UNKNOWN_COMMENT");
+    let got = ok(
+        &mut server,
+        "docx_comments",
+        json!({"file":"resolved.docx","action":"list"}),
+    );
+    assert_eq!(
+        got,
+        jsonl(&cli(&server, &["comments", "resolved.docx", "--json"]))
+    );
+    refused(
+        &mut server,
+        "docx_comments",
+        json!({"file":"a.docx","action":"reply","out":"bad-comment.docx","author":"Legal","comment_id":"c999","text":"Reply"}),
+        "UNKNOWN_COMMENT",
+    );
+    server.eof();
 }
 #[test]
 fn mcp_tools_font_index_is_never_written() {
-    let mut server=fixture();
-    ok(&mut server,"docx_doctor",json!({}));
-    ok(&mut server,"docx_read",json!({"file":"a.docx"}));
+    let mut server = fixture();
+    ok(&mut server, "docx_doctor", json!({}));
+    ok(&mut server, "docx_read", json!({"file":"a.docx"}));
     assert!(!server._root.path().join("font-index").exists());
+    server.eof();
 }
-#[cfg(not(feature="embedded-fonts"))]
+#[cfg(not(feature = "embedded-fonts"))]
 #[test]
 fn mcp_tools_slim_font_unavailable_writes_nothing() {
-    let mut server=fixture();
-    for to in ["pdf","png"] {
-        refused(&mut server,"docx_convert",json!({"file":"a.docx","out":format!("new/out.{to}"),"to":to}),"FONT_UNAVAILABLE");
+    let mut server = fixture();
+    for to in ["pdf", "png"] {
+        refused(
+            &mut server,
+            "docx_convert",
+            json!({"file":"a.docx","out":format!("new/out.{to}"),"to":to}),
+            "FONT_UNAVAILABLE",
+        );
         assert!(!server._root.path().join("new").exists());
     }
+    server.eof();
+}
+#[test]
+fn mcp_tools_custom_palette_cli_parity() {
+    let mut server = fixture();
+    cli(
+        &server,
+        &[
+            "compare",
+            "a.docx",
+            "b.docx",
+            "-o",
+            "tracked.docx",
+            "--datetime",
+            DATE,
+        ],
+    );
+    refused(
+        &mut server,
+        "docx_convert",
+        json!({"file":"tracked.docx","out":"missing.pdf","to":"pdf","revisions":"custom"}),
+        "INVALID_ARGUMENT",
+    );
+    let palette = "inserted=#00FF00:double-underline";
+    ok(
+        &mut server,
+        "docx_convert",
+        json!({"file":"tracked.docx","out":"custom.pdf","to":"pdf","revisions":"custom","revision_palette":palette}),
+    );
+    cli(
+        &server,
+        &[
+            "convert",
+            "tracked.docx",
+            "-o",
+            "cli-custom.pdf",
+            "--revisions",
+            "custom",
+            "--revision-palette",
+            palette,
+        ],
+    );
+    assert_eq!(
+        bytes(&server, "custom.pdf"),
+        bytes(&server, "cli-custom.pdf")
+    );
+    refused(
+        &mut server,
+        "docx_convert",
+        json!({"file":"tracked.docx","out":"bad.md","to":"md","revisions":"word"}),
+        "INVALID_ARGUMENT",
+    );
+    server.eof();
+}
+#[test]
+fn mcp_tools_null_plan_date_is_deterministic() {
+    let mut server = fixture();
+    let mut plan = plan(&server);
+    plan["date"] = Value::Null;
+    ok(
+        &mut server,
+        "docx_edit_plan",
+        json!({"file":"a.docx","out":"null-date.docx","plan":plan}),
+    );
+    plan["date"] = json!("1970-01-01T00:00:00Z");
+    std::fs::write(server._root.path().join("epoch.json"), plan.to_string()).unwrap();
+    cli(
+        &server,
+        &["edit", "a.docx", "--plan", "epoch.json", "-o", "epoch.docx"],
+    );
+    assert!(
+        bytes(&server, "null-date.docx") == bytes(&server, "epoch.docx"),
+        "null date must use the reproducible epoch"
+    );
+    server.eof();
+}
+#[test]
+fn mcp_tools_markdown_images_stay_confined_and_match_cli() {
+    use base64::Engine;
+    let mut server = fixture();
+    let png=base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==").unwrap();
+    std::fs::write(server._root.path().join("pixel.png"), png).unwrap();
+    std::fs::write(
+        server._root.path().join("image.md"),
+        "![pixel](pixel.png)\n",
+    )
+    .unwrap();
+    ok(
+        &mut server,
+        "docx_convert",
+        json!({"file":"image.md","out":"image.docx","to":"docx","datetime":DATE}),
+    );
+    cli(
+        &server,
+        &[
+            "convert",
+            "image.md",
+            "-o",
+            "cli-image.docx",
+            "--datetime",
+            DATE,
+        ],
+    );
+    assert!(
+        bytes(&server, "image.docx") == bytes(&server, "cli-image.docx"),
+        "local images must be loaded through Root"
+    );
+    std::fs::write(
+        server._root.path().join("escape.md"),
+        "![secret](../secret.png)\n",
+    )
+    .unwrap();
+    refused(
+        &mut server,
+        "docx_convert",
+        json!({"file":"escape.md","out":"escaped.docx","to":"docx"}),
+        "PATH_REFUSED",
+    );
+    assert!(!server._root.path().join("escaped.docx").exists());
+    server.eof();
+}
+#[test]
+fn mcp_tools_tracked_projections_match_cli() {
+    let mut server = fixture();
+    cli(
+        &server,
+        &[
+            "compare",
+            "a.docx",
+            "b.docx",
+            "-o",
+            "tracked.docx",
+            "--datetime",
+            DATE,
+        ],
+    );
+    for (view, track) in [
+        ("tracked", "all"),
+        ("clean", "accept"),
+        ("original", "reject"),
+    ] {
+        let got = ok(
+            &mut server,
+            "docx_read",
+            json!({"file":"tracked.docx","view":view}),
+        );
+        assert_eq!(
+            got["markdown"].as_str().unwrap().as_bytes(),
+            cli(&server, &["read", "tracked.docx", "--track-changes", track])
+        );
+        let out = format!("{track}.md");
+        let oracle = format!("cli-{out}");
+        ok(
+            &mut server,
+            "docx_convert",
+            json!({"file":"tracked.docx","to":"md","out":out,"track_changes":track}),
+        );
+        cli(
+            &server,
+            &[
+                "convert",
+                "tracked.docx",
+                "-o",
+                &oracle,
+                "--track-changes",
+                track,
+            ],
+        );
+        assert!(
+            bytes(&server, &out) == bytes(&server, &oracle),
+            "{track} conversion must keep the original hash and revision clauses"
+        );
+    }
+    server.eof();
+}
+#[test]
+fn mcp_tools_bad_datetime_writes_nothing() {
+    let mut server = fixture();
+    for (name, args) in [
+        (
+            "docx_compare",
+            json!({"original":"a.docx","revised":"b.docx","out":"date.docx","datetime":"nope"}),
+        ),
+        (
+            "docx_diff",
+            json!({"old":"a.docx","new":"b.docx","datetime":"nope"}),
+        ),
+        (
+            "docx_convert",
+            json!({"file":"a.md","out":"date.docx","to":"docx","datetime":"nope"}),
+        ),
+    ] {
+        refused(&mut server, name, args, "INVALID_ARGUMENT");
+    }
+    assert!(!server._root.path().join("date.docx").exists());
+    server.eof();
+}
+#[test]
+fn mcp_tools_png_existing_page_writes_nothing() {
+    let mut server = fixture();
+    std::fs::write(
+        server._root.path().join("long.md"),
+        "A paragraph for a multi-page document.\n\n".repeat(100),
+    )
+    .unwrap();
+    cli(
+        &server,
+        &["convert", "long.md", "-o", "long.docx", "--datetime", DATE],
+    );
+    std::fs::write(server._root.path().join("pages-page-02.png"), b"preserved").unwrap();
+    refused(
+        &mut server,
+        "docx_convert",
+        json!({"file":"long.docx","out":"pages.png","to":"png","dpi":20}),
+        "EXISTS",
+    );
+    assert!(!server._root.path().join("pages-page-01.png").exists());
+    assert_eq!(bytes(&server, "pages-page-02.png"), b"preserved");
+    server.eof();
+}
+#[test]
+fn mcp_tools_large_input_refused() {
+    let mut server = fixture();
+    std::fs::File::create(server._root.path().join("large.docx"))
+        .unwrap()
+        .set_len(512 * 1024 * 1024 + 1)
+        .unwrap();
+    refused(
+        &mut server,
+        "docx_read",
+        json!({"file":"large.docx"}),
+        "TOO_LARGE",
+    );
+    server.eof();
+}
+#[test]
+fn mcp_tools_markdown_to_markdown_cli_parity() {
+    let mut server = fixture();
+    ok(
+        &mut server,
+        "docx_convert",
+        json!({"file":"a.md","out":"copy.md","to":"md"}),
+    );
+    cli(&server, &["convert", "a.md", "-o", "cli-copy.md"]);
+    assert_eq!(bytes(&server, "copy.md"), bytes(&server, "cli-copy.md"));
+    server.eof();
+}
+#[test]
+fn mcp_tools_selected_ids_cli_parity() {
+    let mut server = fixture();
+    cli(
+        &server,
+        &[
+            "compare",
+            "a.docx",
+            "b.docx",
+            "-o",
+            "tracked.docx",
+            "--datetime",
+            DATE,
+        ],
+    );
+    let changes = ok(&mut server, "docx_changes", json!({"file":"tracked.docx"}));
+    let id = changes[0]["id"].as_str().unwrap();
+    for command in ["accept", "reject"] {
+        let out = format!("selected-{command}.docx");
+        let oracle = format!("cli-{out}");
+        ok(
+            &mut server,
+            &format!("docx_{command}"),
+            json!({"file":"tracked.docx","out":out,"ids":[id]}),
+        );
+        cli(
+            &server,
+            &[command, "tracked.docx", "-o", &oracle, "--id", id],
+        );
+        assert_eq!(bytes(&server, &out), bytes(&server, &oracle));
+    }
+    server.eof();
+}
+#[test]
+fn mcp_tools_schemas_require_tool_specific_data() {
+    let mut server = Server::start();
+    let list = server.request(&modern("tools/list", "2026-07-28"));
+    for tool in list["result"]["tools"].as_array().unwrap() {
+        let invalid = json!({"ok":true,"code":"OK","message":"Completed","data":{},"outputs":[],"warnings":[],"durability_uncertain":false});
+        assert!(
+            !jsonschema::validator_for(&tool["outputSchema"])
+                .unwrap()
+                .is_valid(&invalid),
+            "{} must describe success data",
+            tool["name"]
+        );
+    }
+    server.eof();
 }

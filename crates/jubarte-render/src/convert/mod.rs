@@ -107,7 +107,9 @@ use walk::*;
 use wrap::*;
 
 pub use diff_render::{DiffOptions, PageDiff, RenderDiff, diff_render};
-pub use font::{EMBEDDED_FONTS, FontReportEntry, FontStep, font_report_json};
+pub use font::{
+    EMBEDDED_FONTS, FontReportEntry, FontStep, disable_font_index_writes, font_report_json,
+};
 pub use font_doctor::{
     FontDoctor, FontStyle, ScriptFamily, SubstituteFamily, font_doctor, font_doctor_text,
 };

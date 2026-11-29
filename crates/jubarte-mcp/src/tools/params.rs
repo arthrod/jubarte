@@ -1,0 +1,128 @@
+// SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+//
+// SPDX-License-Identifier: Apache-2.0
+
+use rmcp::schemars;
+use serde_json::Value;
+
+macro_rules! input {
+    ($name:ident { $($fields:tt)* }) => {
+        #[derive(serde::Deserialize, schemars::JsonSchema)]
+        #[serde(deny_unknown_fields)]
+        #[schemars(crate = "rmcp::schemars")]
+        pub(super) struct $name { $($fields)* }
+    };
+}
+macro_rules! choices {
+    ($name:ident { $($variants:tt)* }) => {
+        #[derive(Default, Clone, Copy, serde::Deserialize, schemars::JsonSchema)]
+        #[serde(rename_all = "kebab-case")]
+        #[schemars(crate = "rmcp::schemars")]
+        pub(super) enum $name { $($variants)* }
+    };
+}
+choices!(View {
+    #[default]
+    Tracked,
+    Clean,
+    Original
+});
+choices!(Mode {
+    #[default]
+    Word,
+    WordWindows
+});
+choices!(Revisions {
+    #[default]
+    Conventional,
+    Word,
+    Custom
+});
+choices!(Format {
+    #[default]
+    Pdf,
+    Png,
+    Md,
+    Docx
+});
+choices!(Action {
+    #[default]
+    List,
+    Add,
+    Reply,
+    Resolve
+});
+choices!(Tracking {
+    #[default]
+    All,
+    Accept,
+    Reject
+});
+input!(Empty {});
+input!(File { pub file: String });
+input!(Read {
+    pub file: String,
+    #[serde(default)] pub view: View,
+    pub range: Option<String>,
+});
+input!(Plan {
+    pub file: String,
+    /// Inline edit-plan JSON, including its required source_sha256 guard.
+    pub plan: Value,
+    /// New redline DOCX path. Optional only for dry_run.
+    pub out: Option<String>,
+    #[serde(default)] pub dry_run: bool,
+});
+input!(Compare {
+    pub original: String,
+    pub revised: String,
+    pub out: String,
+    pub author: Option<String>,
+    /// Fixed epoch when omitted. Pass the same --datetime to the CLI for parity.
+    pub datetime: Option<String>,
+    #[serde(default)] pub mode: Mode,
+});
+input!(Resolve {
+    pub file: String,
+    pub out: String,
+    pub ids: Option<Vec<String>>,
+    pub all: Option<bool>,
+});
+input!(Comments {
+    pub file: String,
+    #[serde(default)] pub action: Action,
+    pub out: Option<String>,
+    pub author: Option<String>,
+    pub datetime: Option<String>,
+    pub paragraph: Option<String>,
+    pub find: Option<String>,
+    pub text: Option<String>,
+    pub comment_id: Option<String>,
+    pub done: Option<bool>,
+});
+input!(Convert {
+    pub file: String,
+    pub out: String,
+    pub to: Format,
+    pub revisions: Option<Revisions>,
+    pub revision_palette: Option<String>,
+    pub author: Option<String>,
+    pub datetime: Option<String>,
+    pub dpi: Option<u32>,
+    #[serde(default)] pub track_changes: Tracking,
+});
+input!(Diff {
+    pub old: String,
+    pub new: String,
+    pub author: Option<String>,
+    pub datetime: Option<String>,
+    pub columns: Option<usize>,
+});
+input!(Scrub {
+    pub file: String,
+    pub out: String,
+    pub author_alias: Option<String>,
+    #[serde(default)] pub rsids: bool,
+    #[serde(default)] pub docprops: bool,
+    #[serde(default)] pub comments: bool,
+});

@@ -1846,8 +1846,12 @@ dependencies = [
 name = "jubarte-mcp"
 version = "0.20.0"
 dependencies = [
+ "jubarte-doc",
  "jubarte-edit",
+ "jubarte-render",
  "rmcp",
+ "serde",
+ "serde_json",
  "tokio",
  "tokio-util",
 ]

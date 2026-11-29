@@ -10,6 +10,7 @@ use std::{
     borrow::Cow,
     io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use rmcp::{
@@ -29,10 +30,40 @@ pub struct ServeOptions {
 }
 
 struct Server {
-    _root: confinement::Root,
+    root: Arc<confinement::Root>,
 }
 
 impl ServerHandler for Server {
+    async fn list_tools(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        Ok(rmcp::model::ListToolsResult::with_all_items(
+            tools::catalog(),
+        ))
+    }
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        if !tools::catalog()
+            .iter()
+            .any(|tool| tool.name == request.name)
+        {
+            return Err(rmcp::ErrorData::invalid_params("unknown tool", None));
+        }
+        Ok(tools::call(
+            Arc::clone(&self.root),
+            request.name.into_owned(),
+            serde_json::Value::Object(request.arguments.unwrap_or_default()),
+            context.ct,
+        )
+        .await
+        .into())
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(
             ServerCapabilities::builder()
@@ -41,7 +72,7 @@ impl ServerHandler for Server {
                 .build(),
         )
         .with_server_info(Implementation::new("jubarte", env!("CARGO_PKG_VERSION")))
-        .with_instructions("Jubarte works with Word documents within the configured root. This server currently exposes empty tool and resource catalogs.")
+        .with_instructions("Jubarte works with Word documents within the configured root. Document tools publish only new root-relative outputs.")
     }
 
     // The SDK's discover and initialize handlers both use this list and get_info.
@@ -80,6 +111,7 @@ pub fn resolve_root(path: &Path) -> Result<PathBuf, Error> {
 /// to stderr. EOF is successful both during discovery and after initialization.
 pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
     let resolved = resolve_root(&opts.root)?;
+    jubarte_render::convert::disable_font_index_writes();
     let root = confinement::Root::open(&resolved).map_err(|error| {
         io::Error::new(
             error.kind(),
@@ -88,11 +120,14 @@ pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
     })?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
+        .thread_stack_size(8 * 1024 * 1024)
         .build()?;
     runtime.block_on(async move {
-        let service = match (Server { _root: root })
-            .serve(rmcp::transport::stdio())
-            .await
+        let service = match (Server {
+            root: Arc::new(root),
+        })
+        .serve(rmcp::transport::stdio())
+        .await
         {
             Ok(service) => service,
             Err(ServerInitializeError::ConnectionClosed(_)) => return Ok(()),
@@ -106,3 +141,5 @@ pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
 }
 
 pub mod confinement;
+
+mod tools;

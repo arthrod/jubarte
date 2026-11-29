@@ -3694,6 +3694,14 @@ fn sourced(picked: Vec<((bool, bool), SourcedBytes)>) -> SourcedFaces {
 /// instead of listing and opening every candidate in the system, Word and
 /// cloud-font folders; the full search runs only for a family the index
 /// does not hold or whose folders or files changed since.
+/// Permanently disable persistent font-index writes for this process.
+/// Call before serving confined requests; in-memory font caching stays enabled.
+pub fn disable_font_index_writes() {
+    FONT_INDEX_WRITES_DISABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+static FONT_INDEX_WRITES_DISABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 static FONT_INDEX: LazyLock<Mutex<FontIndex>> =
     LazyLock::new(|| Mutex::new(FontIndex::load(font_index_path())));
 
@@ -3843,6 +3851,9 @@ impl FontIndex {
     /// once, merged and capped, so it stays bounded however many processes
     /// append to it.
     fn persist(&self, key: &str) {
+        if FONT_INDEX_WRITES_DISABLED.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let Some(path) = self.path.as_deref() else {
             return;
         };

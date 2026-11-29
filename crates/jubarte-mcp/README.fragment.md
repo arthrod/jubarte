@@ -17,10 +17,71 @@ protocol `2026-07-28` with per-request metadata, and legacy `initialize` using
 `2025-11-25`. Standard output contains only newline-delimited JSON-RPC; closing
 standard input shuts down the server.
 
-This initial layer advertises empty tools and resources, with no prompts.
-Document operations, skills and UI resources belong to subsequent layers.
-Filesystem confinement is available to those tool handlers through the API below.
-The adapter does not depend on `jubarte-cli`.
+The adapter exposes the document tools below and empty resource catalogs, with
+no prompts. Skills and UI resources belong to subsequent layers. It calls only
+engine libraries, never `jubarte-cli`, child processes, or network services.
+
+## Document tools (Layer 4)
+
+All paths are strings relative to the configured root. Outputs must be new;
+there is no overwrite flag. The shared gate admits every tool before its engine
+work moves to `spawn_blocking`, carrying the permit until publication finishes.
+Request cancellation is checked before work, before staging, and before each
+commit. Cancelling synchronous engine work does not stop its thread.
+
+| Tool | Arguments | Result data |
+| --- | --- | --- |
+| `docx_read` | `file`, `view` (`tracked`, `clean`, `original`), `range` (CLI paragraph selection) | Markdown with p/r/c ids and source SHA-256 |
+| `docx_edit_plan` | `file`, inline `plan` with mandatory `source_sha256`, `out`, `dry_run` | Edit report; publishes the redline DOCX, or nothing for dry run |
+| `docx_compare` | `original`, `revised`, `out`, `author`, `datetime`, `mode` (`word`, `word-windows`) | New tracked DOCX path |
+| `docx_accept` | `file`, `out`, `ids` or `all` (all by default) | New accepted DOCX path |
+| `docx_reject` | `file`, `out`, `ids` or `all` (all by default) | New rejected DOCX path |
+| `docx_changes` | `file` | Logical change records, as CLI JSONL records in an array |
+| `docx_comments` | `file`, `action` (`list`, `add`, `reply`, `resolve`); mutations require `out`, `author`; optional `datetime`; add takes `paragraph`, `find`, `text`; reply takes `comment_id`, `text`; resolve takes `comment_id`, `done` | Comment records for list; new DOCX path for mutation |
+| `docx_validate` | `file` | Ring-1 findings; findings make the result an error |
+| `docx_convert` | `file`, `out`, `to` (`pdf`, `png`, `md`, `docx`), `track_changes` (`all`, `accept`, `reject`), `author`, `datetime`; render options `revisions`, `revision_palette`, `dpi` | Render report or new output path |
+| `docx_diff` | `old`, `new`, `author`, `datetime`, `columns` | CLI paragraph patch text |
+| `docx_scrub` | `file`, `out`, optional `author_alias`, `rsids`, `docprops`, `comments` | New scrubbed DOCX path; no selectors means scrub all metadata |
+| `docx_capabilities` | none | Engine capability manifest, identical to CLI `capabilities --json` |
+| `docx_doctor` | none | Render `font_doctor` report, identical to CLI `doctor --json` |
+
+`tools/list` gives JSON Schema 2020-12 input/output schemas and annotations.
+Every result has `structuredContent` and a text block containing the same JSON:
+`ok`, `code`, `message`, `data`, `outputs`, `warnings`, `durability_uncertain`.
+Success uses `OK`. Refusals use `isError: true`, with codes including
+`INVALID_ARGUMENT`, `INVALID_DOCX`, `STALE_SOURCE`, `FONT_UNAVAILABLE`,
+`PATH_REFUSED`, `EXISTS`, `TOO_LARGE`, `BUSY`, `CANCELLED`, and edit-engine codes.
+Unknown tools or malformed protocol envelopes use JSON-RPC errors.
+Publication failures retain committed paths, cleanup warnings, and durability
+uncertainty; never retry assuming an error means nothing was committed.
+
+Read, changes, validate, diff, capabilities and doctor advertise read-only.
+Comment listing is read-only, but the combined `docx_comments` descriptor must
+advertise `readOnlyHint: false` because its other actions publish files. All
+tools advertise `destructiveHint: false`, `openWorldHint: false`, and
+`idempotentHint: true`: repeated writes cannot overwrite an existing output.
+
+Dates omitted from compare/diff/conversion/comment mutation or an edit plan
+(including a null plan date) use `1970-01-01T00:00:00Z`. For byte comparisons,
+pass that same date explicitly to the CLI, whose default is the current time.
+Author defaults to `Jubarte` except comment mutations, which require an author.
+
+PNG output follows the CLI: `out: "pages.png"` publishes
+`pages-page-01.png`, etc., using document page numbers. All pages are staged
+before any commit; a pre-existing page refuses the set. Atomic no-clobber
+commits can still fail after earlier pages were published; the result records
+those paths. `revisions: "custom"` requires `revision_palette`, using the CLI
+palette syntax. Rendering flags are refused for Markdown/DOCX output.
+
+The full facade's `embedded-fonts` feature supplies embedded faces; the MCP
+crate itself does not enable them. Slim renders with no usable fonts return
+`FONT_UNAVAILABLE` before any output is staged. MCP startup permanently disables
+persistent font-index writes for its process via
+`jubarte_render::convert::disable_font_index_writes`; in-memory caching remains.
+Markdown conversion loads local image bytes through `Root::read`, decoding
+percent escapes before confinement. Escaping or unreadable images refuse the
+operation; URLs are never fetched. Embedded data/drawing payloads stay in memory.
+
 
 ## Confinement API (Layer 3)
 
