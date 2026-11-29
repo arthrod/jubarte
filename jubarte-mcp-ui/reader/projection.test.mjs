@@ -20,8 +20,8 @@ test("K154: text before a tracked paragraph mark keeps its identity and properti
   assert.ok(!paragraph.empty);
 });
 
-for (const spaces of ["", " ", "   "]) {
-  test(`K155: mark-only paragraph with ${spaces.length} spaces keeps properties off following text`, () => {
+for (const spaces of ["", " ", "   ", "<!-- note -->\n"]) {
+  test(`K155: mark-only paragraph with ${JSON.stringify(spaces)} before its mark keeps properties off following text`, () => {
     const result = parse(`<!-- p1 center, size 14pt -->\n${spaces}¶{r3 @A}\n\nAFTER`);
     assert.equal(result.metadata.changes.filter((c) => c.paragraphMark).length, 1);
     assert.equal(result.value.length, 2);

@@ -767,7 +767,8 @@ export function projectDialect(tree, critic, document) {
           c.paragraphMark &&
           c.sourceStart >= d.end &&
           c.sourceStart < nextStart &&
-          !words(document.body.slice(d.end, c.sourceStart)),
+          // An HTML comment between the directive and its mark is no text (CodeRabbit, #136).
+          !words(document.body.slice(d.end, c.sourceStart).replace(/<!--[\s\S]*?-->/g, "")),
       );
       if (mark) markOnly.set(d, mark);
     }
