@@ -20,3 +20,5 @@ tests/data/wml_main_schema.json text eol=lf
 # Embedded skill digests must be identical on every platform.
 skills/** text eol=lf
 crates/jubarte-mcp/skill/** text eol=lf
+# Wrappers are compared byte-for-byte by the Linux release gate.
+GEMINI.md text eol=lf

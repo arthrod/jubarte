@@ -245,13 +245,14 @@ def test_integration_git_attributes_pin_skill_text_to_lf():
             "skills/jubarte/SKILL.md",
             "skills/jubarte/references/commands.md",
             "skills/jubarte/references/example.txt",
+            "GEMINI.md",
         ],
         capture_output=True,
         text=True,
         check=True,
     )
     assert all(line.endswith(": eol: lf") for line in result.stdout.splitlines())
-    assert len(result.stdout.splitlines()) == 3
+    assert len(result.stdout.splitlines()) == 4
 
 
 @pytest.mark.parametrize("desktop", [False, True])

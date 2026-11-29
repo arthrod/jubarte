@@ -19,7 +19,7 @@ from check_skill_package import (
     Entry, FULL_ARCHIVE_BOUND, archive_content, archive_entries, check_entries, check_tree,
 )
 from gen_market_manifests import ROOT, TARGETS, VARIANTS, encode, generate, manifests, row_names, record_name
-from package_skill import check_binary, package_files
+from package_skill import check_binary, package_files, user_readme, gemini_context
 
 
 def artifact_names(version: str) -> set[str]:
@@ -104,6 +104,12 @@ def checked_wrapper(path: Path, files: dict[str, bytes], version: str, variant: 
     for name, content in expected_manifests.items():
         if payload.get(name) != content:
             raise ValueError(f"wrapper manifest differs: {path.name}/{name}")
+    expected_content = {'README.md': user_readme(variant, target, path.suffix == '.mcpb', version)}
+    if path.suffix != '.mcpb':
+        expected_content['GEMINI.md'] = gemini_context(ROOT)
+    for name, content in expected_content.items():
+        if payload.get(name) != content:
+            raise ValueError(f"wrapper content differs: {path.name}/{name}")
     allowed = set(expected_skill) | set(expected_manifests) | {'README.md'}
     if path.suffix != '.mcpb':
         allowed.add('GEMINI.md')

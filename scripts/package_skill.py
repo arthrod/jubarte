@@ -84,6 +84,10 @@ def user_readme(variant: str, target: str, desktop: bool, version: str) -> bytes
     ).encode()
 
 
+def gemini_context(root: Path) -> bytes:
+    return (root / "GEMINI.md").read_bytes()
+
+
 def stage_wrapper(
     root: Path,
     folder: Path,
@@ -116,7 +120,7 @@ def stage_wrapper(
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
         if not desktop:
-            (staging / "GEMINI.md").write_bytes((root / "GEMINI.md").read_bytes())
+            (staging / "GEMINI.md").write_bytes(gemini_context(root))
         (staging / "README.md").write_bytes(user_readme(variant, target, desktop, version))
         check_tree(staged, variant, archive)
         staging.rename(folder)

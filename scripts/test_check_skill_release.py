@@ -205,3 +205,25 @@ def test_integration_staged_wrapper_hash_names_the_uploaded_mcpb(dist):
             with zipfile.ZipFile(dist / plugin) as archive:
                 record = json.loads(archive.read('server.json'))
             assert record['packages'][0]['fileSha256'] == hashlib.sha256((dist / desktop).read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize('name', ['README.md', 'GEMINI.md'])
+def test_integration_changed_wrapper_instructions_are_refused(dist, name):
+    plugin = dist / row_names(VERSION, 'slim', 'macos-aarch64')[2]
+    rewrite_wrapper(plugin, lambda files: files.update({name: b'wrong version or install name'}))
+    with pytest.raises(ValueError, match='content'):
+        prepare(dist, VERSION)
+
+
+def test_integration_changed_desktop_readme_is_refused(dist):
+    desktop = dist / row_names(VERSION, 'slim', 'macos-aarch64')[1]
+    rewrite_wrapper(desktop, lambda files: files.update({'README.md': b'wrong install instructions'}))
+    import hashlib
+    plugin = dist / row_names(VERSION, 'slim', 'macos-aarch64')[2]
+    def refresh_hash(files):
+        record = json.loads(files['server.json'])
+        record['packages'][0]['fileSha256'] = hashlib.sha256(desktop.read_bytes()).hexdigest()
+        files['server.json'] = (json.dumps(record, indent=2) + '\n').encode()
+    rewrite_wrapper(plugin, refresh_hash)
+    with pytest.raises(ValueError, match='content'):
+        prepare(dist, VERSION)
