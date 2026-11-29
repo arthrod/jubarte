@@ -32,6 +32,14 @@ zip v8.0.0
 
 
 class Crates(unittest.TestCase):
+    def test_mcp_allows_only_sdk_runtime_dependencies(self):
+        tree = "tokio v1.0.0\nmio v1.0.0\nsocket2 v0.6.0\n"
+        self.assertEqual(check_no_network.network_crates(tree, "cli,mcp"), [])
+        self.assertEqual(check_no_network.network_crates(tree), ["mio", "socket2", "tokio"])
+        for name in ["reqwest", "rustls", "ureq", "hyper", "openssl"]:
+            self.assertEqual(check_no_network.network_crates(tree + f"{name} v1.0.0\n", "cli,mcp"), [name])
+
+
     def test_a_network_crate_is_found_at_any_depth_and_prefix(self) -> None:
         tree = "jubarte-redlines v0.17.0\n├── ureq v2.10.0\n│   └── rustls v0.23.1\n"
         self.assertEqual(check_no_network.network_crates(tree), ["rustls", "ureq"])
@@ -42,6 +50,20 @@ class Crates(unittest.TestCase):
 
 
 class Sources(unittest.TestCase):
+    def test_mcp_runtime_and_stdio_only(self):
+        safe = "tokio::runtime::Builder::new_current_thread();\ntokio::io::stdin();\ntokio::io::stdout();\n"
+        src = self.tree({"jubarte-mcp/src/lib.rs": safe})
+        self.assertEqual(check_no_network.network_uses(src), [])
+        other = self.tree({"jubarte-doc/src/lib.rs": safe})
+        self.assertEqual(len(check_no_network.network_uses(other)), 3)
+        for code in ["tokio::net::TcpStream", "tokio::net::UnixStream", "use tokio::{net};",
+                     "use tokio;", "tokio::runtime::Builder; reqwest::get(url)",
+                     "rustls::ClientConfig", "std::net::UdpSocket", "use hyper::Client", "openssl::ssl"]:
+            with self.subTest(code=code):
+                src = self.tree({"jubarte-mcp/src/lib.rs": code})
+                self.assertEqual(len(check_no_network.network_uses(src)), 1)
+
+
     def tree(self, files: dict[str, str]) -> Path:
         root = Path(tempfile.mkdtemp()) / "src"
         for name, text in files.items():
@@ -103,9 +125,10 @@ class Sources(unittest.TestCase):
 
 class Tree(unittest.TestCase):
     def test_every_shipped_feature_set_on_every_target(self) -> None:
+        self.assertIn("cli,mcp", check_no_network.FEATURE_SETS)
         commands = [check_no_network.tree_command(f) for f in check_no_network.FEATURE_SETS]
         self.assertTrue(all("--target" in c and "all" in c for c in commands))
-        self.assertEqual([c.count("--features") for c in commands], [0, 1, 1])
+        self.assertEqual([c.count("--features") for c in commands], [0, 1, 1, 1])
         self.assertNotIn("self-update", " ".join(check_no_network.FEATURE_SETS))
 
 

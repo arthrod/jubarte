@@ -195,7 +195,7 @@ class RegistryProbes(unittest.TestCase):
         step9 = text[text.index('say "9. crates.io"'):text.index('say "10.')]
         self.assertIn(".DS_Store", step9.split("publish_crates.sh")[0])
 
-    def test_a_local_publish_ships_all_nine_crates_through_the_resuming_script(self) -> None:
+    def test_a_local_publish_ships_all_ten_crates_through_the_resuming_script(self) -> None:
         # Plan T6.2: release.sh --local-publish and release.yml share one
         # per-crate publisher, which skips each crate crates.io holds.
         text = RELEASE_SH.read_text()
@@ -209,11 +209,11 @@ class RegistryProbes(unittest.TestCase):
 
     def test_the_checklist_names_every_new_crate_for_its_first_release(self) -> None:
         # crates.io takes a trusted publisher only for a crate that exists:
-        # the eight new crates' first release is published with a token.
+        # new crates' first release is published with a token.
         lines = [l for l in RELEASE_SH.read_text().splitlines() if "Trusted" in l]
         item = next((l for l in lines if "first release" in l), "")
         for name in ("jubarte-dom", "jubarte-opc", "jubarte-render", "jubarte-doc",
-                     "jubarte-markdown", "jubarte-edit", "jubarte-cli", "crates.io jubarte,"):
+                     "jubarte-markdown", "jubarte-edit", "jubarte-cli", "jubarte-mcp", "crates.io jubarte,"):
             self.assertIn(name, item)
         self.assertIn("--local-publish", item)
 

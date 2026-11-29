@@ -194,7 +194,7 @@ before|you|app lock: jubarte-app/src-tauri/Cargo.lock records jubarte-redlines @
 before|you|the app's checkout is in place: a clone of arthrod/jubarte-app at jubarte-app/ (this repository does not track it) or named by JUBARTE_APP_DIR, on main, in sync with its origin, clean, able to build the site (node_modules, public/fixtures) — step 13 deploys jubarte.pro from it|jubarte-app/scripts/release-engine.sh @V@ --engine-dir "$PWD" --preflight
 before|you|the App Store path is ready for the after-builds: the asc credentials exist (~/.appstoreconnect), the app's provisioning profiles are present and out of every commit (gitignored; if one ever reached a repository's history, accept it knowingly or rotate it), and App Store Connect holds no @V@ version record already used — Apple refuses a re-used number|ls jubarte-app/src-tauri/*.provisionprofile; (cd jubarte-app && ./scripts/asc-build-status.sh)
 before|you|Trusted publishers (#1642): crates.io jubarte-redlines, PyPI jubarte-docx (new in 0.19.0: register it as a pending publisher at https://pypi.org/manage/account/publishing/ before the tag), PyPI jubarte-redlines, npm jubarte-wasm and npm jubarte-redlines each trust owner jandira-tech, repository jubarte, workflow release.yml, environment release — release.yml publishes with no token. npm: each configuration must allow npm publish (one made after 2026-09-03 allows only npm stage publish unless that box is ticked, and a plain publish then fails E404), and a new configuration expires unless its first publish lands within two days — 0.13.0 never reached npm for this|npm trust list jubarte-wasm; npm trust list jubarte-redlines (both after npm login); npm trust github <package> --file release.yml --repo jandira-tech/jubarte --env release --allow-publish -y
-before|you|Trusted publishers for the split's first release: crates.io registers a trusted publisher only on a crate that exists, so the first release of each new crate — crates.io jubarte, jubarte-dom, jubarte-opc, jubarte-render, jubarte-doc, jubarte-markdown, jubarte-edit and jubarte-cli — is published from here with a token (--local-publish-crates; scripts/publish_crates.sh resumes past what is live). Then register owner jandira-tech, repository jubarte, workflow release.yml, environment release on each of the eight before the next release|scripts/release.sh @V@ <summaries> --local-publish; https://crates.io/crates/<crate>/settings (Trusted Publishing) for each of the eight
+before|you|Trusted publishers for the split's first release: crates.io registers a trusted publisher only on a crate that exists, so the first release of each new crate — crates.io jubarte, jubarte-dom, jubarte-opc, jubarte-render, jubarte-doc, jubarte-markdown, jubarte-edit, jubarte-cli and jubarte-mcp — is published from here with a token (--local-publish-crates; scripts/publish_crates.sh resumes past what is live). Then register owner jandira-tech, repository jubarte, workflow release.yml, environment release on each new crate before the next release|scripts/release.sh @V@ <summaries> --local-publish; https://crates.io/crates/<crate>/settings (Trusted Publishing) for each new crate
 before|you|Only with --local-publish: UV_PUBLISH_TOKEN is exported before the run (name only, never print it), crates.io and npm are logged in, and the owner is at the keyboard for npm's browser approval (2FA) — step 0 checks them only then|set -a; source <owner .env>; set +a; test -n "$UV_PUBLISH_TOKEN"; npm whoami
 before|you|Ring-2 validity ratchet: no NEW OpenXML validator keys vs tools/validity_baseline.tsv and no baselined stems not run; stage the legacy sources from corpus/word/pools/word_based_pairs.csv and verify renamed aliases via corpus/word/notices/RENAMED.csv (NEUROTIC_DOCX_BENCH, default ../neurotic_docx_bench); missing originals require recovery or maintainer-authorized re-blessing; an output the validator cannot even open needs a Word probe before it ships|python3 scripts/stage_ring2_sources.py .scratch/ring2_sources && scripts/redline-sweep.sh tests/corpus/bench/neurotic_docx_bench/corpus/word_based/centralized_mapping.csv .scratch/ring2_sources .scratch/ring2_sweep --validate (the 207-pair mapping the baseline is keyed on; restore dangling bench links with uv run bench fixtures download from the bench root, then rerun staging; then the --probe sweep for refusals)
 before|you|Ring-3 Word open probe, the macOS release gate before any crates.io publish: every redline the release ships opens in real Word — probe_fail=0; paths never under /tmp, stage them under .scratch/. A failure that Word's own redline of the pair shares (probe.log says which) is still a failure: only the owner waives it, and the summaries disclose it|NEUROTIC_DOCX_BENCH=../neurotic_docx_bench JUBARTE_BIN=<release binary> scripts/redline-sweep.sh release_info/sample_redline_@V@_*.csv ../neurotic_docx_bench .scratch/sweep_<date> --probe (Word only through the bench's word_pdf.py under its word_watchdog.sh, one Word job machine-wide; each failure is opened again alone, then Word's own redline of that pair; sweep.log names the binary; no pair generated is a failure)
@@ -386,7 +386,7 @@ crate_ver() { grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2; }
 
 # --- registry liveness probes (idempotent resume) -----------------------------
 # crates.io answers 403 to a request without a User-Agent.
-# All nine crates of the split (plan T6.2): the facade live while a crate
+# All ten crates of the split (plan T6.2): the facade live while a crate
 # it pins is missing is not a published release.
 crates_has()  { scripts/publish_crates.sh "$VER" --pending 2>/dev/null | tail -1 | grep -qx 'pending=0'; }
 # The project listing, not /pypi/<name>/<version>/json: PyPI's CDN keeps a
@@ -1405,9 +1405,9 @@ step "PyPI metadata complete for jubarte-docx and the jubarte-redlines shim"
 # A resumed run skips the dry run of a registry that already holds $VER:
 # npm refuses even a dry run over a published version.
 if crates_has; then
-  step "all nine crates $VER already on crates.io — dry run skipped"
+  step "all ten crates $VER already on crates.io — dry run skipped"
 else
-  # All nine crates, each verified from its tarball (plan T6.2).
+  # All ten crates, each verified from its tarball (plan T6.2).
   packaged scripts/publish_crates.sh "$VER" --dry-run
 fi
 if npm_has; then
@@ -1601,7 +1601,7 @@ check_now 8
 say "POINT OF NO RETURN"
 cat <<EOF
   About to push main + $TAG and publish:
-    crates.io  jubarte $VER and its eight crates
+    crates.io  jubarte $VER and its nine crates
     npm        jubarte-wasm $VER
     PyPI       jubarte-docx $VER and its jubarte-redlines shim
     GitHub     release $TAG (release.yml builds binaries + wheels)
@@ -1631,7 +1631,7 @@ say "9. crates.io"
 # =============================================================================
 
 if crates_has; then
-  step "all nine crates $VER already on crates.io — skipped"
+  step "all ten crates $VER already on crates.io — skipped"
 elif [ "$LOCAL_PUBLISH" = 1 ] || [ "$LOCAL_CRATES" = 1 ]; then
   # Finder litter under an include glob is "uncommitted" to cargo and stops
   # the publish (gitignored, so the clean-tree preflight never sees it).
@@ -1642,7 +1642,7 @@ elif [ "$LOCAL_PUBLISH" = 1 ] || [ "$LOCAL_CRATES" = 1 ]; then
     "jubarte-$VER/Cargo.toml" \
     | grep -F "\"$VER\" = \"$CRATES_SUMMARY\"" >/dev/null \
     || die "crates summary missing from the packaged manifest — not publishing"
-  # Nine crates in dependency order; each one crates.io already holds is
+  # Ten crates in dependency order; each one crates.io already holds is
   # skipped, so a rerun resumes a publish that stopped part way (T6.2).
   scripts/publish_crates.sh "$VER"
   step "cargo publish done for every crate (index lags ~1 min)"
@@ -1931,7 +1931,7 @@ docsrs_built() {
 
 ok=1
 check() { if eval "$2"; then step "ok — $1"; else echo "  ✗ $1" >&2; ok=0; fi; }
-check "crates.io  all nine crates $VER" "eventually crates_has"
+check "crates.io  all ten crates $VER" "eventually crates_has"
 check "npm        jubarte-wasm $VER" "eventually npm_has"
 check "npm        jubarte-redlines $VER" "eventually npm_cli_has"
 check "npm        releaseNotes.$VER shipped" npm_note

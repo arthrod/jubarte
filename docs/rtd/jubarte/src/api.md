@@ -17,3 +17,4 @@ SPDX-License-Identifier: Apache-2.0
   [`jubarte-markdown`](https://docs.rs/jubarte-markdown),
   [`jubarte-edit`](https://docs.rs/jubarte-edit),
   [`jubarte-cli`](https://docs.rs/jubarte-cli)
+  and [`jubarte-mcp`](https://docs.rs/jubarte-mcp) (feature `mcp`)

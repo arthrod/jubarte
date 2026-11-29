@@ -25,7 +25,7 @@ applied, so a plan applies whole or not at all.
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` → `jubarte`
+`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
 `jubarte-edit` sits on `jubarte-dom`, `jubarte-opc`, `jubarte-redlines`,
 `jubarte-doc` and `jubarte-markdown`, and on `jubarte-render` behind its

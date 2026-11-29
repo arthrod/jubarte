@@ -24,7 +24,7 @@ in `jubarte-opc`.
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` → `jubarte`
+`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
 `jubarte-dom` is the bottom layer. It depends on no other jubarte crate, and
 every jubarte crate depends on it.

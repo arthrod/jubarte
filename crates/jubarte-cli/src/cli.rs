@@ -1041,6 +1041,13 @@ impl std::ops::Deref for Cli {
 #[derive(clap::Subcommand, Debug, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "command", content = "args")]
 pub enum Command {
+    /// Serve the Model Context Protocol over standard input and output.
+    #[cfg(feature = "mcp")]
+    Mcp {
+        /// Existing absolute directory available to the server.
+        #[arg(long, value_name = "DIR")]
+        root: PathBuf,
+    },
     /// Internal dispatch for the typed `edit ACTION` grammar.
     #[command(name = "__edit-v2", hide = true, bin_name = "jubarte edit")]
     #[serde(rename = "edit")]

@@ -20,6 +20,7 @@ repository with mdBook:
 | `jubarte-markdown` | `docs/rtd/jubarte-markdown/` | `docs/rtd/jubarte-markdown/.readthedocs.yaml` | `https://jubarte.readthedocs.io/projects/jubarte-markdown/en/latest/` |
 | `jubarte-edit` | `docs/rtd/jubarte-edit/` | `docs/rtd/jubarte-edit/.readthedocs.yaml` | `https://jubarte.readthedocs.io/projects/jubarte-edit/en/latest/` |
 | `jubarte-cli` | `docs/rtd/jubarte-cli/` | `docs/rtd/jubarte-cli/.readthedocs.yaml` | `https://jubarte.readthedocs.io/projects/jubarte-cli/en/latest/` |
+| `jubarte-mcp` | `docs/rtd/jubarte-mcp/` | `docs/rtd/jubarte-mcp/.readthedocs.yaml` | `https://jubarte.readthedocs.io/projects/jubarte-mcp/en/latest/` |
 
 `shared/` holds pages every book includes (the layer table). It is not a
 project.
@@ -92,11 +93,11 @@ green build before adding the rest.
    `docs/rtd/jubarte/.readthedocs.yaml`. Save.
 4. Build `latest` and open `https://jubarte.readthedocs.io/en/latest/`.
 
-### 3. Create the eight crate projects
+### 3. Create the nine crate projects
 
 For each crate, in this order: `jubarte-dom`, `jubarte-opc`,
 `jubarte-redlines`, `jubarte-render`, `jubarte-doc`, `jubarte-markdown`,
-`jubarte-edit`, `jubarte-cli`:
+`jubarte-edit`, `jubarte-cli`, `jubarte-mcp`:
 
 1. **Add project** again, the same repository (if the list hides a
    repository that is already imported, use **Configure manually** with the
@@ -124,7 +125,7 @@ search on `jubarte` includes the crates.
 
 ### 5. Webhook (only without the GitHub App)
 
-If a project was imported without the GitHub App, each of the nine projects
+If a project was imported without the GitHub App, each of the ten projects
 needs its own webhook:
 
 1. In the project: **Settings** → **Integrations** → **Add integration** →
@@ -141,6 +142,6 @@ needs its own webhook:
 
 When the repository moves from its current name to `jandira-tech/jubarte`
 (change `[workspace.package] repository` in `Cargo.toml` in the same PR),
-the GitHub App follows the rename. In each of the nine projects, update the
+the GitHub App follows the rename. In each of the ten projects, update the
 repository URL under **Settings** if it still shows the old one. The books
 pick the new URL up from `Cargo.toml` on their next build.

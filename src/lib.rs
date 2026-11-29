@@ -98,6 +98,7 @@
 #[cfg(feature = "cli")]
 #[doc(inline)]
 pub use jubarte_cli::cli;
+
 #[doc(inline)]
 pub use jubarte_doc::append;
 #[doc(inline)]
@@ -115,6 +116,9 @@ pub use jubarte_doc::debug;
 /// Machine-readable manifest of what this build can do.
 #[doc(inline)]
 pub use jubarte_edit::capabilities;
+/// The optional stdio Model Context Protocol adapter.
+#[cfg(feature = "mcp")]
+pub use jubarte_mcp as mcp;
 #[doc(inline)]
 pub use jubarte_opc::admission;
 /// Custom XML and built-in data stores shared by the OPC layer.

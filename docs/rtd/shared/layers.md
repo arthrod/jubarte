@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
 SPDX-License-Identifier: Apache-2.0
 -->
 
-The workspace publishes nine crates at one version; each pins the others it
+The workspace publishes ten crates at one version; each pins the others it
 uses exactly (`=`), so they always move together. Each layer reaches only
 downward:
 
@@ -18,4 +18,7 @@ downward:
 | 4 | [`jubarte-markdown`](https://jubarte.readthedocs.io/projects/jubarte-markdown/en/latest/) | Markdown in and out, CriticMarkup, Word 97-2003 `.doc` reading | dom, opc, redlines, doc; render (feature `render`) |
 | 4 | [`jubarte-edit`](https://jubarte.readthedocs.io/projects/jubarte-edit/en/latest/) | edit plans written as tracked changes, text diffs, capabilities, publication | dom, opc, redlines, doc, markdown; render (feature `render`) |
 | 5 | [`jubarte-cli`](https://jubarte.readthedocs.io/projects/jubarte-cli/en/latest/) | the clap command line and `self-update` | every crate above |
+| 5 | [`jubarte-mcp`](https://docs.rs/jubarte-mcp) | opt-in stdio MCP adapter | no workspace dependencies yet; never cli |
 | 6 | [`jubarte`](https://jubarte.readthedocs.io/en/latest/) | the facade: every module under `jubarte::`, and the `jubarte` binary | every crate above |
+
+The CLI and MCP adapters are peers: neither may depend on the other.

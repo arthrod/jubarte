@@ -164,3 +164,11 @@ allow-build-scripts = [
 [[bans.build.bypass]]
 name = "jubarte-cli"
 build-script = "972aa1b636718062956763ba6925986e236eb4adb67ba1b8e7c0dcc5dc94f506"
+
+# rmcp 3.12.0's script configures hooks only when its upstream workspace has
+# both .git and .githooks at the manifest directory's grandparent
+# (<registry>/src for registry packages). Neither exists there, so published
+# dependency builds do nothing. Re-audit if the hash or directory layout changes.
+[[bans.build.bypass]]
+name = "rmcp"
+build-script = "31b905abf91292bab290271e993e347e06a1944e6305f742f69dbd01e6b89349"
