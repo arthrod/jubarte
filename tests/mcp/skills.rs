@@ -22,7 +22,9 @@ fn digest(bytes: &[u8]) -> String {
 fn files(root: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(root: &Path, dir: &Path, result: &mut BTreeMap<String, Vec<u8>>) {
         for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
+            let entry = entry.unwrap();
+            assert!(!entry.file_type().unwrap().is_symlink(), "skill symlink");
+            let path = entry.path();
             if path.is_dir() {
                 walk(root, &path, result);
             } else {

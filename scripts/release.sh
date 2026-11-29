@@ -1334,6 +1334,7 @@ if [ "$SKIP_GATES" = 0 ]; then
   # lists it
   "${py312[@]}" scripts/test_sync_license_files.py
   "${py312[@]}" scripts/sync_license_files.py --check >/dev/null
+  "${py312[@]}" scripts/sync_skill.py --check >/dev/null
   step "fmt / clippy / tests / docs / sweep-units / pytest / licences all green"
 else
   say "5. Gates — SKIPPED (--skip-gates)"
