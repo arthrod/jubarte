@@ -90,7 +90,7 @@ export function resolvePageGeometry(result = {}) {
     } else for (const side of SIDES) margin(side, value);
   };
   if (typeof raw === "string") {
-    // The engine appends revision metadata after the live page setup.
+    // A tracked change follows the current setup: `; was: <earlier>; fmt <tags>` (#132).
     for (const clause of raw
       .split(";")[0]
       .split(",")
