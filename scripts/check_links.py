@@ -37,6 +37,8 @@ SKIP_PREFIXES = (
     "CHANGELOG.md",
     # Review memos pinned by hash in package-manifest.json.
     "docs/design/cli-v2/evidence/",
+    # Vendored upstream sources; their READMEs link upstream's docs (#305).
+    "jubarte-mcp-ui/reader/vendor/",
 )
 
 LINK = re.compile(r"(?<!\!)\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
