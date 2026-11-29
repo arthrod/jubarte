@@ -232,6 +232,36 @@ fn mcp_confinement_cancelled_edit_publishes_nothing() {
     assert_eq!(sandbox.digest(), before);
 }
 
+#[test]
+fn mcp_confinement_cancelled_nested_output_removes_only_created_parents() {
+    let sandbox = Sandbox::new();
+    let root = Root::open(&sandbox.root).unwrap();
+    let token = CancellationToken::new();
+    token.cancel();
+    let pending = root.prepare_new("cancelled/a/b/out.docx", b"bytes").unwrap();
+    assert!(pending.commit(&token).is_err());
+    assert_eq!(fs::read_dir(&sandbox.root).unwrap().count(), 0);
+    fs::create_dir(sandbox.root.join("existing")).unwrap();
+    drop(root.prepare_new("existing/a/b/out.docx", b"bytes").unwrap());
+    assert!(sandbox.root.join("existing").is_dir());
+    assert_eq!(fs::read_dir(sandbox.root.join("existing")).unwrap().count(), 0);
+    root.publish_new("existing/a/b/saved", b"bytes", &CancellationToken::new()).unwrap();
+    assert_eq!(root.read("existing/a/b/saved").unwrap(), b"bytes");
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_confinement_cancelled_parent_replacement_is_preserved() {
+    let sandbox = Sandbox::new();
+    let root = Root::open(&sandbox.root).unwrap();
+    let pending = root.prepare_new("new/a/out", b"bytes").unwrap();
+    fs::rename(sandbox.root.join("new"), sandbox.root.join("owned")).unwrap();
+    fs::create_dir(sandbox.root.join("new")).unwrap();
+    drop(pending);
+    assert!(sandbox.root.join("new").is_dir(), "foreign empty parent removed");
+    assert!(!sandbox.root.join("owned").exists(), "owned chain leaked");
+}
+
 #[cfg(unix)]
 #[test]
 fn mcp_confinement_symlink_swap_between_check_and_commit() {

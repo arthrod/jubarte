@@ -362,6 +362,22 @@ struct FsBackend<'a> {
     #[cfg(test)]
     fail_cleanup: bool,
 }
+/// Own only directories whose creation succeeded in this job. Held handles
+/// identify them even if a name is replaced. Drop deepest-first, after all
+/// staged handles have closed (Windows denies deletion of open directories).
+#[derive(Default)]
+struct CreatedDirs(Vec<cap_std::fs::Dir>);
+
+impl Drop for CreatedDirs {
+    fn drop(&mut self) {
+        while let Some(dir) = self.0.pop() {
+            // Nonempty means a committed output or another writer now owns
+            // content here. Never recurse or delete that content.
+            let _ = dir.remove_open_dir();
+        }
+    }
+}
+
 /// Verified bytes held in private staging beside an authorized local output.
 /// Dropping an uncommitted file removes its staging directory best effort.
 pub struct StagedFile {
@@ -374,6 +390,8 @@ pub struct StagedFile {
     overwrite: bool,
     #[cfg(test)]
     fail_cleanup: bool,
+    // Must drop after parent, scratch and file.
+    _created: CreatedDirs,
 }
 impl StagedFile {
     /// Write, flush, sync and verify bytes without changing the destination.
@@ -584,16 +602,22 @@ impl Backend for FsBackend<'_> {
             .file_name()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "output has no filename"))?
             .to_os_string();
+        let mut created = CreatedDirs::default();
         let parent = if let Some(root) = self.root {
             let mut dir = root.try_clone()?;
             for component in parent.components() {
                 if let std::path::Component::Normal(name) = component {
-                    match dir.create_dir(name) {
-                        Ok(()) => sync_directory_handle(&dir)?,
-                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
+                    let made = match dir.create_dir(name) {
+                        Ok(()) => true,
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => false,
                         Err(e) => return Err(e),
+                    };
+                    let child = dir.open_dir(name)?;
+                    if made {
+                        created.0.push(child.try_clone()?);
+                        sync_directory_handle(&dir)?;
                     }
-                    dir = dir.open_dir(name)?;
+                    dir = child;
                 }
             }
             dir
@@ -656,6 +680,7 @@ impl Backend for FsBackend<'_> {
             overwrite: self.overwrite,
             #[cfg(test)]
             fail_cleanup: self.fail_cleanup,
+            _created: created,
         };
         staged.file = Some(
             staged
