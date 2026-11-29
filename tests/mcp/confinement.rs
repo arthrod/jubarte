@@ -549,3 +549,7 @@ fn mcp_confinement_dependencies_use_workspace_versions() {
     }
 }
 
+
+#[cfg(windows)]
+#[path = "confinement_windows.rs"]
+mod windows;

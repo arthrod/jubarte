@@ -71,7 +71,13 @@ These are filesystem capabilities, not an OS process sandbox. The trusted
 root and private staging must not be controlled by an attacker with the
 server's own OS credentials. Reads preflight known devices and check the
 opened handle again; Unix nonblocking opens prevent raced FIFOs from hanging.
-Linux and Windows require their own platform verification.
+The Windows escape matrix in `tests/mcp/confinement_windows.rs` covers directory
+and file reparse points, hard links, namespace/device names, publication races,
+and swaps of roots, parents, staging and inputs. Windows may refuse directory
+renames while handles are open; those tests assert either refusal or confinement.
+The Windows runner must allow `symlink_dir`/`symlink_file` creation. Runtime
+verification on Windows and Linux belongs to the layer-8 CI jobs; cross-checking
+these tests on macOS is not runtime evidence.
 
 Startup and transport errors returned to the CLI are printed to stderr. The
 crate deliberately installs no tracing subscriber: rmcp's tracing events are
