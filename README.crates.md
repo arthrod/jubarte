@@ -1216,3 +1216,4 @@ also be a dependency on its own.
 - [`jubarte-markdown`](https://crates.io/crates/jubarte-markdown) · [docs.rs](https://docs.rs/jubarte-markdown) · [guide](https://jubarte.readthedocs.io/projects/jubarte-markdown/en/latest/)
 - [`jubarte-edit`](https://crates.io/crates/jubarte-edit) · [docs.rs](https://docs.rs/jubarte-edit) · [guide](https://jubarte.readthedocs.io/projects/jubarte-edit/en/latest/)
 - [`jubarte-cli`](https://crates.io/crates/jubarte-cli) · [docs.rs](https://docs.rs/jubarte-cli) · [guide](https://jubarte.readthedocs.io/projects/jubarte-cli/en/latest/)
+- [`jubarte-mcp`](https://crates.io/crates/jubarte-mcp) · [docs.rs](https://docs.rs/jubarte-mcp) · [guide](https://jubarte.readthedocs.io/projects/jubarte-mcp/en/latest/)

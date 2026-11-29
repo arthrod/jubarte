@@ -11,6 +11,7 @@ The `jubarte` crate's features, from its `Cargo.toml`:
 | Feature | Default | Adds |
 |---|---|---|
 | `cli` | yes | the `jubarte` binary and `jubarte::cli` (clap); turns on jubarte-cli's `render` |
+| `mcp` | no | the stdio MCP adapter and `jubarte mcp`; enables `cli` |
 | `fast-alloc` | yes | the mimalloc global allocator, installed by the binary only |
 | `self-update` | yes | `jubarte self-update` and `jubarte::update` |
 | `perf-profile` | no | compiled-out stage counters and timers, forwarded to every crate that has them; diagnostic only, never for timing claims |

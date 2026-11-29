@@ -35,7 +35,7 @@ The names used at each boundary are intentional:
 - PyPI (since 0.19.0): `jubarte-docx`, imported as `jubarte`, with the
   `jubarte` command; `jubarte-redlines` is its pure-Python compatibility
   shim (`jubarte-python/compat`)
-- Cargo workspace (since 0.19.0): nine crates published together at one
+- Cargo workspace (since 0.19.0): ten crates published together at one
   version.
   - `jubarte` (repository root: `src/lib.rs` and `src/bin/` only): the
     facade library that re-exports the whole suite under `jubarte::`, and
@@ -53,6 +53,7 @@ The names used at each boundary are intentional:
   - `crates/jubarte-edit`: edit plans, text diffs, capabilities and
     publication.
   - `crates/jubarte-cli`: the clap command line and `self-update`.
+  - `crates/jubarte-mcp`: the opt-in stdio MCP adapter, a peer of the CLI.
 - benchmark native vendor/method: `jubarte-rust`
 - benchmark WASM adapter: `jubarte-wasm`
 

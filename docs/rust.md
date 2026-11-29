@@ -64,8 +64,9 @@ Depend on a single crate only when you want its part alone.
 | `jubarte-markdown` (`jubarte_markdown`) | `markdown` reader and writer, `legacy_doc` |
 | `jubarte-edit` (`jubarte_edit`) | `edit`, `text_diff`, `expect`, `capabilities`, `publication` |
 | `jubarte-cli` (`jubarte_cli`) | the clap command line and `self-update` |
+| `jubarte-mcp` (`jubarte_mcp`) | opt-in stdio MCP adapter (`mcp` feature) |
 
-All nine share one version and pin each other exactly. Migrating from 0.18:
+All ten share one version and pin each other exactly. Migrating from 0.18:
 replace `jubarte-redlines = "0.18"` with `jubarte = "0.19"`; `use jubarte::…`
 paths stay as they were.
 
