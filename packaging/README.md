@@ -149,3 +149,24 @@ command and direct MCP configuration. This maintainer guide stays in the
 repository. Pack Desktop bundles only from `--mcpb-dir`: that separate stage
 contains `manifest.json`, `README.md` and `skills/jubarte/`, without Claude
 Code/Codex/Registry/Gemini manifests or Gemini context.
+
+## MCP Registry organization publishing
+
+The generated `io.github.jandira-tech/*` names use a GitHub organization
+namespace. Release automation must authenticate with GitHub Actions OIDC
+from a repository in that organization. Do not use the interactive
+`mcp-publisher login github` device flow for an organization: the Registry
+authentication documentation says it cannot verify organization membership
+through that flow (registry issue #1468).
+
+If OIDC is unavailable, the documented alternative is
+`mcp-publisher login github --token <PAT>` with `read:org` scope and the
+appropriate organization access. Supply the token through the release
+system's secret mechanism, never in committed files or logs. Prefer OIDC.
+
+A DNS-verified `pro.jubarte/*` namespace is an alternative if organization
+authentication cannot be arranged. That changes the published identity:
+prove control of jubarte.pro, update the generator and manifests, and verify
+the release credentials before publishing. This task performs no login or
+publication. These requirements come from the saved review; the live
+Registry documentation was not refreshed during this offline packaging fix.
