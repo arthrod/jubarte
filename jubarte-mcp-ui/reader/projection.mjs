@@ -30,11 +30,21 @@ export function projectDialect(tree, critic, document){
  const sentinelPositions=new Set(critic.sentinelPositions||[]);
  const sourceOffset=p=>critic.sourceMap?.[p]??p;
  const range=(s,e)=>({start:s,end:e,sourceStart:sourceOffset(s),sourceEnd:sourceOffset(e)});
- const changesAt=p=>changes.filter(r=>r.start<=p&&p<r.end);
- const highlightsAt=p=>highlights.filter(r=>r.start<=p&&p<r.end);
+ // The ranges covering a position change only at a range's start or end, so
+ // they are found once per segment between those boundaries (binary search),
+ // not by scanning every range for every character.
+ // Segment k holds the positions with exactly k boundaries at or before them;
+ // a range [start, end) covers segments idx(start)+1 to idx(end), filled in
+ // the ranges' own order so each answer matches a filter over the list.
+ const coverIndex=list=>{const cuts=[...new Set(list.flatMap(r=>[r.start,r.end]))].sort((a,b)=>a-b);const idx=new Map(cuts.map((c,i)=>[c,i]));const segments=Array.from({length:cuts.length+1},()=>[]);
+  for(const r of list){if(!(r.start<r.end))continue;for(let k=idx.get(r.start)+1;k<=idx.get(r.end);k++)segments[k].push(r)}
+  return p=>{let lo=0,hi=cuts.length;while(lo<hi){const mid=(lo+hi)>>1;if(cuts[mid]<=p)lo=mid+1;else hi=mid}return segments[lo].slice()}};
+ const changesAt=coverIndex(changes);
+ const highlightsAt=coverIndex(highlights);
+ const commentsAt=coverIndex(comments.filter(r=>r.start<r.end));
  function marksAt(p){const result={};const cs=changesAt(p);if(cs.length){result.criticChanges=cs;result[cs.at(-1).kind==='deletion'?'criticDeletion':'criticInsertion']=true}
   const hs=highlightsAt(p);if(hs.length){result.criticHighlight=true;result.criticHighlights=hs}
-  const commentsHere=comments.filter(r=>r.start<r.end&&r.start<=p&&p<r.end);if(commentsHere.length){result.commentAnchor=true;result.comments=commentsHere}return result;
+  const commentsHere=commentsAt(p);if(commentsHere.length){result.commentAnchor=true;result.comments=commentsHere}return result;
  }
  function leaves(value,start,raw=value,base={}){
   const map=textMap(raw,value,start);const result=[];
