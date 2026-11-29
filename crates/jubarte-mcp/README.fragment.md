@@ -40,7 +40,7 @@ commit. Cancelling synchronous engine work does not stop its thread.
 | `docx_accept` | `file`, `out`, `ids` or `all` (all by default) | New accepted DOCX path |
 | `docx_reject` | `file`, `out`, `ids` or `all` (all by default) | New rejected DOCX path |
 | `docx_changes` | `file`, optional `author` array of exact names (repeatable CLI `--author`; empty selects all) | Logical change records, as CLI JSONL records in an array |
-| `docx_comments` | `file`, `action` (`list`, `add`, `reply`, `resolve`); list takes optional `author` and `latest` (last matching comment per thread, like CLI `--latest`); mutations require `out`, `author`; optional `datetime`; add takes `paragraph`, `find`, `text`; reply takes `comment_id`, `text`; resolve takes `comment_id`, `done` | Comment records for list; new DOCX path for mutation |
+| `docx_comments` | `file`, `action` (`list`, `add`, `reply`, `resolve`); list takes optional `author` and `latest` (last matching comment per thread, like CLI `--latest`); mutations require `out`, `author`; optional `datetime`; add takes `paragraph`, `find`, `text`; reply takes `comment_id`, `text`; resolve takes `comment_id`, `done`; `comment_id` accepts listing `ref` (`cN`), numeric `id` or its string, normalized to `cN` | Comment records (including required `ref`) for list; new DOCX path for mutation |
 | `docx_validate` | `file` | Ring-1 findings; findings make the result an error |
 | `docx_convert` | `file`, `out`, `to` (`pdf`, `png`, `md`, `docx`), `track_changes` (`all`, `accept`, `reject`), `author`, `datetime`; render options `revisions`, `revision_palette`, `dpi` | Render report or new output path |
 | `docx_diff` | `old`, `new`, `author`, `datetime`, `columns` | CLI paragraph patch text |

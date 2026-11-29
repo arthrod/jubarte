@@ -93,6 +93,23 @@ input!(Resolve {
     pub ids: Option<Vec<String>>,
     pub all: Option<bool>,
 });
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+#[schemars(crate = "rmcp::schemars")]
+pub(super) enum CommentId {
+    Ref(String),
+    Id(u32),
+}
+impl CommentId {
+    pub(super) fn normalized(&self) -> String {
+        match self {
+            Self::Id(id) => format!("c{id}"),
+            Self::Ref(value) => value
+                .parse::<u32>()
+                .map_or_else(|_| value.clone(), |id| format!("c{id}")),
+        }
+    }
+}
 input!(Comments {
     pub file: String,
     #[serde(default)] pub action: Action,
@@ -103,7 +120,8 @@ input!(Comments {
     pub paragraph: Option<String>,
     pub find: Option<String>,
     pub text: Option<String>,
-    pub comment_id: Option<String>,
+    /// Listing ref (cN), numeric id, or numeric id string; normalized to cN.
+    pub comment_id: Option<CommentId>,
     pub done: Option<bool>,
 });
 input!(Convert {

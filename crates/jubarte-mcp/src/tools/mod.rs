@@ -55,7 +55,7 @@ pub(crate) fn catalog() -> Vec<Tool> {
         ),
         tool::<Comments>(
             "docx_comments",
-            "List comments (read-only) with optional author and latest (last matching comment per thread), or add, reply and resolve into a new output. Mutations require author.",
+            "List comments (read-only) with optional author and latest (last matching comment per thread), or add, reply and resolve into a new output. Mutations require author; comment_id accepts the listing ref (cN), numeric id, or numeric string, normalized to cN.",
             false,
         ),
         tool::<File>(
@@ -141,7 +141,7 @@ fn success_schema(name: &str) -> Value {
             json!({"type":"object","required":["dry_run","report"],"properties":{"dry_run":{"type":"boolean"},"report":{"type":"object"}}})
         }
         "docx_changes" => records(&["id", "kind", "author"]),
-        "docx_comments" => json!({"anyOf":[path,records(&["id","text","author","done"])]}),
+        "docx_comments" => json!({"anyOf":[path,records(&["id","ref","text","author","done"])]}),
         "docx_validate" => records(&["code", "message", "severity", "part", "location"]),
         "docx_diff" => {
             json!({"type":"object","required":["diff"],"properties":{"diff":{"type":"string"}}})
@@ -584,15 +584,16 @@ fn comments(read: &impl Fn(&str) -> Result<Vec<u8>>, p: &Comments) -> Result<Wor
     }
     let out = required(p.out.as_deref(), "out")?;
     let author = required(p.author.as_deref(), "author")?;
+    let comment_id = p.comment_id.as_ref().map(CommentId::normalized);
     let operation = match p.action {
         Action::Add => {
             json!({"kind":"comment","paragraph":required(p.paragraph.as_deref(),"paragraph")?,"find":p.find,"text":required(p.text.as_deref(),"text")?})
         }
         Action::Reply => {
-            json!({"kind":"reply_comment","comment_id":required(p.comment_id.as_deref(),"comment_id")?,"text":required(p.text.as_deref(),"text")?})
+            json!({"kind":"reply_comment","comment_id":required(comment_id.as_deref(),"comment_id")?,"text":required(p.text.as_deref(),"text")?})
         }
         Action::Resolve => {
-            json!({"kind":"resolve_comment","comment_id":required(p.comment_id.as_deref(),"comment_id")?,"done":p.done.unwrap_or(true)})
+            json!({"kind":"resolve_comment","comment_id":required(comment_id.as_deref(),"comment_id")?,"done":p.done.unwrap_or(true)})
         }
         Action::List => unreachable!("handled above"),
     };

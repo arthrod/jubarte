@@ -1257,3 +1257,90 @@ fn mcp_tools_comments_latest_cli_parity() {
     );
     server.eof();
 }
+
+#[test]
+fn mcp_tools_comment_ids_cli_parity() {
+    let mut server = fixture();
+    comment_thread(&server);
+    let listed = ok(&mut server, "docx_comments", json!({"file":"thread.docx"}));
+    assert_eq!(
+        listed,
+        jsonl(&cli(&server, &["comments", "thread.docx", "--json"]))
+    );
+    for record in listed.as_array().unwrap() {
+        for (index, id) in [
+            record["id"].clone(),
+            json!(record["id"].to_string()),
+            record["ref"].clone(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for action in ["reply", "resolve"] {
+                let out = format!("{action}-{}-{index}.docx", record["id"]);
+                let oracle = format!("cli-{out}");
+                let mut operation =
+                    json!({"kind":format!("{action}_comment"),"comment_id":record["ref"]});
+                if action == "reply" {
+                    operation["text"] = json!("Agreed");
+                }
+                let p = json!({"schema_version":1,"source_sha256":jubarte::inspect::source_sha256(&bytes(&server,"thread.docx")),"author":"Legal","date":DATE,"existing_revisions":"keep","operations":[operation]});
+                std::fs::write(server._root.path().join("id-plan.json"), p.to_string()).unwrap();
+                cli(
+                    &server,
+                    &[
+                        "edit",
+                        "thread.docx",
+                        "--plan",
+                        "id-plan.json",
+                        "-o",
+                        &oracle,
+                    ],
+                );
+                let mut args = json!({"file":"thread.docx","out":out,"action":action,"author":"Legal","datetime":DATE,"comment_id":id});
+                if action == "reply" {
+                    args["text"] = json!("Agreed");
+                }
+                ok(&mut server, "docx_comments", args);
+                assert_eq!(bytes(&server, &out), bytes(&server, &oracle));
+            }
+        }
+    }
+    for id in [json!(-1), json!(4294967296_u64), json!(0.5), json!(true)] {
+        refused(
+            &mut server,
+            "docx_comments",
+            json!({"file":"thread.docx","action":"resolve","out":"invalid-id.docx","author":"Legal","comment_id":id}),
+            "INVALID_ARGUMENT",
+        );
+        assert!(!server._root.path().join("invalid-id.docx").exists());
+    }
+    server.eof();
+}
+
+#[test]
+fn mcp_tools_comment_list_schema_requires_ref() {
+    let mut server = fixture();
+    comment_thread(&server);
+    let result = call(&mut server, "docx_comments", json!({"file":"thread.docx"}));
+    let list = server.request(&modern("tools/list", "2026-07-28"));
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "docx_comments")
+        .unwrap();
+    let mut missing_ref = result["structuredContent"].clone();
+    missing_ref["data"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("ref");
+    assert!(
+        !jsonschema::validator_for(&tool["outputSchema"])
+            .unwrap()
+            .is_valid(&missing_ref),
+        "comment records must require ref"
+    );
+    assert!(tool["description"].as_str().unwrap().contains("cN"));
+    server.eof();
+}
