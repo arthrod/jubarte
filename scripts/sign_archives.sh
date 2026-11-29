@@ -43,7 +43,13 @@ command -v zipsign >/dev/null || {
 }
 
 keydir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/zipsign.XXXXXX")"
-trap 'rm -rf "$keydir"' EXIT
+# Keep the exit status: bash 3.2 (macOS) otherwise exits with the trap's.
+cleanup() {
+  local rc=$?
+  rm -rf "$keydir"
+  exit "$rc"
+}
+trap cleanup EXIT
 n=0
 while IFS= read -r line || [ -n "$line" ]; do
   line="${line//[$'\t\r ']/}"
@@ -55,6 +61,10 @@ while IFS= read -r line || [ -n "$line" ]; do
     exit 1
   fi
 done <<< "$ZIPSIGN_PRIVATE_KEY"
+if [ "$n" -eq 0 ]; then
+  echo "::error::ZIPSIGN_PRIVATE_KEY holds no key (only whitespace)"
+  exit 1
+fi
 keys=("$keydir"/key*)
 archives=("$dist"/jubarte-*.tar.gz "$dist"/jubarte-*.zip)
 if [ "${#archives[@]}" -eq 0 ]; then
@@ -71,7 +81,8 @@ for a in "${archives[@]}"; do
   zipsign sign "$kind" "$a" "${keys[@]}"
   # Every committed public key must accept every archive, so a secret that
   # does not match KEYS stops the release here.
-  for pub in "${pubs[@]}"; do
+  # ${a[@]+...}: bash 3.2 treats an empty array as unset under `set -u`.
+  for pub in ${pubs[@]+"${pubs[@]}"}; do
     zipsign verify "$kind" "$a" "$pub"
   done
   echo "signed ${a#"$dist"/}"

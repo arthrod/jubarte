@@ -102,6 +102,16 @@ trades for a short-lived upload token (#1642), so on a self-hosted runner
 that token is within reach of whatever an earlier job left there. That is
 part of the accepted risk.
 
+The `sign` job builds nothing, but it does run one program from a package
+registry: the `zipsign` binary, which the secretless `zipsign` job builds
+from crates.io (`cargo install --locked --version 0.2.1`) and hands over as
+an artifact, since zipsign publishes no release binaries. That binary, and
+every crate in its locked dependency tree, runs with the private key. Only
+the pinned version and lock file stand between a compromised crate and the
+key; checking the binary's digest between the two jobs would add nothing,
+since the same build produces both. This is accepted until a signer whose
+release binaries can be pinned by digest is available.
+
 ### Temporary dependency exceptions
 
 `rdocx-opc` 0.2 requires patched quick-xml 0.41, fixing RUSTSEC-2026-0194

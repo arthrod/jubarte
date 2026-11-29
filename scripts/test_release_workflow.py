@@ -406,16 +406,32 @@ SIGNING_KEY = "secrets.ZIPSIGN_PRIVATE_KEY"
 # later step's environment (`/proc/<pid>/environ`): the runner reaps
 # processes when the job ends, not between steps.
 BUILDS = re.compile(
-    r"\b(cargo\s+(install|build|run|test|nextest|publish)|pip\s+install|uv\s+(pip|sync|run|tool)"
-    r"|pnpm\s+(install|i|add)|npm\s+(install|ci|i)|maturin)\b"
+    r"\b(cargo\s+(\+\S+\s+)?(install|build|run|test|nextest|publish|bench|check|clippy|doc)"
+    r"|pip3?\s+install|python3?\s+-m\s+pip\s+install|uvx|uv\s+(pip|sync|run|tool)"
+    r"|pnpm\s+(install|i|add|dlx|exec)|npx|npm\s+(install|ci|i|exec)|maturin"
+    r"|docker\s+(run|build)|go\s+(install|build|run))\b"
 )
 GITHUB_OWN_ACTIONS = ("actions/checkout@", "actions/download-artifact@", "actions/upload-artifact@")
 
 
 def reads_a_secret(job: dict) -> bool:
     """A job that can see any secret but the per-run GITHUB_TOKEN."""
+    # `secrets` in any other form counts: `toJSON(secrets)`, `secrets[...]`,
+    # and a reusable workflow's `secrets: inherit` all hand over every secret.
     text = yaml.safe_dump(job)
-    return re.search(r"secrets\.(?!GITHUB_TOKEN\b)\w+", text) is not None
+    return re.search(r"\bsecrets\b(?!\.GITHUB_TOKEN\b)", text) is not None
+
+
+def all_workflows() -> dict[str, dict]:
+    return {
+        f.name: yaml.safe_load(f.read_text(encoding="utf-8"))
+        for f in sorted(WORKFLOW.parent.glob("*.y*ml"))
+    }
+
+
+def env_name(job: dict):
+    env = job.get("environment")
+    return env.get("name") if isinstance(env, dict) else env
 
 
 class Signing(unittest.TestCase):
@@ -477,6 +493,49 @@ class Signing(unittest.TestCase):
         self.assertIn("cargo install zipsign --locked --version", runs(job))
         self.assertNotIn("environment", job)
         self.assertIn("zipsign", self.jobs["sign"]["needs"])
+
+    def test_no_other_job_can_see_a_secret(self) -> None:
+        # Stronger than the BUILDS list: whatever a later edit runs, only
+        # `sign` can read a secret, and `sign` runs GitHub's actions only.
+        self.assertEqual([n for n, j in self.jobs.items() if reads_a_secret(j)], ["sign"])
+
+    def test_reads_a_secret_sees_every_spelling(self) -> None:
+        for text in ("${{ toJSON(secrets) }}", "${{ secrets['ZIPSIGN_PRIVATE_KEY'] }}", "${{ secrets.X }}"):
+            self.assertTrue(reads_a_secret({"steps": [{"run": text}]}), text)
+        self.assertTrue(reads_a_secret({"uses": "./.github/workflows/x.yml", "secrets": "inherit"}))
+        self.assertFalse(reads_a_secret({"steps": [{"env": {"T": "${{ secrets.GITHUB_TOKEN }}"}}]}))
+
+    def test_builds_sees_the_usual_spellings(self) -> None:
+        for cmd in ("cargo +nightly build", "pip3 install x", "python -m pip install x", "uvx ruff",
+                    "npx foo", "pnpm dlx foo", "docker run img", "go install x@latest"):
+            self.assertIsNotNone(BUILDS.search(cmd), cmd)
+
+    def test_no_secret_at_workflow_level_and_no_reusable_jobs(self) -> None:
+        # A workflow-level `env:` reaches every job, and a job-level `uses:`
+        # runs a workflow this test does not read.
+        wf = load()
+        self.assertNotRegex(yaml.safe_dump(wf.get("env") or {}), r"\bsecrets\b")
+        self.assertEqual([n for n, j in self.jobs.items() if "uses" in j], [])
+
+    def test_sign_is_the_only_job_in_any_workflow_in_the_signing_environment(self) -> None:
+        holders = [
+            f"{name}:{job_name}"
+            for name, wf in all_workflows().items()
+            for job_name, job in (wf.get("jobs") or {}).items()
+            if env_name(job) == "signing"
+        ]
+        self.assertEqual(holders, ["release.yml:sign"])
+
+    def test_each_hand_over_artifact_has_one_producer(self) -> None:
+        # The signed archives and the zipsign binary are each uploaded by
+        # the one job that made them, so no build job can supply either.
+        producers: dict[str, list[str]] = {}
+        for n, j in self.jobs.items():
+            for s in j.get("steps", []):
+                if s.get("uses", "").startswith("actions/upload-artifact@"):
+                    producers.setdefault(str(s["with"]["name"]), []).append(n)
+        self.assertEqual(producers.get(SIGNED_ARTIFACT), ["sign"])
+        self.assertEqual(producers.get("zipsign-tool"), ["zipsign"])
 
     def test_the_release_ships_the_sign_job_output_only(self) -> None:
         # The unsigned `jubarte-*` build artifacts must not reach dist/ of
