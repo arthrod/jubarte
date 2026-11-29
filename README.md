@@ -862,7 +862,7 @@ Plans are atomic: stale sources, ambiguous anchors, overlapping edits or
 unsupported structures refuse the plan instead of making a guessed edit.
 
 See
-[`skills/jubarte-documents/SKILL.md`](skills/jubarte-documents/SKILL.md)
+[`skills/jubarte/SKILL.md`](skills/jubarte/SKILL.md)
 and
 [`examples/agents/acme-letter`](examples/agents/acme-letter)
 for the full plan schema and a complete example.

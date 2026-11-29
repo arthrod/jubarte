@@ -24,5 +24,5 @@ existing file unless you pass `overwrite: true`.
   `docx_reject` resolve by id, author or kind.
 - `docx_compare` turns two versions into a tracked-changes redline.
 
-The plan format, operation kinds and gotchas are in the `jubarte-documents`
-skill (`skills/jubarte-documents/SKILL.md`), which this extension loads.
+The plan format, operation kinds and gotchas are in the `jubarte`
+skill (`skills/jubarte/SKILL.md`), which this extension loads.
