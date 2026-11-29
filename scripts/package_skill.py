@@ -10,6 +10,7 @@ import io
 from pathlib import Path
 import re
 import stat
+import struct
 import sys
 import zipfile
 
@@ -17,6 +18,31 @@ from check_skill_package import Entry, check_entries, check_tree, tree_entries
 from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, version_at
 from sync_license_files import bundle
 
+
+
+def check_binary(data: bytes, target: str) -> None:
+    """Attest container format and CPU, not ABI, signatures or executability."""
+    row = TARGETS[target]
+    identity = None
+    if len(data) >= 32 and data[:4] in {b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"}:
+        endian = "<" if data[:4] == b"\xcf\xfa\xed\xfe" else ">"
+        cpu, _, kind = struct.unpack_from(endian + "III", data, 4)
+        if kind == 2:
+            identity = ("darwin", {0x01000007: "x64", 0x0100000C: "arm64"}.get(cpu))
+    elif len(data) >= 64 and data[:5] == b"\x7fELF\x02" and data[5] in {1, 2}:
+        endian = "<" if data[5] == 1 else ">"
+        kind, cpu = struct.unpack_from(endian + "HH", data, 16)
+        if kind in {2, 3}:
+            identity = ("linux", {62: "x64", 183: "arm64"}.get(cpu))
+    elif len(data) >= 64 and data[:2] == b"MZ":
+        offset = struct.unpack_from("<I", data, 60)[0]
+        if offset >= 64 and len(data) >= offset + 264 and data[offset:offset + 4] == b"PE\0\0":
+            cpu = struct.unpack_from("<H", data, offset + 4)[0]
+            magic = struct.unpack_from("<H", data, offset + 24)[0]
+            if magic == 0x20B:
+                identity = ("win32", {0x8664: "x64"}.get(cpu))
+    if identity != (row["platform"], row["arch"]):
+        raise ValueError(f"binary format/CPU does not match target {target} ({row['rust']})")
 
 def zip_bytes(files: dict[str, bytes]) -> bytes:
     check_entries([Entry(name, len(data), content=data) for name, data in files.items()], "full")
@@ -44,7 +70,9 @@ def package(root: Path, variant: str, target: str, binary: Path, output: Path, m
         raise ValueError("skill source must contain SKILL.md and references only")
     if binary.is_symlink() or not binary.is_file():
         raise ValueError("binary must be a regular file, not a symlink")
-    files["bin/" + row["exe"]] = binary.read_bytes()
+    binary_data = binary.read_bytes()
+    check_binary(binary_data, target)
+    files["bin/" + row["exe"]] = binary_data
     for name in ["LICENSE", "NOTICE"]:
         files[name] = (root / name).read_bytes()
     # The crate notice points to the embedded gzip with its complete UI notices.

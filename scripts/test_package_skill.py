@@ -50,7 +50,7 @@ def test_integration_packages_canonical_bytes_and_stages_native_wrapper(tmp_path
 
     root = Path(__file__).resolve().parents[1]
     binary = tmp_path / "native"
-    binary.write_bytes(b"native test fixture")
+    binary.write_bytes(native_header("macos-aarch64"))
     stage = tmp_path / "market"
     archive = package(root, "slim", "macos-aarch64", binary, tmp_path / "one", stage)
     second = package(root, "slim", "macos-aarch64", binary, tmp_path / "two")
@@ -64,7 +64,7 @@ def test_integration_packages_canonical_bytes_and_stages_native_wrapper(tmp_path
         if source.is_file():
             assert (extracted / source.relative_to(root / "skills/jubarte")).read_bytes() == source.read_bytes()
     assert (extracted / "bin/jubarte").stat().st_mode & 0o111 == 0o111
-    assert check_tree(extracted, "slim", archive)["executable"] == 19
+    assert check_tree(extracted, "slim", archive)["executable"] == 32
     assert (stage / "manifest.json").is_file()
     with pytest.raises(ValueError, match="new"):
         package(root, "slim", "macos-aarch64", binary, tmp_path / "three", stage)
@@ -101,7 +101,7 @@ def test_integration_package_cli_full_windows(tmp_path):
     from package_skill import main
 
     binary = tmp_path / "native"
-    binary.write_bytes(b"MZ")
+    binary.write_bytes(native_header("windows-x86_64"))
     assert (
         main(
             [
@@ -119,4 +119,57 @@ def test_integration_package_cli_full_windows(tmp_path):
     )
     [archive] = (tmp_path / "out").glob("*.zip")
     with zipfile.ZipFile(archive) as zipped:
-        assert zipped.read("jubarte/bin/jubarte.exe") == b"MZ"
+        assert zipped.read("jubarte/bin/jubarte.exe") == native_header("windows-x86_64")
+
+
+def native_header(target):
+    """Small format fixtures: Mach-O mach_header_64, ELF64 Ehdr, PE32+."""
+    import struct
+
+    if target.startswith("macos"):
+        cpu = 0x0100000C if target.endswith("aarch64") else 0x01000007
+        return struct.pack("<8I", 0xFEEDFACF, cpu, 0, 2, 0, 0, 0, 0)
+    if target.startswith("linux"):
+        cpu = 183 if target.endswith("aarch64") else 62
+        return b"\x7fELF\x02\x01\x01" + bytes(9) + struct.pack("<HHI", 2, cpu, 1) + bytes(40)
+    data = bytearray(328)
+    data[:2] = b"MZ"
+    struct.pack_into("<I", data, 60, 64)
+    data[64:68] = b"PE\0\0"
+    struct.pack_into("<H", data, 68, 0x8664)
+    struct.pack_into("<H", data, 84, 240)
+    struct.pack_into("<H", data, 86, 0x22)
+    struct.pack_into("<H", data, 88, 0x20B)
+    return bytes(data)
+
+
+@pytest.mark.parametrize("target", [
+    "macos-aarch64", "macos-x86_64", "linux-musl-x86_64",
+    "linux-musl-aarch64", "windows-x86_64",
+])
+def test_integration_binary_format_and_cpu_must_match_target(tmp_path, target):
+    from pathlib import Path
+    from package_skill import package
+
+    root = Path(__file__).resolve().parents[1]
+    binary = tmp_path / "binary"
+    for wrong in ["macos-aarch64", "macos-x86_64", "linux-musl-x86_64",
+                  "linux-musl-aarch64", "windows-x86_64"]:
+        if wrong != target:
+            binary.write_bytes(native_header(wrong))
+            with pytest.raises(ValueError, match="binary.*target"):
+                package(root, "slim", target, binary, tmp_path / "out")
+            assert not (tmp_path / "out").exists()
+    binary.write_bytes(native_header(target))
+    assert package(root, "slim", target, binary, tmp_path / "out").is_file()
+
+
+@pytest.mark.parametrize("data", [b"", b"MZ", b"native test fixture", b"\xcf\xfa\xed\xfe", b"\x7fELF"])
+def test_integration_truncated_or_unknown_binary_is_refused(tmp_path, data):
+    from pathlib import Path
+    from package_skill import package
+
+    binary = tmp_path / "binary"
+    binary.write_bytes(data)
+    with pytest.raises(ValueError, match="binary.*target"):
+        package(Path(__file__).resolve().parents[1], "slim", "macos-aarch64", binary, tmp_path / "out")
