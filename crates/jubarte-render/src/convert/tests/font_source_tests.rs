@@ -604,3 +604,19 @@ fn jubartes_own_folder_is_searched_alone_when_the_system_folders_are_off() {
     assert!(called.get(), "the user folder alone is a search source");
 }
 
+#[test]
+fn the_renderer_enables_embedded_fonts_by_default() {
+    let manifest = include_str!("../../../Cargo.toml");
+    let features = manifest
+        .split("[features]")
+        .nth(1)
+        .unwrap()
+        .split("\n[")
+        .next()
+        .unwrap();
+    let defaults = features.lines().find(|line| line.starts_with("default ="));
+    assert!(
+        defaults.is_some_and(|line| line.contains("\"embedded-fonts\"")),
+        "direct renderer consumers retain embedded fonts by default"
+    );
+}

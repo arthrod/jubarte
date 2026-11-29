@@ -46,7 +46,8 @@ Minimum supported Rust version: 1.94.
 
 ## Cargo features
 
-None is on by default.
+`embedded-fonts` is on by default. Set `default-features = false` to
+use only document-embedded and installed fonts.
 
 | Feature | What it adds |
 |---|---|

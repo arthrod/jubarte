@@ -10,7 +10,7 @@ SPDX-License-Identifier: Apache-2.0
 cargo add jubarte-render
 ```
 
-The library is `jubarte_render`. It has no default features: `cargo add jubarte-render` alone leaves the embedded fonts out, so add `--features embedded-fonts` to draw the same on every machine.
+The library is `jubarte_render`. The `embedded-fonts` feature is on by default. Use `default-features = false` to leave the 16 font programs out and rely on document-embedded and installed fonts.
 
 | Feature | Adds |
 |---|---|
