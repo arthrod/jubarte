@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::{borrow::Cow, path::PathBuf};
+use std::{borrow::Cow, io, path::PathBuf};
 
 use rmcp::{
     ServerHandler, ServiceExt,
@@ -20,7 +20,7 @@ pub type Error = Box<dyn std::error::Error + Send + Sync>;
 /// Configuration for a single stdio server.
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
-    /// Directory available to the server.
+    /// Existing absolute directory, canonicalized before the server starts.
     pub root: PathBuf,
 }
 
@@ -50,12 +50,28 @@ impl ServerHandler for Server {
 ///
 /// Only rmcp's transport writes stdout. The caller may report returned failures
 /// to stderr. EOF is successful both during discovery and after initialization.
-pub fn serve_stdio(opts: ServeOptions) -> Result<(), Error> {
+pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
+    if !opts.root.is_absolute() {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidInput, "MCP root must be absolute").into(),
+        );
+    }
+    let root = opts.root.canonicalize().map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("MCP root {}: {error}", opts.root.display()),
+        )
+    })?;
+    if !root.is_dir() {
+        return Err(
+            io::Error::new(io::ErrorKind::InvalidInput, "MCP root must be a directory").into(),
+        );
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let service = match (Server { _root: opts.root })
+        let service = match (Server { _root: root })
             .serve(rmcp::transport::stdio())
             .await
         {

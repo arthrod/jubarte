@@ -4613,7 +4613,7 @@ fn cli_main() -> ExitCode {
     match cli.command {
         #[cfg(feature = "mcp")]
         Some(Command::Mcp { root }) => {
-            return match jubarte::mcp::serve_stdio(jubarte::mcp::ServeOptions { root }) {
+            return match jubarte::mcp::serve_stdio(&jubarte::mcp::ServeOptions { root }) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("error: {error}");

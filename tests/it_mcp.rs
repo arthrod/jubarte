@@ -197,3 +197,49 @@ fn mcp_protocol_root_is_required() {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--root"));
 }
+
+fn root_output(root: &std::path::Path) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_jubarte"))
+        .args(["mcp", "--root"])
+        .arg(root)
+        .env_remove("JUBARTE_TIMEOUT")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn assert_root_refused(root: &std::path::Path) {
+    let output = root_output(root);
+    assert!(!output.status.success(), "invalid root accepted: {root:?}");
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("MCP root"));
+}
+
+#[test]
+fn mcp_protocol_root_missing_directory_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    assert_root_refused(&root.path().join("missing"));
+}
+
+#[test]
+fn mcp_protocol_root_file_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("file");
+    std::fs::write(&file, b"not a directory").unwrap();
+    assert_root_refused(&file);
+}
+
+#[test]
+fn mcp_protocol_root_relative_directory_is_refused() {
+    assert_root_refused(std::path::Path::new("."));
+}
+
+#[test]
+fn mcp_protocol_root_accepts_directory_alias() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir(root.path().join("nested")).unwrap();
+    let output = root_output(&root.path().join("nested/.."));
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
+}
