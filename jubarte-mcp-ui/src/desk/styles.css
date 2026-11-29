@@ -574,7 +574,7 @@ body {
   padding: 8px 12px;
   font-size: 13px; font-weight: 600; line-height: 1.4;
   color: var(--ink); background: var(--bg);
-  border: 1px solid var(--primary); border-radius: var(--radius);
+  border: 1px solid var(--primary); border-left-width: 3px; border-radius: var(--radius);
   box-shadow: 0 10px 28px -12px var(--shadow);
 }
 .nudge.in { animation: pop 0.14s ease-out; }
