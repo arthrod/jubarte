@@ -484,6 +484,7 @@ fn mcp_confinement_startup_sweeps_only_stale_private_staging() {
         .join("nested/.jubarte-0123456789abcdef0123456789abcdef.partial");
     fs::create_dir_all(&stale).unwrap();
     fs::write(stale.join("bytes"), b"unpublished").unwrap();
+    fs::write(stale.join(".jubarte-owner-v1"), b"jubarte private staging v1\n").unwrap();
     let future = sandbox
         .root
         .join(".jubarte-ffffffffffffffffffffffffffffffff.partial");

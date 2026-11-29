@@ -350,6 +350,22 @@ fn remove_empty_owned(dir: cap_std::fs::Dir) -> io::Result<()> {
     }
 }
 
+const STAGING_MARKER: &str = ".jubarte-owner-v1";
+const STAGING_MAGIC: &[u8] = b"jubarte private staging v1\n";
+
+fn marked_staging(dir: &cap_std::fs::Dir) -> bool {
+    use std::io::Read;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true);
+    options._cap_fs_ext_follow(cap_primitives::fs::FollowSymlinks::No);
+    let Ok(file) = dir.open_with(STAGING_MARKER, &options) else { return false; };
+    if !file.metadata().is_ok_and(|m| m.is_file() && m.len() == STAGING_MAGIC.len() as u64) {
+        return false;
+    }
+    let mut bytes = Vec::new();
+    file.take(STAGING_MAGIC.len() as u64 + 1).read_to_end(&mut bytes).is_ok() && bytes == STAGING_MAGIC
+}
+
 fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::Result<()> {
     // Inaccessible, vanished or virtual directories cannot contain staging we
     // can safely inspect. Refuse to traverse them, rather than opening aliases.
@@ -380,6 +396,7 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
             continue;
         };
         if name.to_str().is_some_and(is_staging_name) {
+            if !marked_staging(&child) { continue; }
             if child.dir_metadata()?.modified()?.into_std() >= before {
                 continue;
             }
@@ -406,6 +423,7 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
                     remove_empty_owned(names)?;
                 }
             }
+            child.remove_file(STAGING_MARKER)?;
             remove_empty_owned(child)?;
         } else {
             sweep_staging(&child, before)?;
@@ -611,6 +629,13 @@ impl StagedFile {
                 names.remove_file(entry?.file_name())?;
             }
             names.remove_open_dir()?;
+        }
+        if let Some(scratch) = self.scratch.as_ref() {
+            match scratch.remove_file(STAGING_MARKER) {
+                Ok(()) => (),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) => return Err(e),
+            }
         }
         // cap-std removes the held directory, locating its identity on Unix and
         // its handle-derived path on Windows, never a replacement at the old name.
@@ -822,6 +847,11 @@ impl Backend for FsBackend<'_> {
             use cap_std::fs::OpenOptionsExt;
             options.mode(0o600);
         }
+        {
+            use std::io::Write;
+            staged.scratch.as_ref().expect("open staging directory")
+                .open_with(STAGING_MARKER, &options)?.write_all(STAGING_MAGIC)?;
+        }
         staged.file = Some(
             staged
                 .scratch
@@ -972,6 +1002,19 @@ fn staging_suffix() -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    // Filesystem integration: ownership markers gate crash recovery.
+    #[test]
+    fn sweep_preserves_unmarked_lookalikes() {
+        let temp = tempfile::tempdir().unwrap();
+        let name = ".jubarte-0123456789abcdef0123456789abcdef.partial";
+        let fake = temp.path().join(name);
+        std::fs::create_dir(&fake).unwrap();
+        std::fs::write(fake.join("bytes"), b"user data").unwrap();
+        let root = OutputRoot::open(temp.path()).unwrap();
+        root.sweep_stale_staging(std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+        assert_eq!(std::fs::read(fake.join("bytes")).unwrap(), b"user data");
+    }
 
     #[test]
     fn read_names_follow_host_units_and_device_policy() {
