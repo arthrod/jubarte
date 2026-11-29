@@ -122,6 +122,7 @@ allow-build-scripts = [
     "io-lifetimes",
     "jsonschema-value",
     "jubarte",
+    "jubarte-render",
     "libc",
     "libfuzzer-sys",
     "libm",
