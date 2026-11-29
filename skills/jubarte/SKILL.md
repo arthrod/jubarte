@@ -27,13 +27,22 @@ legacy `.doc` is converted to `.docx` first (see
    `docx_convert`, `docx_diff`, `docx_scrub`, `docx_capabilities`,
    `docx_doctor`. Each tool's input schema (from `tools/list`) is
    authoritative; where a name below differs, the schema wins. Path
-   arguments are relative to the server's `--root`. The reference files
-   below are read from the same server
+   arguments are relative to the server's `--root`. For example, reading
+   one paragraph is the `docx_read` tool with
+   `{"file": "contract.docx", "paragraphs": "p12"}` (exact fields per the
+   live schema). The reference files below are read from the same server
    (`skill://jubarte/references/commands.md`,
    `skill://jubarte/references/edit-plans.md`,
    `skill://jubarte/references/markdown-dialect.md`,
-   `skill://jubarte/references/gotchas.md`); use the MCP workflow with the
-   available tools, and do not prescribe shell commands in this context.
+   `skill://jubarte/references/gotchas.md`).
+   Follow the MCP workflow with the available tools, and do not prescribe
+   shell commands in this context: read with `docx_read`, preview the edit
+   with `docx_edit_plan`, apply it with `docx_edit_plan`, check the result
+   with `docx_validate`, render pages with `docx_convert`. Every step
+   comes back as a tool result (report JSON, receipts, field lists) — not
+   as a shell exit code and never as files on stdout; where this skill
+   cites exit codes or `--dry-run` `next:` commands, those describe the
+   CLI surface only.
 3. **Slim build.** PDF and PNG layout needs fonts installed on the host
    ([gotchas](references/gotchas.md#slim-builds-and-fonts)). Reading with
    `--no-page-markers`, `--json`, or `--for-edit`, plus editing,
@@ -58,6 +67,7 @@ No Python, npm, uvx, pandoc, LibreOffice, or docx-js is required.
 | List changes or comments | `jubarte changes file.docx`, `jubarte comments file.docx` |
 | Will Word open it, is every edit tracked | `jubarte validate redline.docx --original file.docx --author "Name"` |
 | What can this build do | `jubarte capabilities` (`--json` for the manifest) |
+| Font and embedding audit | `jubarte doctor` (on builds that include it; it is added with the slim build) |
 | Scrub authors before sharing | `jubarte scrub in.docx -o out.docx` |
 
 Flag reference for every command: [commands](references/commands.md).
@@ -67,10 +77,12 @@ Mistakes that cost a rerun: [gotchas](references/gotchas.md).
 
 ## Chain commands, deliver files, check exit status
 
-A chain passes files by path, not through stdout. `edit` and `add` default
-to `FILE_modified.docx`; anything else names its output with `-o PATH` or
-`--out-dir DIR`. An existing output is refused (`OUTPUT_EXISTS`) unless you
-pass `--force`.
+A chain passes files by path, not through stdout. Legacy `edit FILE` and
+`add FILE` default to `FILE_modified.docx` (typed actions — `edit
+replace|rewrite|insert|delete`, `edit template`, `edit apply` — never do:
+they require explicit `-o`/`--out-dir`, `--save-plan`, or `--dry-run`);
+anything else names its output with `-o PATH` or `--out-dir DIR`. An
+existing output is refused (`OUTPUT_EXISTS`) unless you pass `--force`.
 
 ```bash
 cp contract.docx contract.orig.docx
@@ -96,8 +108,9 @@ jubarte validate review/redline.docx --original contract.orig.docx --author Clau
   intermediate. `--original` is the document the user gave you, and
   `--author` is the author your plan or flags wrote.
 - `read`, `changes`, `comments`, `compare` without `-o`, `diff`, and
-  `capabilities` print what they read; `-q` silences only the `wrote`
-  lines, the SUCCESS block, and the edit summary. Details:
+  `capabilities` print what they read; `-q` silences the `wrote`
+  lines, the SUCCESS block, the edit summary, and the stderr validity
+  status of `read`, `changes`, and `comments`. Details:
   [commands](references/commands.md#outputs-exit-codes-receipts).
 
 ## 1. Read before you edit
@@ -143,8 +156,13 @@ jubarte edit contract.docx --plan plan.json --out-dir review --pdf --png --dpi 1
 ```
 
 This writes `review/clean.docx`, `review/redline.docx`,
-`review/patch.diff`, and `review/report.jsonl` (plus PDFs and page PNGs
-with the flags). Exit 0 means every operation matched exactly once. Each
+`review/patch.diff`, and `review/report.jsonl` (plus `redline.pdf` and
+`clean.pdf` with `--pdf`, `redline-page-NN.png` and `clean-page-NN.png`
+with `--png`; PNGs keep the document's page numbers). Without
+`--skip-failed`, exit 0 means every operation matched exactly once; with
+`--skip-failed`, exit 0 means at least one operation landed and the run
+reports `status: partial`, with the failures left to fix in
+`PLAN.failed.json`. Each
 operation supplies the fields required by its kind: paragraph selectors
 and text anchors, when required, must resolve uniquely unless the
 operation explicitly supports another matching policy. The available

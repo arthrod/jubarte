@@ -27,9 +27,12 @@
 - `settings` writes `word/settings.xml` in both outputs alike (not a
   revision); two `settings` in one plan is `OVERLAPPING_EDITS`. It takes
   no password.
-- Under `"existing_revisions": "keep"` you cannot edit inside another
-  author's insertions or deletions, nor fill a control until the tracked
-  emitter handles fills; resolve or accept/reject those first. Also pair
+- Under `"existing_revisions": "keep"`, replacing or deleting the words
+  of another author's insertion succeeds (verified: `--dry-run` exit 0,
+  status `ok`, for both its author and another author), but do not delete,
+  merge, or reformat a paragraph whose mark or properties they changed,
+  nor fill a control until the tracked emitter handles fills; resolve or
+  accept/reject those first. Also pair
   `insert_toc` with top-level `"update_fields": true` only on a clean
   file; under `keep`, `update_fields` is refused and `insert_toc` alone
   is tracked as an insertion.
@@ -92,13 +95,16 @@
 - Reading, editing, comparing, and validating need no fonts. Page layout
   does: `read` without `--no-page-markers` lays out pages, and PDF/PNG
   rendering substitutes missing fonts and warns.
-- A host-supplied font directory is `$JUBARTE_FONT_DIR`, then the
-  platform directory: macOS `~/Library/Application Support/jubarte/fonts`,
+- `$JUBARTE_FONT_DIR`, when set, overrides the platform directory (no
+  fallback between them): macOS `~/Library/Application Support/jubarte/fonts`,
   Windows `%APPDATA%\jubarte\fonts`, Linux `$XDG_DATA_HOME/jubarte/fonts`
   or its fallback (`~/.local/share/jubarte/fonts`). For reading without
   layout, use `read --no-page-markers`, `--json`, or `--for-edit`.
-- On builds that ship it, `jubarte doctor` shows the embedding mode, the
-  missing families and styles, and the search directories; this checkout's
-  0.20.0 binary predates it, so use `convert --report` / `--font-report`
-  and `--fail-on-substitution` to audit substitution. Treat `doctor` as
-  available only when `jubarte doctor --help` succeeds.
+- `jubarte doctor` (on builds that include it; it is added with the slim
+  build) shows the embedding mode, the missing families and styles, and
+  the search directories; the 0.20.0 binary in this checkout predates it,
+  so use `convert --report` / `--font-report` and
+  `--fail-on-substitution` to audit substitution. Treat `doctor` as
+  available only when `jubarte doctor --json` exits 0 AND prints JSON;
+  never probe with `--help` (`doctor --help` exits 0 while printing
+  top-level help even where `doctor` does not exist).

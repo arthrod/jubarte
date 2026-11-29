@@ -15,9 +15,13 @@ command-specific sections below. `capabilities` takes neither.
 A chain passes files by path, not through stdout. Each command writes what
 `-o` or `--out-dir` names; without them, legacy `edit FILE` and `add FILE`
 write `FILE_modified.docx`. Typed edit actions (`edit
-replace|rewrite|insert|delete`, `edit template`/`edit apply`) require `-o`
-or `--out-dir` to write; `--dry-run` previews or inline `--save-plan FILE`
-saves without applying. `edit` and `add` refuse an output that names their
+replace|rewrite|insert|delete`, `edit template`/`edit apply`) never fall
+back to `FILE_modified.docx`: the typed `replace|rewrite|insert|delete`
+actions require `-o`/`--out-dir` to write (or `--save-plan FILE` to save
+without applying), and `edit template` (plan generation) requires
+`-o PLAN.json` or `--dry-run` — it supports neither `--out-dir` nor
+`--save-plan` (both exit 2). `--dry-run` previews without applying.
+`edit` and `add` refuse an output that names their
 input; use `--in-place` to replace `FILE` through the same atomic write
 (a refused edit leaves `FILE` unchanged, and `--in-place` cannot combine
 with `-o` or `--out-dir`).
@@ -109,8 +113,11 @@ instead of removing the change without a trace), `--style SPEC` (`bold`,
 `--dry-run` (report only; when every operation passes, stderr ends with
 the command that applies it as `next:`), `--skip-failed` (writes
 `PLAN.failed.json`), `--require-change` (refuses with
-`NO_CHANGES_REQUESTED` when the edit would change nothing), `--pdf`,
-`--png`, `--dpi N` (1-1200, default 96), `--revisions
+`NO_CHANGES_REQUESTED` when the edit would change nothing), `--pdf`
+(beside the document, e.g. `b.pdf`; the bundle holds `redline.pdf` and
+`clean.pdf`), `--png` (PNG pages `STEM-page-NN.png` by document page
+number; the bundle holds `redline-page-NN.png` and `clean-page-NN.png`),
+`--dpi N` (1-1200, default 96), `--revisions
 conventional|word|custom` (+ `--revision-palette`). Exit 3 when the plan
 is refused; reports name the operation or are plan-level. The available
 `kind` values, selectors, and every refusal code: [edit
@@ -118,10 +125,13 @@ plans](edit-plans.md). Small fixes can use `-p WHERE` flags instead of a
 plan file (`-p p12 --anchor … --content …`, several `-p` per command).
 
 Typed actions: `edit replace|rewrite|insert|delete` with `--save-plan
-FILE`; `edit template` / `edit apply` is the desired-text PlanV2 workflow.
-Typed actions and template generation are the publication exception: they
-require explicit `-o`/`--out-dir` (or `--save-plan`) and do not fall back
-to `FILE_modified.docx`.
+FILE`; `edit template` / `edit apply` is the desired-text PlanV2 workflow
+(`template` generates the plan, `apply` writes the document). Publication
+exception: typed actions and template generation never fall back to
+`FILE_modified.docx`. The typed `replace|rewrite|insert|delete` actions
+require explicit `-o`/`--out-dir` (or `--save-plan`); `edit template`
+requires `-o PLAN.json` or `--dry-run` and takes neither `--out-dir` nor
+`--save-plan`; `edit apply` takes `--plan` plus `-o`/`--out-dir`.
 
 ## add `<FILE>` (paragraph, comment, reply)
 
@@ -169,8 +179,10 @@ only; the validity status is one JSON line on stderr, silenced by `-q`).
 `changes --author NAME` repeats for several; `comments` takes a single
 `--author` and `--latest` (newest per thread). `comments --json` lists
 every comment with its thread (`parent`, `done`) and the anchored text
-with its surroundings (`anchor_text`, `before`, `after`, `paragraph`):
-`-p` and the other selection flags narrow which collections print.
+with its surroundings (`anchor_text`, `before`, `after`, `paragraph`).
+`changes` narrows by repeatable `--author`; `comments` by a single
+`--author` and `--latest`. Neither takes `-p` (`changes -p` and
+`comments -p` exit 2); to narrow by paragraph, use `read --json -p`.
 
 ## validate `<FILE>`
 
@@ -231,7 +243,11 @@ anchor, with their threads and resolution; header and footer comments are
 still dropped). Without it, comments are dropped and warned
 (`COMMENTS_DROPPED`). Images, links, styles, lists, and notes come along;
 more files fold left; a style the first document already has (same type and
-name) keeps the first document's look. Rendering flags as `convert`.
+name) keeps the first document's look. Rendering to PDF/PNG takes the
+shared `convert` rendering flags only (`--revisions`,
+`--revision-palette`, `--dpi`, `--move-comments`, `--changed-pages`,
+`--pages SPEC`): `--fail-on-substitution`, `--update-fields`, and
+`--timeout` are `convert` flags and exit 2 on `append`.
 
 ## scrub `<FILE>`
 

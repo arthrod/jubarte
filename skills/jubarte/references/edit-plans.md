@@ -76,11 +76,14 @@ Existing revisions: when `summary.revisions > 0` the plan needs
 `"existing_revisions"`: `"keep"` tracks your edits beside theirs (what
 Word does when you type on a received redline), `"accept"` or `"reject"`
 flattens first and reports `base_sha256`; the default refuses. Under
-`keep` you cannot edit text inside their insertions or deletions, nor
-delete, merge, or reformat a paragraph whose mark or properties they
-changed, nor fill a control until the tracked emitter handles fills;
-resolve those changes first with `resolve_revisions` or
-`edit -p r12 --accept`.
+`keep`, text edits inside another author's insertion succeed: replacing
+or deleting the inserted words passes `--dry-run` with exit 0 and status
+`ok` for both its author and another author (a same-author reword folds
+into the insertion; another author's splits it, reported as
+`split_revisions`). What stays refused under `keep` is deleting, merging,
+or reformatting a paragraph whose mark or properties they changed, and
+filling a control until the tracked emitter handles fills; resolve those
+changes first with `resolve_revisions` or `edit -p r12 --accept`.
 
 ## Operation kinds
 
@@ -110,14 +113,21 @@ resolve those changes first with `resolve_revisions` or
   inserted text sit inside the insertion in the redline (Word shows them
   normally). An operation may attach a `comment` directly to the changed
   text (`replace`, `insert`, `insert_paragraph` take an optional
-  `comment`); it is anchored to the new words.
+  `comment`); it is anchored to the new words:
+  `{"kind": "replace", "paragraph": "p0", "find": "hello",
+  "replacement": "hi", "comment": "see note"}` passes `--dry-run` with
+  exit 0 and status `ok` (verified on 0.20.0).
 - `reply_comment` (`comment_id`, `text`), `resolve_comment`
   (`comment_id`, `done` default true; false reopens), `edit_comment`
   (`comment_id`, `text`; keeps the comment's author), `delete_comment`
   (`comment_id`; replies and anchors go with it). Acting on another
-  author's comment is allowed and noted, and so is deleting your own
-  comment whose thread holds their reply: `resolve`, `restore`, `strike`,
-  `comment`, and `reply` stay available there. `"others": "keep"`
+  author's comment is allowed and noted. Deleting your own comment whose
+  thread holds a foreign reply is allowed by default (the report notes the
+  deleted reply, e.g. `c1 is by "Bob"; their reply was deleted with c0`)
+  but refused under `"others": "keep"` (`COMMENT_NOT_YOURS`, exit 3:
+  `deleting c0 deletes c1, a reply by "Bob"` — resolve the thread instead).
+  `resolve`, `restore`, `strike`, `comment`, and `reply` stay available
+  there. `"others": "keep"`
   (`--keep-others`, `JUBARTE_KEEP_OTHERS=1`) refuses deleting, rewording,
   resolving, or reopening their comment (`COMMENT_NOT_YOURS`): reply
   instead. The same guard refuses accepting or rejecting their tracked
@@ -152,6 +162,12 @@ resolve those changes first with `resolve_revisions` or
   | `choice` | drop-down, combo-box | a list item's value or display text; the display text is written; a choice outside the list is `INVALID_EDIT` and names the allowed values |
   | `checked` | checkbox | written with Word's glyph |
   | `date` | date picker | `YYYY-MM-DD`, in the control's own date format, with English month and day names; anything else is `INVALID_EDIT` |
+  Each `fill_control` takes exactly one value field. Concrete operations
+  (each passes `--dry-run` with exit 0 and status `ok` on 0.20.0):
+  `{"kind": "fill_control", "control": "cc3", "choice": "One"}` (a list
+  item's value; the display text `"Chile"` matches too),
+  `{"kind": "fill_control", "control": "cc2", "checked": true}`,
+  `{"kind": "fill_control", "control": "p0.cc0", "date": "2026-10-02"}`.
   The control keeps its tag, alias, and lock; the placeholder flag goes, as
   when a person types into it. A block-level control becomes one paragraph
   with its first paragraph's properties. In the redline the fill shows as
@@ -178,6 +194,10 @@ resolve those changes first with `resolve_revisions` or
   differ are edited, so the rest keeps its runs and formatting). Needs no
   anchors. New words take the formatting of the run before them.
   Structural whitespace stays where it is; tabs, breaks, and symbols stay.
+  Write tabs and line breaks in `text` as JSON escapes (`"text":
+  "hi\tthere\nmore"`): that rewrite passes `--dry-run` with exit 0 and
+  status `ok` (verified on 0.20.0); the source range carrying them is what
+  refuses, not the new text.
   It is refused where a `replace` would be: a changed word inside a link
   or a field refuses a `rewrite` too. A changed field or link text can
   refuse the operation.

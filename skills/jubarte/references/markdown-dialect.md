@@ -85,7 +85,7 @@ Markdown to Word is CommonMark with GitHub tables, strikethrough, task
 lists, and footnotes. A YAML front matter's `title:` and `author:` become
 the document properties; `track_changes: on|off` sets Word's Track Changes
 switch (`--tracking on|off` overrides it). CriticMarkup in the Markdown
-(`{++added++}`, `{--removed++}`, `{==text==}{>>comment<<}`) becomes
+(`{++added++}`, `{--removed--}`, `{==text==}{>>comment<<}`) becomes
 tracked changes and comments.
 
 A change or comment that names no author or date takes them from, in
@@ -132,5 +132,6 @@ split evenly; style, borders, and shading come from the reference doc or
 later edits); image sizing beyond text width (pictures land at most the
 text width); positional-tab dot leaders and paragraph bottom-border rules
 beyond `---` (a paragraph with a bottom border); heading-based TOC
-filling without `--update-fields` or the `insert_toc` operation (an
-unfilled TOC stays empty until Word updates its fields).
+filling without `--update-fields` (an `insert_toc` field without top-level
+`"update_fields": true` stays empty until Word updates its fields; pair
+them as [edit plans](edit-plans.md#operation-kinds) describes).
