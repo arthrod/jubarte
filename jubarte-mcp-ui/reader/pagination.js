@@ -296,9 +296,22 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
                   (links.set(parent, { start: start + from, name: parent.textContent }),
                   links.get(parent))
                 : null;
+            const shape = parent?.type.name === "image_alt" ? parent.attrs.data || {} : null,
+              extent = shape?.pictureId ? result.pictures?.get(shape.pictureId) : null;
             const run = {
               id,
               text: part,
+              ...(shape ? { image: true } : {}),
+              ...(extent?.inline
+                ? {
+                    picture: {
+                      id: shape.pictureId,
+                      mime: shape.pictureMime,
+                      widthPx: extent.widthPx,
+                      heightPx: extent.heightPx,
+                    },
+                  }
+                : {}),
               ...(reference ? { footnoteId: reference, refId: `fnref-${start + from}` } : {}),
               font: `${italic ? "italic" : "normal"} ${bold ? 700 : 400} ${code ? 13 : fontSize}px ${code && type !== "code_block" ? '"JetBrains Mono", monospace' : family}`,
               marks: { strong: bold, em: italic, code },
@@ -602,7 +615,99 @@ function markerBox(font, box) {
   if (!glyphs || box?.baseline == null) return { lineHeight: "29px" };
   return { top: box.baseline - glyphs.ascent, lineHeight: `${glyphs.ascent + glyphs.descent}px` };
 }
+// The card fetches a picture's bytes when its page is drawn (#95); the host sets the
+// loader, which returns a data: URL or null. Until then the box holds the alt text.
+let pictureLoader = null;
+export function setPictureLoader(load) {
+  pictureLoader = load;
+}
+function Picture({ picture, alt, props }) {
+  const [src, setSrc] = React.useState(null);
+  React.useEffect(() => {
+    if (!picture.mime || !pictureLoader) return;
+    let live = true;
+    Promise.resolve(pictureLoader(picture)).then(
+      (url) => {
+        if (live && url) setSrc(url);
+      },
+      () => {},
+    );
+    return () => {
+      live = false;
+    };
+  }, [picture.id, picture.mime]);
+  return h(
+    "span",
+    { ...props, className: props.className + (src ? " loaded" : "") },
+    src
+      ? h("img", {
+          src,
+          alt,
+          draggable: false,
+          style: { display: "block", width: "100%", height: "100%" },
+        })
+      : h("span", { className: "paged-picture-alt" }, alt),
+  );
+}
+// A run a comment covers opens its discussion, by mouse or keyboard; a picture keeps that too (#122).
+function anchorProps(info, onSelect) {
+  const ids = [
+    ...new Set(
+      (info?.marks || []).flatMap((m) =>
+        m.type.name === "commentAnchor" ? m.attrs.ids || [] : [],
+      ),
+    ),
+  ];
+  if (!ids.length) return {};
+  return {
+    "data-discussions": ids.join("|"),
+    tabIndex: 0,
+    role: "button",
+    "aria-label": "Open discussion",
+    onClick: (e) => {
+      if (e.target !== e.currentTarget && e.target.closest?.("a")) return;
+      onSelect(ids[0]);
+    },
+    onKeyDown: (e) => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        onSelect(ids[0]);
+      }
+    },
+  };
+}
 function renderRun(run, info, onSelect, repeated = false) {
+  if (run.picture?.drawHeight != null) {
+    const names = (info?.marks || []).map((m) => m.type.name);
+    return h(Picture, {
+      key: run.runId + "-" + run.pmRange.from,
+      picture: run.picture,
+      alt: run.text,
+      props: {
+        ...anchorProps(info, onSelect),
+        className: ["premirror-run", "paged-picture", info?.revisionKind || "", ...names].join(" "),
+        "data-pm-from": run.pmRange.from,
+        "data-pm-to": run.pmRange.to,
+        title: [
+          info?.imageTitle,
+          (info?.marks || [])
+            .flatMap((m) => m.attrs.records || [])
+            .map((r) => [r.kind, r.author, r.referenceId].filter(Boolean).join(" · "))
+            .join(", "),
+        ]
+          .filter(Boolean)
+          .join(" — "),
+        style: {
+          position: "absolute",
+          left: run.x,
+          top: run.top ?? 0,
+          width: run.picture.drawWidth,
+          height: run.picture.drawHeight,
+        },
+      },
+    });
+  }
   const props = {
     className: [
       "premirror-run",
@@ -635,30 +740,7 @@ function renderRun(run, info, onSelect, repeated = false) {
       ...(run.wordSpacing ? { wordSpacing: `${run.wordSpacing}px` } : {}),
     },
   };
-  const ids = [
-    ...new Set(
-      (info?.marks || []).flatMap((m) =>
-        m.type.name === "commentAnchor" ? m.attrs.ids || [] : [],
-      ),
-    ),
-  ];
-  if (ids.length) {
-    props["data-discussions"] = ids.join("|");
-    props.tabIndex = 0;
-    props.role = "button";
-    props["aria-label"] = "Open discussion";
-    props.onClick = (e) => {
-      if (e.target !== e.currentTarget && e.target.closest?.("a")) return;
-      onSelect(ids[0]);
-    };
-    props.onKeyDown = (e) => {
-      if (e.target !== e.currentTarget) return;
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        onSelect(ids[0]);
-      }
-    };
-  }
+  Object.assign(props, anchorProps(info, onSelect));
   const names = info?.marks?.map((m) => m.type.name) || [];
   let content = run.text;
   if (info?.href) {

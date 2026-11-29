@@ -272,9 +272,6 @@ importers:
       vite:
         specifier: 7.3.5
         version: 7.3.5(yaml@2.8.3)
-      vite-plugin-console-pipe:
-        specifier: ^2.1.0
-        version: 2.1.0(esbuild@0.27.7)(rollup@4.68.8)(vite@7.3.5(yaml@2.8.3))
       vite-plugin-singlefile:
         specifier: 2.3.4
         version: 2.3.4(rollup@4.68.8)(vite@7.3.5(yaml@2.8.3))
@@ -1208,10 +1205,6 @@ packages:
     resolution: {integrity: sha512-J7ZjMvHd9O1fcT/5V09QWaaSl2BbWx3F6O08spde82Namf9UB0GxRVIPiNbVsdKkoizHiSpTodo3vp2bAy91MA==}
     engines: {node: '>=6.0.0'}
 
-  source-map@0.7.6:
-    resolution: {integrity: sha512-i5uvt8C3ikiWeNZSVZNWcfZPItFQOsYTUAOkcUPGd8DqDy1uOUikjt5dG+uRlwyvR108Fb9DOd4GvXfT0N2/uQ==}
-    engines: {node: '>= 12'}
-
   std-env@4.3.0:
     resolution: {integrity: sha512-OtU/EgQ1kIm5KwqQpBC6ZEMXrZRui11w8zgfTWp8cdO9B8OaPsbA8bTHO2P+HNo1VlUTGMVBwPhydu6poeXiag==}
 
@@ -1272,13 +1265,6 @@ packages:
 
   vfile@6.0.3:
     resolution: {integrity: sha512-KzIbH/9tXat2u30jf+smMwFCsno4wHVdNmzFyL+T/L3UGqqk6JKfVqOFOZEpZSHADH1k40ab6NUIXZq422ov3Q==}
-
-  vite-plugin-console-pipe@2.1.0:
-    resolution: {integrity: sha512-Y63gs3JaR5pd3kBiK1z22nFmei7qoMdJ/va6J12qctk37dX1+wrHbEb5dgiM6OaZaCjQUC5xgxIrG602EQlMZw==}
-    peerDependencies:
-      esbuild: '>=0.25.0'
-      rollup: '>=4.53.2'
-      vite: '>=6.2.0'
 
   vite-plugin-singlefile@2.3.4:
     resolution: {integrity: sha512-1FAhlTCL6KJDpSUudrVU+gspapvS+tmKCg70vwNaAU6tyXn3E/C6+NnwQIze06byhBRv7VggZ78K0h+J/Rsdrg==}
@@ -2409,8 +2395,6 @@ snapshots:
 
   source-map-js@1.2.4: {}
 
-  source-map@0.7.6: {}
-
   std-env@4.3.0: {}
 
   symbol-tree@3.2.4: {}
@@ -2480,13 +2464,6 @@ snapshots:
     dependencies:
       '@types/unist': 3.0.3
       vfile-message: 4.0.4
-
-  vite-plugin-console-pipe@2.1.0(esbuild@0.27.7)(rollup@4.68.8)(vite@7.3.5(yaml@2.8.3)):
-    dependencies:
-      esbuild: 0.27.7
-      rollup: 4.68.8
-      source-map: 0.7.6
-      vite: 7.3.5(yaml@2.8.3)
 
   vite-plugin-singlefile@2.3.4(rollup@4.68.8)(vite@7.3.5(yaml@2.8.3)):
     dependencies:
