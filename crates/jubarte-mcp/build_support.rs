@@ -6,27 +6,31 @@ use saphyr::{LoadableYamlNode, Yaml};
 
 // Frontmatter is JSON-compatible YAML. Preserve optional fields as well as
 // name/description, with a build error for unsupported YAML values.
-fn json(value: &Yaml<'_>) -> serde_json::Value {
+fn json(value: &Yaml<'_>, path: &str) -> serde_json::Value {
     if let Some(text) = value.as_str() {
         text.into()
     } else if let Some(map) = value.as_mapping() {
         map.iter()
             .map(|(key, value)| {
-                (
-                    key.as_str().expect("frontmatter string key").into(),
-                    json(value),
-                )
+                let key = key.as_str().unwrap_or_else(|| panic!("frontmatter string key at {path}"));
+                (key.into(), json(value, &format!("{path}.{key}")))
             })
             .collect::<serde_json::Map<_, _>>()
             .into()
     } else if let Some(items) = value.as_vec() {
-        items.iter().map(json).collect::<Vec<_>>().into()
+        items.iter().enumerate().map(|(index, item)| json(item, &format!("{path}[{index}]"))).collect::<Vec<_>>().into()
     } else if let Some(boolean) = value.as_bool() {
         boolean.into()
     } else if let Some(integer) = value.as_integer() {
         integer.into()
+    } else if value.is_null() {
+        serde_json::Value::Null
+    } else if let Some(number) = value.as_floating_point() {
+        serde_json::Number::from_f64(number)
+            .unwrap_or_else(|| panic!("non-finite skill frontmatter value at {path}"))
+            .into()
     } else {
-        panic!("unsupported skill frontmatter value: {value:?}");
+        panic!("unsupported skill frontmatter value at {path}: {value:?}");
     }
 }
 
@@ -44,7 +48,7 @@ pub(crate) fn parse_frontmatter(skill: &str) -> serde_json::Value {
     }
     let documents = Yaml::load_from_str(&frontmatter).expect("valid skill YAML");
     assert_eq!(documents.len(), 1);
-    let frontmatter = json(&documents[0]);
+    let frontmatter = json(&documents[0], "$");
     assert_eq!(frontmatter["name"], "jubarte");
     assert!(
         !frontmatter["description"]
@@ -80,6 +84,24 @@ mod tests {
     #[should_panic(expected = "skill frontmatter end")]
     fn frontmatter_requires_closing_line() {
         parse_frontmatter("---\nname: jubarte\ndescription: text\n");
+    }
+
+    #[test]
+    fn yaml_json_scalars() {
+        let parsed = parse_frontmatter("---\nname: jubarte\ndescription: text\nlicense: null\nallowed-tools:\nmetadata:\n  values: [1.5, 2, true, false, text, null]\n---\n");
+        assert_eq!(parsed["license"], serde_json::Value::Null);
+        assert_eq!(parsed["allowed-tools"], serde_json::Value::Null);
+        assert_eq!(parsed["metadata"]["values"], serde_json::json!([1.5, 2, true, false, "text", null]));
+    }
+    #[test]
+    #[should_panic(expected = "$.metadata.values[0]")]
+    fn yaml_nonfinite_error_has_path() {
+        parse_frontmatter("---\nname: jubarte\ndescription: text\nmetadata:\n  values: [.inf]\n---\n");
+    }
+    #[test]
+    #[should_panic(expected = "$.metadata.value")]
+    fn yaml_unsupported_error_has_path() {
+        parse_frontmatter("---\nname: jubarte\ndescription: text\nmetadata:\n  value: !custom text\n---\n");
     }
 
 }
