@@ -12,8 +12,8 @@ use std::io::Read;
 
 pub(crate) const URI: &str = "ui://jubarte/document.html";
 const MIME: &str = "text/html;profile=mcp-app";
-const PIN: &str = "ffba4062d9f16c2d82da54ee822a4d039f4b1035e3bd2ea47c1968e5062261e6";
-const RAW_BYTES: u64 = 3_510_387;
+const PIN: &str = "71739f408f97c8e3d441c9984eb83dcaa6bc228628eec7cd3c6c62f4be7a2d74";
+const RAW_BYTES: u64 = 3_510_547;
 const CARD: &[u8] = include_bytes!("../assets/document.html.gz");
 
 fn meta() -> rmcp::model::MetaObject {

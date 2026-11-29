@@ -145,10 +145,18 @@ body.fixed {
     flex: none;
     color: var(--primary);
 }
+/* the label shrinks with its cell, so a long name wraps instead of running
+   under the grid's clipped edge and taking the size with it (#314) */
+.file .filelabel {
+    flex: 1 1 auto;
+    min-width: 0;
+    /* the row is a button, and buttons are nowrap card-wide */
+    white-space: normal;
+}
 .file .filename {
     font-size: 13px;
     font-weight: 600;
-    word-break: break-word;
+    overflow-wrap: anywhere;
 }
 /* each part of a document's meta line wraps whole (#314) */
 .meta-part {

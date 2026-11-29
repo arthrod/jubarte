@@ -129,6 +129,7 @@ function createColumn(column, prefix = "") {
       button.className = "file";
       button.innerHTML = DOC_GLYPH;
       const label = document.createElement("span");
+      label.className = "filelabel";
       const name = document.createElement("span");
       name.className = "filename";
       name.textContent = baseName(f.path);
@@ -534,11 +535,19 @@ function alignColumns() {
     const shown = columns.filter((pane) => !pane.column.hidden);
     const fits = shown.map((pane) => pane.column.querySelector('[id$="pages-fit"]'));
     for (const el of fits) el.style.removeProperty("--align");
-    const rows = new Set(shown.map((pane) => Math.round(pane.column.getBoundingClientRect().top)));
-    if (shown.length < 2 || rows.size !== 1) return;
-    const tops = fits.map((el) => el.getBoundingClientRect().top);
-    const lowest = Math.max(...tops);
-    fits.forEach((el, i) => el.style.setProperty("--align", `${lowest - tops[i]}px`));
+    // Columns that wrap (two on a row, one below) are aligned row by row.
+    /** @type {Map<number, HTMLElement[]>} */
+    const rows = new Map();
+    shown.forEach((pane, i) => {
+      const row = Math.round(pane.column.getBoundingClientRect().top);
+      rows.set(row, [...(rows.get(row) ?? []), fits[i]]);
+    });
+    for (const row of rows.values()) {
+      if (row.length < 2) continue;
+      const tops = row.map((el) => el.getBoundingClientRect().top);
+      const lowest = Math.max(...tops);
+      row.forEach((el, i) => el.style.setProperty("--align", `${lowest - tops[i]}px`));
+    }
   });
 }
 app.onhostcontextchanged = (ctx) => applyHostContext(ctx);

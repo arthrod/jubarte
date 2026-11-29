@@ -14,13 +14,13 @@ gives it, from a 360 px phone to a 1440 px desktop.
 
 | Where | What |
 | --- | --- |
-| `src/view.js` | A single page sits in the middle of its column (`fit()` sets `left`). Columns side by side start their pages at one height (`alignColumns()`, re-run by a `ResizeObserver` on every column and by `document.fonts.ready`). The layout controls (Single / 2 columns / 3 columns / Swap) show only while two documents or more are open. The output meta line is built from `.meta-part` spans, so it wraps between parts instead of inside one. The file list shows each file's size. The host's `safeAreaInsets` become the `--safe-*` CSS variables. |
-| `src/view.css` | Body padding follows the safe-area variables. `--align` pushes a column's pages down to the lowest top. Under 480 px the padding is tighter and the file grid has one column. |
+| `src/view.js` | A single page sits in the middle of its column (`fit()` sets `left`). Columns side by side start their pages at one height, row by row when they wrap (two on a row, one below, around 800–1000 px): `alignColumns()`, re-run by a `ResizeObserver` on every column and by `document.fonts.ready`. The layout controls (Single / 2 columns / 3 columns / Swap) show only while two documents or more are open. The output meta line is built from `.meta-part` spans, so it wraps between parts instead of inside one. The file list shows each file's size. The host's `safeAreaInsets` become the `--safe-*` CSS variables. |
+| `src/view.css` | Body padding follows the safe-area variables. A file's label shrinks with its cell and wraps a long name: the row is a `<button>`, and a bundled stylesheet makes every button `nowrap`, so the label resets `white-space`. `--align` pushes a column's pages down to the lowest top. Under 480 px the padding is tighter and the file grid has one column. |
 | `src/pick.js` | `fileSize(bytes)` gives `B`, `KB` or `MB`, and `""` for anything else. |
 | `src/document.html` | `nav.column-controls` starts out `hidden`. |
 | `tsconfig.json`, `pnpm typecheck` | `tsc --checkJs` over `view.js`, `pick.js`, `fonts.js` and `pictures.js`, each marked `// @ts-check`. CI runs it before `pnpm test` (the Type-Safety check, #313). |
 | `src/responsive.test.js` | jsdom tests: the controls, the meta parts, the file sizes and the safe-area variables. All four were RED before the change. |
-| `e2e/responsive.e2e.mjs` | The measurer in real Chrome: list, single and three-document states at 360, 768 and 1440 px, nine cases in all. Each case checks that nothing scrolls sideways or sits past the frame's edge, that the pages fit and are centred, that side-by-side pages start at one top, and that the controls show only with three documents. |
+| `e2e/responsive.e2e.mjs` | The measurer in real Chrome: list, single, three-document and uneven-header states (a long file name) at 360, 768, 900 and 1440 px, 16 cases in all. Each case checks:<br>• nothing scrolls sideways or sits past the frame's edge;<br>• each page is drawn at its own width or its column's, never smaller, and is centred;<br>• columns that share a row start their pages at one top;<br>• the controls show only with two documents or more. |
 
 ## Rebuild and repin, after any change under `src/`
 
@@ -54,11 +54,11 @@ Rust server, use a two-line script that runs `target/debug/jubarte mcp "$@"`.
 Without it, the harness takes `jubarte-python/.venv/bin/jubarte-mcp`, which
 needs `jubarte-docx[mcp]`, the MCP SDK, installed in that venv.
 
-Results on 2026-11-29 against the Rust server:
+Results on 2026-11-29 against the Rust server, after codex's review (which found the wrapped-row case and the missing lower bound on page width; the long-name state then exposed the clipped file list):
 
 - typecheck: 0 errors;
 - vitest: 295 passed, and the reader's tests 283 passed;
-- `responsive.e2e.mjs`: 9 of 9;
+- `responsive.e2e.mjs`: 16 of 16;
 - `it_mcp`: 120 passed, and the `jubarte-mcp` unit tests 33 passed.
 
 ## Known gaps

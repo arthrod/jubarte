@@ -18,11 +18,14 @@ import { startHarness } from "./harness.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const adoption = join(here, "../../examples/adoption/08-accept-reject");
-const WIDTHS = [360, 768, 1440];
+const WIDTHS = [360, 768, 900, 1440];
 const STATES = {
   list: {},
   single: { path: "redline.docx" },
   three: { paths: ["original.docx", "revised.docx", "redline.docx"] },
+  // A long name wraps its column's header, so the headers of one row differ
+  // in height: the case that needs alignment per row (codex review of #316).
+  uneven: { paths: ["original.docx", "revised-after-the-second-round-of-comments-from-counsel.docx", "redline.docx"] },
 };
 
 let root;
@@ -31,6 +34,7 @@ let browser;
 before(async () => {
   root = mkdtempSync(join(tmpdir(), "jubarte-responsive-"));
   for (const f of ["original.docx", "revised.docx", "redline.docx"]) copyFileSync(join(adoption, f), join(root, f));
+  copyFileSync(join(adoption, "revised.docx"), join(root, "revised-after-the-second-round-of-comments-from-counsel.docx"));
   h = await startHarness({ root });
   browser = await chromium.launch({ channel: "chrome", headless: !process.env.HEADED });
 });
@@ -70,8 +74,18 @@ function measure() {
   const fits = columns.map((c) => c.querySelector("[id$='pages-fit']")).filter((f) => f && !f.closest("[hidden]"));
   const pages = fits.map((fit) => {
     const box = fit.getBoundingClientRect();
-    const page = fit.querySelector(".premirror-page-viewport").getBoundingClientRect();
-    return { fits: page.width <= box.width + 1, centered: Math.abs(page.left - box.left - (box.right - page.right)) <= 2, top: Math.round(page.top) };
+    const viewport = fit.querySelector(".premirror-page-viewport");
+    const page = viewport.getBoundingClientRect();
+    // The page is drawn at its natural width, or scaled down to the column:
+    // never smaller (codex review of #316).
+    const expected = Math.min(parseFloat(viewport.style.width), box.width);
+    return {
+      fits: page.width <= box.width + 1,
+      sized: Math.abs(page.width - expected) <= 2 && page.height > 0,
+      centered: Math.abs(page.left - box.left - (box.right - page.right)) <= 2,
+      top: Math.round(page.top),
+      row: Math.round(fit.closest("[data-document-column]").getBoundingClientRect().top),
+    };
   });
   const rows = new Set(columns.map((c) => Math.round(c.getBoundingClientRect().top)));
   const controls = document.querySelector(".column-controls");
@@ -90,7 +104,7 @@ for (const [state, args] of Object.entries(STATES)) {
       const { page, view } = await card(width, args);
       try {
         if (state === "list") await view.locator("#files-grid .file").first().waitFor({ timeout: 60_000 });
-        else await view.waitForFunction((n) => document.querySelectorAll("[data-document-column]:not([hidden]) .premirror-page-viewport").length === n, state === "three" ? 3 : 1, { timeout: 60_000 });
+        else await view.waitForFunction((n) => document.querySelectorAll("[data-document-column]:not([hidden]) .premirror-page-viewport").length === n, state === "three" || state === "uneven" ? 3 : 1, { timeout: 60_000 });
         await page.waitForTimeout(1000);
         const m = await view.evaluate(measure);
         assert.equal(m.overflow, 0, "no horizontal scroll");
@@ -98,10 +112,16 @@ for (const [state, args] of Object.entries(STATES)) {
         for (const p of m.pages) {
           assert.ok(p.fits, "the page fits its column");
           assert.ok(p.centered, "the page sits in the middle of its column");
+          assert.ok(p.sized, "the page is as wide as it can be: its own width, or its column's");
         }
-        if (m.sideBySide) assert.equal(new Set(m.pages.map((p) => p.top)).size, 1, `pages start at one height: ${m.pages.map((p) => p.top)}`);
+        // Columns that share a row start their pages at one height, also
+        // when the columns wrap onto a second row.
+        const byRow = Map.groupBy(m.pages, (p) => p.row);
+        for (const [row, pages] of byRow) {
+          if (pages.length > 1) assert.equal(new Set(pages.map((p) => p.top)).size, 1, `row ${row}: pages start at one height: ${pages.map((p) => p.top)}`);
+        }
         if (state === "three" && width === 1440) assert.ok(m.sideBySide, "three columns side by side on a desktop");
-        assert.equal(m.controls, state === "three", "layout controls only with two documents or more");
+        assert.equal(m.controls, state === "three" || state === "uneven", "layout controls only with two documents or more");
       } finally {
         await page.close();
       }
