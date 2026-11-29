@@ -467,7 +467,6 @@ fn inserted_block(dom: &Dom, block: NodeId) -> bool {
     whole_inserted(dom, block)
 }
 
-
 /// A block of the deleted region: a table whose rows are all deleted, or a
 /// paragraph Accept All removes. It carries a deletion, its mark is
 /// deleted, every run of it is deleted and nothing else in it survives: a

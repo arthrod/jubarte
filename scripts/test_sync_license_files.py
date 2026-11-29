@@ -98,17 +98,15 @@ class SyncLicenseFiles(unittest.TestCase):
         self.write("crates/jubarte-render/assets/fonts/LICENSE-Liberation", "Liberation: SIL OPEN FONT LICENSE\n")
         self.write(
             "jubarte-mcp-ui/THIRD_PARTY_NOTICES.md",
-            NOTICE_FILE.replace("jubarte-x", "Distinct MCP UI notice").replace("Upstream Author", "UI Author"),
+            NOTICE_FILE.replace("jubarte-x", "Distinct MCP UI notice").replace(
+                "2020 Upstream Author", "2021 UI Author"
+            ),
         )
-        self.write("jubarte-mcp-ui/src/port.rs", PORTED.replace("Upstream Author", "UI Author"))
+        self.write("jubarte-mcp-ui/src/port.rs", PORTED.replace("2020 Upstream Author", "2021 UI Author"))
         self.write("crates/jubarte-x/Cargo.toml", MANIFEST)
         self.write("crates/jubarte-x/src/lib.rs", OWN + "pub mod port;\n")
         self.write("crates/jubarte-x/src/port.rs", PORTED + "pub fn f() {}\n")
         self.write("crates/jubarte-x/THIRD_PARTY_NOTICES.md", NOTICE_FILE)
-        self.write(
-            "jubarte-mcp-ui/THIRD_PARTY_NOTICES.md", NOTICE_FILE.replace("2020 Upstream Author", "2021 UI Author")
-        )
-        self.write("jubarte-mcp-ui/src/port.rs", PORTED.replace("2020 Upstream Author", "2021 UI Author"))
         for folder in (
             "jubarte-python/compat",
             "jubarte-python/python/jubarte",
