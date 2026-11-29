@@ -974,6 +974,10 @@ jubarte doctor            # the faces compiled in, the folders searched, what is
 jubarte doctor --json
 ```
 
+`doctor --json` has `schema_version: 1`. Its family report covers the four
+open substitutes; it is not a document-specific availability check. An
+installed family outside that list can still render a document.
+
 Default per-user font directories are documented in the installation section
 of this repository.
 

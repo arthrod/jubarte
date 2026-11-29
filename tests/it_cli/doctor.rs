@@ -85,6 +85,7 @@ fn doctor_json_names_the_build_the_search_folder_and_what_is_missing() {
     let fonts = dir.path().join("fonts");
     std::fs::create_dir(&fonts).unwrap();
     let report = doctor(&fonts);
+    assert_eq!(report["schema_version"], 1, "{report}");
     let embedded = cfg!(feature = "embedded-fonts");
     assert_eq!(report["embedded"], embedded, "{report}");
     // The machine's folders are out of reach: jubarte's own is the one.

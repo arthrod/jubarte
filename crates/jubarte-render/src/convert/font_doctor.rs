@@ -77,6 +77,8 @@ pub struct SubstituteFamily {
 /// `jubarte doctor`'s report: what a render on this machine can draw with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct FontDoctor {
+    /// Version of this JSON report contract.
+    pub schema_version: u32,
     /// Whether this build carries the 16 embedded font programs.
     pub embedded: bool,
     /// The folders a render searches for an installed face, in order.
@@ -155,6 +157,7 @@ fn font_doctor_with(
         .map(|family| family.family.clone())
         .collect();
     FontDoctor {
+        schema_version: 1,
         embedded,
         search_directories,
         families,
@@ -174,6 +177,7 @@ pub fn font_doctor_text(report: &FontDoctor) -> String {
     } else {
         out.push_str("embedded fonts: no (this build draws with the faces of this machine)\n");
     }
+    out.push_str("Scope: four open substitute families; not a document-specific availability check.\n");
     if !report.search_directories.is_empty() {
         out.push_str("search folders:\n");
         for dir in &report.search_directories {
@@ -390,6 +394,7 @@ mod tests {
             &host(&[("Carlito", &[(false, false), (true, false)])]),
         );
         let json: serde_json::Value = serde_json::to_value(&report).expect("serializes");
+        assert_eq!(json["schema_version"], 1);
         assert_eq!(json["embedded"], false);
         assert_eq!(json["search_directories"], serde_json::json!(["/fonts"]));
         assert_eq!(
@@ -422,6 +427,8 @@ mod tests {
             &host(&[("Carlito", &[(false, false), (true, false)])]),
         );
         let text = font_doctor_text(&slim);
+        assert!(text.contains("four open substitute families"));
+        assert!(text.contains("not a document-specific availability check"));
         assert!(
             text.lines()
                 .any(|line| line.starts_with("embedded fonts: no")),
