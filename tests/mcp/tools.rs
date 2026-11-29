@@ -1196,3 +1196,64 @@ fn mcp_tools_changes_author_cli_parity() {
     assert!(!validator.is_valid(&json!({"file":"both.docx","author":"Ann"})));
     server.eof();
 }
+
+fn comment_thread(server: &Server) {
+    for (input, output, author, date, operation) in [
+        (
+            "a.docx",
+            "comment.docx",
+            "Ann",
+            DATE,
+            json!({"kind":"comment","paragraph":"p0","find":"30","text":"Review"}),
+        ),
+        (
+            "comment.docx",
+            "thread.docx",
+            "Bob",
+            "2026-01-02T00:00:00Z",
+            json!({"kind":"reply_comment","comment_id":"c0","text":"Agreed"}),
+        ),
+    ] {
+        let p = json!({"schema_version":1,"source_sha256":jubarte::inspect::source_sha256(&bytes(server,input)),"author":author,"date":date,"existing_revisions":"keep","operations":[operation]});
+        std::fs::write(server._root.path().join("thread.json"), p.to_string()).unwrap();
+        cli(
+            server,
+            &["edit", input, "--plan", "thread.json", "-o", output],
+        );
+    }
+}
+
+#[test]
+fn mcp_tools_comments_latest_cli_parity() {
+    let mut server = fixture();
+    comment_thread(&server);
+    let all = jsonl(&cli(&server, &["comments", "thread.docx", "--json"]));
+    assert_eq!(all.as_array().unwrap().len(), 2);
+    for latest in [true, false] {
+        for author in [None, Some("Ann"), Some("Bob"), Some("Missing")] {
+            let mut args = vec!["comments", "thread.docx", "--json"];
+            if latest {
+                args.push("--latest");
+            }
+            if let Some(author) = author {
+                args.extend(["--author", author]);
+            }
+            let expected = jsonl(&cli(&server, &args));
+            if latest && author.is_none() {
+                assert_eq!(expected.as_array().unwrap().len(), 1);
+                assert_eq!(expected[0]["author"], "Bob");
+            }
+            let got = ok(
+                &mut server,
+                "docx_comments",
+                json!({"file":"thread.docx","action":"list","latest":latest,"author":author}),
+            );
+            assert_eq!(got, expected, "latest={latest} author={author:?}");
+        }
+    }
+    assert_eq!(
+        ok(&mut server, "docx_comments", json!({"file":"thread.docx"})),
+        all
+    );
+    server.eof();
+}

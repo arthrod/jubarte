@@ -96,6 +96,7 @@ input!(Resolve {
 input!(Comments {
     pub file: String,
     #[serde(default)] pub action: Action,
+    #[serde(default)] pub latest: bool,
     pub out: Option<String>,
     pub author: Option<String>,
     pub datetime: Option<String>,

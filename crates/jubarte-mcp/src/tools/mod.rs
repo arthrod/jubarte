@@ -55,7 +55,7 @@ pub(crate) fn catalog() -> Vec<Tool> {
         ),
         tool::<Comments>(
             "docx_comments",
-            "List comments (read-only), or add, reply and resolve into an explicit new output. Mutations require author.",
+            "List comments (read-only) with optional author and latest (last matching comment per thread), or add, reply and resolve into a new output. Mutations require author.",
             false,
         ),
         tool::<File>(
@@ -571,13 +571,15 @@ fn comments(read: &impl Fn(&str) -> Result<Vec<u8>>, p: &Comments) -> Result<Wor
             || p.done.is_some()
             || p.datetime.is_some()
         {
-            return Err(invalid("list accepts file and optional author only"));
+            return Err(invalid(
+                "list accepts file, optional author and latest only",
+            ));
         }
         let comments = jubarte_edit::comments::list_comments(&bytes).map_err(engine)?;
         return Ok(Work::data(json!(jubarte_edit::comments::select_comments(
             comments,
             p.author.as_deref(),
-            false
+            p.latest
         ))));
     }
     let out = required(p.out.as_deref(), "out")?;
