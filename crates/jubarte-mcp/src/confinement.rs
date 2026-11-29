@@ -188,6 +188,7 @@ pub struct JobPermit {
     _admitted: OwnedSemaphorePermit,
     _running: OwnedSemaphorePermit,
     active: watch::Sender<Option<CancellationToken>>,
+    cancel: CancellationToken,
 }
 
 impl Drop for JobPermit {
@@ -244,6 +245,7 @@ impl JobGate {
                 _admitted: admitted,
                 _running: running,
                 active: self.active.clone(),
+                cancel: cancel.clone(),
             };
             // A synchronous status wake can cancel during this same poll.
             // Drop the fully constructed guard so status and both slots reset.
@@ -267,14 +269,16 @@ impl JobGate {
 /// ```
 pub struct PendingOutput<'permit> {
     staged: StagedFile,
-    _permit: &'permit JobPermit,
+    permit: &'permit JobPermit,
 }
 
 impl PendingOutput<'_> {
-    /// Check cancellation immediately before the atomic no-clobber commit.
+    /// Check the admitted request and caller tokens immediately before the
+    /// atomic no-clobber commit. A fresh caller token cannot bypass cancellation
+    /// of the request that owns this output.
     /// Cancellation racing with the commit after this check cannot undo it.
     pub fn commit(self, cancel: &CancellationToken) -> Result<PublishReport, Error> {
-        if cancel.is_cancelled() {
+        if self.permit.cancel.is_cancelled() || cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         self.staged.commit().map_err(Error::Publication)
@@ -288,6 +292,9 @@ impl Root {
                 io::ErrorKind::InvalidInput,
                 "permit belongs to another root",
             )));
+        }
+        if permit.cancel.is_cancelled() {
+            return Err(Error::Cancelled);
         }
         Ok(())
     }
@@ -306,10 +313,7 @@ impl Root {
             .output
             .prepare_new(Path::new(path), bytes)
             .map_err(Error::Io)?;
-        Ok(PendingOutput {
-            staged,
-            _permit: permit,
-        })
+        Ok(PendingOutput { staged, permit })
     }
 }
 
