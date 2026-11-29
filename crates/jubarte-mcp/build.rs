@@ -18,7 +18,6 @@ fn walk(root: &Path, directory: &Path, files: &mut Vec<String>) {
                 "skill symlinks and special files are forbidden"
             );
             assert_eq!(path.extension().and_then(|ext| ext.to_str()), Some("md"));
-            fs::read_to_string(&path).expect("skill files must be UTF-8 text");
             let name = path
                 .strip_prefix(root)
                 .unwrap()
@@ -41,6 +40,20 @@ fn main() {
     let mut files = Vec::new();
     walk(&root, &root, &mut files);
     files.sort();
+    let total = files
+        .iter()
+        .try_fold(0u64, |total, name| {
+            total.checked_add(
+                fs::metadata(root.join(name))
+                    .expect("skill file size")
+                    .len(),
+            )
+        })
+        .expect("skill size overflow");
+    build_support::validate_limits(files.len(), total);
+    for name in &files {
+        fs::read_to_string(root.join(name)).expect("skill files must be UTF-8 text");
+    }
     let skill = fs::read_to_string(root.join("SKILL.md")).expect("packaged SKILL.md");
     let frontmatter = build_support::parse_frontmatter(&skill);
     let mut output = format!("const FRONTMATTER: &str = {:?};\n", frontmatter.to_string());

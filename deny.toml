@@ -176,4 +176,4 @@ build-script = "31b905abf91292bab290271e993e347e06a1944e6305f742f69dbd01e6b89349
 # Embed the reviewed, text-only skill catalog at build time.
 [[bans.build.bypass]]
 name = "jubarte-mcp"
-build-script = "5d9820480358bb535820e97f633aec451c39cb500e6be653fd54d1406153bfe0"
+build-script = "fe598beaa85869379de7fd4e7b5e24d1af947565225363623d8ec6559fd434d3"

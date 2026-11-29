@@ -12,13 +12,20 @@ fn json(value: &Yaml<'_>, path: &str) -> serde_json::Value {
     } else if let Some(map) = value.as_mapping() {
         map.iter()
             .map(|(key, value)| {
-                let key = key.as_str().unwrap_or_else(|| panic!("frontmatter string key at {path}"));
+                let key = key
+                    .as_str()
+                    .unwrap_or_else(|| panic!("frontmatter string key at {path}"));
                 (key.into(), json(value, &format!("{path}.{key}")))
             })
             .collect::<serde_json::Map<_, _>>()
             .into()
     } else if let Some(items) = value.as_vec() {
-        items.iter().enumerate().map(|(index, item)| json(item, &format!("{path}[{index}]"))).collect::<Vec<_>>().into()
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| json(item, &format!("{path}[{index}]")))
+            .collect::<Vec<_>>()
+            .into()
     } else if let Some(boolean) = value.as_bool() {
         boolean.into()
     } else if let Some(integer) = value.as_integer() {
@@ -36,7 +43,11 @@ fn json(value: &Yaml<'_>, path: &str) -> serde_json::Value {
 
 pub(crate) fn parse_frontmatter(skill: &str) -> serde_json::Value {
     let mut lines = skill.lines();
-    assert_eq!(lines.next().map(str::trim_end), Some("---"), "skill frontmatter start");
+    assert_eq!(
+        lines.next().map(str::trim_end),
+        Some("---"),
+        "skill frontmatter start"
+    );
     let mut frontmatter = String::new();
     loop {
         let line = lines.next().expect("skill frontmatter end");
@@ -57,6 +68,16 @@ pub(crate) fn parse_frontmatter(skill: &str) -> serde_json::Value {
             .is_empty()
     );
     frontmatter
+}
+
+// SEP-2640 protocol limits and the stricter package plan budget.
+pub(crate) fn validate_limits(files: usize, bytes: u64) {
+    assert!(files <= 512, "skill exceeds the 512-file protocol limit");
+    assert!(
+        bytes <= 16 * 1024 * 1024,
+        "skill exceeds the 16 MiB protocol limit"
+    );
+    assert!(files <= 128, "skill exceeds the 128-file package budget");
 }
 
 #[cfg(test)]
@@ -88,20 +109,48 @@ mod tests {
 
     #[test]
     fn yaml_json_scalars() {
-        let parsed = parse_frontmatter("---\nname: jubarte\ndescription: text\nlicense: null\nallowed-tools:\nmetadata:\n  values: [1.5, 2, true, false, text, null]\n---\n");
+        let parsed = parse_frontmatter(
+            "---\nname: jubarte\ndescription: text\nlicense: null\nallowed-tools:\nmetadata:\n  values: [1.5, 2, true, false, text, null]\n---\n",
+        );
         assert_eq!(parsed["license"], serde_json::Value::Null);
         assert_eq!(parsed["allowed-tools"], serde_json::Value::Null);
-        assert_eq!(parsed["metadata"]["values"], serde_json::json!([1.5, 2, true, false, "text", null]));
+        assert_eq!(
+            parsed["metadata"]["values"],
+            serde_json::json!([1.5, 2, true, false, "text", null])
+        );
     }
     #[test]
     #[should_panic(expected = "$.metadata.values[0]")]
     fn yaml_nonfinite_error_has_path() {
-        parse_frontmatter("---\nname: jubarte\ndescription: text\nmetadata:\n  values: [.inf]\n---\n");
+        parse_frontmatter(
+            "---\nname: jubarte\ndescription: text\nmetadata:\n  values: [.inf]\n---\n",
+        );
     }
     #[test]
     #[should_panic(expected = "$.metadata.value")]
     fn yaml_unsupported_error_has_path() {
-        parse_frontmatter("---\nname: jubarte\ndescription: text\nmetadata:\n  value: !custom text\n---\n");
+        parse_frontmatter(
+            "---\nname: jubarte\ndescription: text\nmetadata:\n  value: !custom text\n---\n",
+        );
     }
 
+    #[test]
+    fn limits_accept_boundaries() {
+        validate_limits(128, 16 * 1024 * 1024);
+    }
+    #[test]
+    #[should_panic(expected = "512")]
+    fn limits_reject_protocol_file_overflow() {
+        validate_limits(513, 0);
+    }
+    #[test]
+    #[should_panic(expected = "128")]
+    fn limits_reject_package_file_overflow() {
+        validate_limits(129, 0);
+    }
+    #[test]
+    #[should_panic(expected = "16 MiB")]
+    fn limits_reject_byte_overflow() {
+        validate_limits(1, 16 * 1024 * 1024 + 1);
+    }
 }
