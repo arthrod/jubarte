@@ -10,7 +10,7 @@ use std::{
     io::{self, Read},
     path::Path,
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 /// Maximum input document size (512 MiB), including growth after metadata checks.
 pub const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
@@ -116,7 +116,7 @@ pub use tokio_util::sync::CancellationToken;
 /// Typed admission and publication failures for the tool adapter.
 #[derive(Debug)]
 pub enum Error {
-    /// Four jobs already wait behind the running job.
+    /// Queue full, or a cancelled synchronous worker has not exited yet.
     Busy,
     /// Input exceeds the maximum document size, possibly after growing mid-read.
     InputTooLarge,
@@ -132,7 +132,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InputTooLarge => f.write_str("INPUT_TOO_LARGE: input exceeds 512 MiB"),
-            Self::Busy => f.write_str("BUSY: four jobs are already queued"),
+            Self::Busy => f.write_str("BUSY: queue full or cancelled worker still running"),
             Self::Cancelled => f.write_str("CANCELLED: output was not published"),
             Self::Io(error) => error.fmt(f),
             Self::Publication(error) => error.fmt(f),
@@ -154,6 +154,7 @@ impl std::error::Error for Error {
 pub struct JobGate {
     admitted: Arc<Semaphore>,
     running: Arc<Semaphore>,
+    active: watch::Sender<Option<CancellationToken>>,
 }
 
 impl Default for JobGate {
@@ -161,6 +162,7 @@ impl Default for JobGate {
         Self {
             admitted: Arc::new(Semaphore::new(5)),
             running: Arc::new(Semaphore::new(1)),
+            active: watch::channel(None).0,
         }
     }
 }
@@ -170,6 +172,15 @@ impl Default for JobGate {
 pub struct JobPermit {
     _admitted: OwnedSemaphorePermit,
     _running: OwnedSemaphorePermit,
+    active: watch::Sender<Option<CancellationToken>>,
+}
+
+impl Drop for JobPermit {
+    fn drop(&mut self) {
+        // Clear status before releasing the running semaphore. The worker, not
+        // its async caller, owns this guard until synchronous work truly exits.
+        self.active.send_replace(None);
+    }
 }
 
 impl JobGate {
@@ -184,15 +195,27 @@ impl JobGate {
             .clone()
             .try_acquire_owned()
             .map_err(|_| Error::Busy)?;
-        let running = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(Error::Cancelled),
-            permit = self.running.clone().acquire_owned() => permit.expect("private semaphore is never closed"),
-        };
-        Ok(JobPermit {
-            _admitted: admitted,
-            _running: running,
-        })
+        let mut active = self.active.subscribe();
+        let mut acquisition = Box::pin(self.running.clone().acquire_owned());
+        loop {
+            let running_cancel = active.borrow_and_update().clone().unwrap_or_default();
+            let running = tokio::select! {
+                biased;
+                () = cancel.cancelled() => return Err(Error::Cancelled),
+                () = running_cancel.cancelled() => return Err(Error::Busy),
+                changed = active.changed() => {
+                    changed.expect("gate retains the status sender");
+                    continue;
+                }
+                permit = &mut acquisition => permit.expect("private semaphore is never closed"),
+            };
+            self.active.send_replace(Some(cancel.clone()));
+            return Ok(JobPermit {
+                _admitted: admitted,
+                _running: running,
+                active: self.active.clone(),
+            });
+        }
     }
 }
 
@@ -373,6 +396,23 @@ mod job_tests {
         drop(next);
         let next = ready(poll(waiting[1].as_mut()));
         drop(next);
+    }
+
+    #[test]
+    fn mcp_confinement_cancelled_running_worker_reports_busy_until_exit() {
+        let gate = JobGate::default();
+        let running_token = CancellationToken::new();
+        let active = ready(poll(Box::pin(gate.acquire(&running_token)).as_mut()));
+        let token = CancellationToken::new();
+        let mut waiting: Vec<_> = (0..4).map(|_| Box::pin(gate.acquire(&token))).collect();
+        for future in &mut waiting { assert!(poll(future.as_mut()).is_pending()); }
+        running_token.cancel();
+        for future in &mut waiting {
+            assert!(matches!(poll(future.as_mut()), Poll::Ready(Err(Error::Busy))), "waiter wedged behind cancelled synchronous work");
+        }
+        assert!(matches!(poll(Box::pin(gate.acquire(&token)).as_mut()), Poll::Ready(Err(Error::Busy))));
+        drop(active);
+        drop(ready(poll(Box::pin(gate.acquire(&token)).as_mut())));
     }
 
     #[test]
