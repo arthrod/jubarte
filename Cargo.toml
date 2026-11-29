@@ -21,6 +21,19 @@ lto = "thin"
 [profile.bench]
 lto = "thin"
 
+# The Agent Skills binaries (jubarte-skill and jubarte-skill-slim, #196):
+# an executable an agent downloads, so size over build time. Everything
+# else is `release`. `panic = "unwind"` is said outright: a render that
+# cannot find a face is an error the caller reads (`FONT_UNAVAILABLE`),
+# never an abort of the agent's process.
+[profile.skill]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+strip = true
+panic = "unwind"
+
 [workspace.package]
 version = "0.20.0" # the release script bumps this and the "=" pins together
 edition = "2024"
