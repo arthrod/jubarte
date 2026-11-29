@@ -107,11 +107,10 @@ def check_entries(entries: list[Entry], variant: str = "slim") -> dict:
             except (UnicodeError, json.JSONDecodeError) as error:
                 raise ValueError(f"invalid JSON manifest: {name}") from error
     total = sum(sizes.values())
-    if variant != "full":
-        if total >= 16_777_216:
-            raise ValueError(f"protocol bytes: {total} >= 16777216")
-        if files > 512:
-            raise ValueError(f"protocol files: {files} > 512")
+    if total >= 16_777_216:
+        raise ValueError(f"protocol bytes: {total} >= 16777216")
+    if files > 512:
+        raise ValueError(f"protocol files: {files} > 512")
     if variant == "slim":
         if total > 16_146_432:
             raise ValueError(f"slim total: {total} > 16146432")
@@ -122,13 +121,13 @@ def check_entries(entries: list[Entry], variant: str = "slim") -> dict:
                 raise ValueError(f"{component}: {sizes[component]} > {limit}")
         if lines >= 500:
             raise ValueError(f"SKILL.md lines: {lines} >= 500")
-    ceiling = {"slim": 16_146_432, "protocol": 16_777_215, "full": None}[variant]
+    ceiling = {"slim": 16_146_432, "protocol": 16_777_215, "full": 16_777_215}[variant]
     return {
         **sizes,
         "total": total,
         "files": files,
         "lines": lines,
-        "headroom": None if ceiling is None else ceiling - total,
+        "headroom": ceiling - total,
     }
 
 

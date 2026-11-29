@@ -146,10 +146,19 @@ def test_exact_budgets_are_accepted_and_headroom_measured():
     assert result["files"] == 4
 
 
-def test_full_measures_large_binary_without_size_gate():
-    result = check_entries([Entry("bin/jubarte", 40_000_000)], "full")
-    assert result["total"] == 40_000_000
-    assert result["headroom"] is None
+def test_full_skips_slim_component_budgets_only():
+    result = check_entries([Entry("bin/jubarte", 16_000_000)], "full")
+    assert result["total"] == 16_000_000
+    assert result["headroom"] == 777_215
+
+
+@pytest.mark.parametrize(("entries", "reason"), [
+    ([Entry("bin/jubarte", 16_777_216)], "protocol bytes"),
+    ([Entry(f"references/{i}", 0) for i in range(513)], "protocol files"),
+])
+def test_full_still_refuses_protocol_ceilings(entries, reason):
+    with pytest.raises(ValueError, match=reason):
+        check_entries(entries, "full")
 
 
 def test_protocol_exact_file_limit_and_below_byte_limit():
