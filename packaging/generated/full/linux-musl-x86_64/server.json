@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.jandira-tech/jubarte-full-linux-musl-x86_64",
+  "name": "io.github.jandira-tech/jubarte-full-linux-musl-x86-64",
   "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
   "version": "0.20.0",
   "repository": {

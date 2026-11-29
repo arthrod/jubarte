@@ -43,7 +43,7 @@ def test_market_launches_are_native_and_target_specific(target, variant):
     codex = json.loads(outputs[prefix + ".codex-plugin/plugin.json"])
     assert codex["skills"] == "./skills/"
     registry = json.loads(outputs[prefix + "server.json"])
-    assert registry["name"].endswith("/jubarte-" + variant + "-" + target)
+    assert registry["name"].endswith("/jubarte-" + variant + "-" + target.replace("_", "-"))
     package = registry["packages"][0]
     assert package["registryType"] == "mcpb"
     assert package["transport"] == {"type": "stdio"}
@@ -202,3 +202,26 @@ def test_integration_installed_validator_registry():
     for path, data in generate("1.2.3").items():
         if path.endswith("/server.json"):
             validator.validate(json.loads(data))
+
+
+def test_market_identities_share_unique_portable_slugs():
+    import re
+
+    names = []
+    outputs = generate("1.2.3")
+    for variant in ["slim", "full"]:
+        for target in TARGETS:
+            prefix = f"packaging/generated/{variant}/{target}/"
+            expected = f"jubarte-{variant}-{target}".replace("_", "-")
+            for suffix in [
+                ".claude-plugin/plugin.json",
+                ".codex-plugin/plugin.json",
+                "gemini-extension.json",
+                "manifest.json",
+                "server.json",
+            ]:
+                name = json.loads(outputs[prefix + suffix])["name"].split("/")[-1]
+                assert name == expected
+                assert re.fullmatch(r"[a-z0-9-]+", name)
+            names.append(expected)
+    assert len(set(names)) == 10

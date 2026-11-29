@@ -41,9 +41,13 @@ def encode(value: object) -> bytes:
     return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
 
 
+def slug(variant: str, target: str) -> str:
+    return f"jubarte-{variant}-{target}".replace("_", "-")
+
+
 def manifests(version: str, target: str, variant: str) -> dict[str, bytes]:
     row = TARGETS[target]
-    name = f"jubarte-{variant}-{target}"
+    name = slug(variant, target)
     binary = "skills/jubarte/bin/" + row["exe"]
     metadata = {
         "name": name,
@@ -57,7 +61,7 @@ def manifests(version: str, target: str, variant: str) -> dict[str, bytes]:
     }
     claude = {
         **metadata,
-        "name": name.replace("_", "-"),
+        "name": name,
         "userConfig": {
             "root": {
                 "type": "directory",
@@ -78,7 +82,7 @@ def manifests(version: str, target: str, variant: str) -> dict[str, bytes]:
     # workspace substitution or unverified native MCP launch is advertised.
     codex = {**metadata, "skills": "./skills/"}
     gemini = {
-        "name": "jubarte-redlines",
+        "name": name,
         "version": version,
         "description": DESCRIPTION,
         "mcpServers": {
@@ -154,7 +158,7 @@ def generate(version: str) -> dict[str, bytes]:
             )
             plugins.append(
                 {
-                    "name": f"jubarte-{variant}-{target}".replace("_", "-"),
+                    "name": slug(variant, target),
                     "version": version,
                     "description": DESCRIPTION,
                     "source": {

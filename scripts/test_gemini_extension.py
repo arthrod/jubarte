@@ -33,7 +33,7 @@ class GeminiExtension(unittest.TestCase):
 
     def test_name_is_a_valid_extension_directory_name(self) -> None:
         self.assertRegex(self.data["name"], r"^[a-z0-9-]+$")
-        self.assertEqual(self.data["name"], "jubarte-redlines")
+        self.assertEqual(self.data["name"], "jubarte-full-macos-aarch64")
 
     def test_version_matches_cargo(self) -> None:
         self.assertEqual(self.data["version"], cargo_version())

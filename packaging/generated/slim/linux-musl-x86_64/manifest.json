@@ -1,6 +1,6 @@
 {
   "manifest_version": "0.4",
-  "name": "jubarte-slim-linux-musl-x86_64",
+  "name": "jubarte-slim-linux-musl-x86-64",
   "display_name": "Jubarte",
   "version": "0.20.0",
   "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
