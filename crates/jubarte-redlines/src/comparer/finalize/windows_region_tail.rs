@@ -130,10 +130,26 @@ pub fn windows_replaced_region_tail(
         .unwrap_or_default();
     let mark_differs =
         formatting_signature(dom, &old_mark) != formatting_signature(dom, &live_mark);
+    // The carrier's own paragraph properties. Where the closing paragraph
+    // has none of its own, Reject All must still read that absence, so the
+    // record is written empty (CodeRabbit on arthrod/jubarte#160).
+    let carrier_props = dom.element(last_run, &W::p_pr()).is_some_and(|ppr| {
+        dom.elements(ppr, None).into_iter().any(|c| {
+            !dom.name_is(c, &W::r_pr())
+                && !dom.name_is(c, &W::sect_pr())
+                && !dom.name_is(c, &W::p_pr_change())
+        })
+    });
+    // A record of the closing mark's own: it moves with the mark, and its
+    // old properties are what Reject All reads.
+    let closing_mark_record = closing_ppr
+        .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+        .and_then(|rpr| dom.element(rpr, &W::r_pr_change()));
     // The carrier's insertion on its mark speaks for both records. Without
     // it the move cannot preserve the source, and nothing moves (the second
     // review of #160).
-    let attribution = if own.is_empty() && !mark_differs {
+    let needs_record = history.is_none() && (!own.is_empty() || carrier_props);
+    let attribution = if !needs_record && !mark_differs {
         None
     } else {
         let Some(attribution) = mark_insertion(dom, last_run) else {
@@ -206,7 +222,7 @@ pub fn windows_replaced_region_tail(
     }
     let record = if let Some(history) = history {
         Some(history)
-    } else if !own.is_empty() {
+    } else if needs_record {
         let (author, date) = attribution.clone().expect("a record has an attribution");
         let id = ids.as_mut().expect("a record has an allocator").allocate();
         let change = dom.new_element(W::p_pr_change());
@@ -248,7 +264,17 @@ pub fn windows_replaced_region_tail(
     // writes the difference as a `w:rPrChange` inside the carrier's mark
     // `w:rPr`, so Reject All reads the closing mark's own formatting and
     // Accept All the revision's.
-    if mark_differs && attribution.is_some() {
+    // A record the carrier's mark already holds describes the carrier's
+    // earlier formatting; once the mark closes the story, Reject All must
+    // read the closing mark's instead (CodeRabbit on arthrod/jubarte#160).
+    if let Some(stale) = dom
+        .element(last_run, &W::p_pr())
+        .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+        .and_then(|rpr| dom.element(rpr, &W::r_pr_change()))
+    {
+        dom.remove(stale);
+    }
+    if closing_mark_record.is_some() || (mark_differs && attribution.is_some()) {
         let ppr = match dom.element(last_run, &W::p_pr()) {
             Some(ppr) => ppr,
             None => {
@@ -257,10 +283,9 @@ pub fn windows_replaced_region_tail(
                 ppr
             }
         };
-        if let Some(mark) = dom.element(ppr, &W::r_pr())
-            && dom.element(mark, &W::r_pr_change()).is_some()
-        {
-            // A mark that already records a change keeps it.
+        let change = if let Some(record) = closing_mark_record {
+            dom.remove(record);
+            record
         } else {
             let (author, date) = attribution.clone().expect("a record has an attribution");
             let id = ids.as_mut().expect("a record has an allocator").allocate();
@@ -282,22 +307,23 @@ pub fn windows_replaced_region_tail(
                 dom.add(recorded, copy);
             }
             dom.add(change, recorded);
-            let mark = match dom.element(ppr, &W::r_pr()) {
-                Some(mark) => mark,
-                None => {
-                    let mark = dom.new_element(W::r_pr());
-                    match [W::sect_pr(), W::p_pr_change()]
-                        .iter()
-                        .find_map(|name| dom.element(ppr, name))
-                    {
-                        Some(next) => dom.add_before_self(next, mark),
-                        None => dom.add(ppr, mark),
-                    }
-                    mark
+            change
+        };
+        let mark = match dom.element(ppr, &W::r_pr()) {
+            Some(mark) => mark,
+            None => {
+                let mark = dom.new_element(W::r_pr());
+                match [W::sect_pr(), W::p_pr_change()]
+                    .iter()
+                    .find_map(|name| dom.element(ppr, name))
+                {
+                    Some(next) => dom.add_before_self(next, mark),
+                    None => dom.add(ppr, mark),
                 }
-            };
-            dom.add(mark, change);
-        }
+                mark
+            }
+        };
+        dom.add(mark, change);
     }
     if let Some(history) = record {
         // The paragraph's own history, if any, recorded one Reject All
@@ -397,9 +423,16 @@ fn pairs_the_final_marks(dom: &Dom, node: NodeId) -> bool {
     if mark.is_some_and(|m| dom.element(m, &W::del()).is_some()) {
         return false;
     }
+    // Live content outside any `w:r` — mathematics, a content control —
+    // is the original's own as much as a kept run is.
     dom.descendants(node, Some(&W::r()))
         .into_iter()
         .all(|run| first_wrapper_is(dom, run, node, &W::del()))
+        && dom
+            .elements(node, None)
+            .into_iter()
+            .filter(|&c| !dom.name_is(c, &W::p_pr()))
+            .all(|c| goes_with_the_deletion(dom, c))
 }
 
 /// The paragraph carries its section's properties: a section ends with its
@@ -814,7 +847,7 @@ mod tests {
             ("<w:br/>", "<BR>"),
             ("<w:delText>LTR text first.</w:delText>", "LTR text first."),
         ] {
-            let closing = format!("<w:p><w:del w:id=\"4\" {BY}\"><w:r>{run}</w:r></w:del></w:p>");
+            let closing = format!("<w:p><w:del w:id=\"4\" {BY}><w:r>{run}</w:r></w:del></w:p>");
             let before = format!(
                 "{}{}{}{closing}",
                 deleted("Gone"),
@@ -848,7 +881,7 @@ mod tests {
         .collect();
         closings.extend([
             format!(
-                "<w:p><w:del w:id=\"4\" {BY}\"><w:r><w:delText>Gone</w:delText></w:r></w:del><w:ins w:id=\"6\" {BY}\"><w:r><w:t>New</w:t></w:r></w:ins></w:p>"
+                "<w:p><w:del w:id=\"4\" {BY}><w:r><w:delText>Gone</w:delText></w:r></w:del><w:ins w:id=\"6\" {BY}><w:r><w:t>New</w:t></w:r></w:ins></w:p>"
             ),
             format!("<w:p><w:pPr><w:rPr><w:del w:id=\"4\" {BY}/></w:rPr></w:pPr></w:p>"),
             format!("<w:p><w:pPr><w:rPr><w:ins w:id=\"6\" {BY}/></w:rPr></w:pPr></w:p>"),
@@ -1173,5 +1206,108 @@ mod tests {
                 "{tail}"
             );
         }
+    }
+
+    // ─── after the merge of #160 (CodeRabbit on arthrod/jubarte#160) ──────
+
+    /// A closing paragraph of live mathematics holds no `w:r`, but it is the
+    /// original's own paragraph, not an empty one: Accept All reads it after
+    /// the tail. Nothing moves.
+    #[test]
+    fn closing_paragraph_of_live_mathematics_keeps_everything() {
+        let closing = r#"<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"#;
+        let before = format!(
+            "{}{}{}{closing}",
+            deleted("Gone"),
+            inserted("Tail"),
+            table(true)
+        );
+        assert_eq!(serialized(&before, true), serialized(&before, false));
+    }
+
+    /// The original's closing paragraph has no properties; the carrier has
+    /// spacing. Once the carrier's mark closes the story, Reject All must
+    /// read the original's absence of spacing, so the carrier records it
+    /// in an empty `w:pPrChange`.
+    #[test]
+    fn bare_closing_paragraph_records_the_carriers_added_properties() {
+        let carrier = format!(
+            r#"<w:p><w:pPr><w:spacing w:after="240"/><w:rPr><w:ins w:id="1" {BY}/></w:rPr></w:pPr><w:ins w:id="2" {BY}><w:r><w:t>Tail</w:t></w:r></w:ins></w:p>"#
+        );
+        let before = format!("{}{carrier}{}<w:p/>", deleted("Gone"), table(true));
+        let after = serialized(&before, true);
+        assert_eq!(shapes(&after), ["Gone¶-", "T", "Tail¶."]);
+        let (dom, closing) = resolved_closing(&after, false);
+        assert_eq!(
+            spacing_after(&dom, closing),
+            None,
+            "Reject All: the original's"
+        );
+        let (dom, closing) = resolved_closing(&after, true);
+        assert_eq!(
+            spacing_after(&dom, closing).as_deref(),
+            Some("240"),
+            "Accept All: the revision's"
+        );
+    }
+
+    /// The carrier's mark already records a change of its own (italic
+    /// before). Once it closes the story, Reject All must read the closing
+    /// mark's formatting (Courier New), not the carrier's earlier italic.
+    #[test]
+    fn carriers_own_mark_record_gives_way_to_the_closing_marks() {
+        let carrier = format!(
+            r#"<w:p><w:pPr><w:rPr><w:ins w:id="1" {BY}/><w:b/><w:rPrChange w:id="8" {BY}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr></w:pPr><w:ins w:id="2" {BY}><w:r><w:t>Tail</w:t></w:r></w:ins></w:p>"#
+        );
+        let closing = r#"<w:p><w:pPr><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:pPr></w:p>"#;
+        let before = format!("{}{carrier}{}{closing}", deleted("Gone"), table(true));
+        let after = serialized(&before, true);
+        let (dom, closing) = resolved_closing(&after, false);
+        let mark = dom
+            .element(closing, &W::p_pr())
+            .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+            .expect("Reject All keeps the closing mark's run properties");
+        let fonts = dom
+            .element(mark, &W::name("rFonts"))
+            .expect("Reject All restores the closing mark's fonts");
+        assert_eq!(dom.attribute(fonts, &W::name("ascii")), Some("Courier New"));
+        assert!(
+            dom.element(mark, &W::name("i")).is_none(),
+            "not the carrier's italic"
+        );
+        assert!(
+            dom.element(mark, &W::name("b")).is_none(),
+            "not the carrier's bold"
+        );
+    }
+
+    /// The closing mark records a change of its own: that record moves to
+    /// the carrier's mark, so Reject All reads the formatting it holds.
+    #[test]
+    fn closing_marks_own_record_moves_to_the_carrier() {
+        let closing = format!(
+            r#"<w:p><w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:rPrChange w:id="9" {BY}><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:rPrChange></w:rPr></w:pPr></w:p>"#
+        );
+        let before = format!(
+            "{}{}{}{closing}",
+            deleted("Gone"),
+            inserted("Tail"),
+            table(true)
+        );
+        let after = serialized(&before, true);
+        let (dom, last) = last_paragraph(&after);
+        let record = dom
+            .element(last, &W::p_pr())
+            .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+            .and_then(|rpr| dom.element(rpr, &W::r_pr_change()))
+            .expect("the carrier's mark holds the closing mark's record");
+        assert_eq!(dom.attribute(record, &W::id()), Some("9"));
+        let (dom, closing) = resolved_closing(&after, false);
+        let fonts = dom
+            .element(closing, &W::p_pr())
+            .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+            .and_then(|rpr| dom.element(rpr, &W::name("rFonts")))
+            .expect("Reject All reads the recorded fonts");
+        assert_eq!(dom.attribute(fonts, &W::name("ascii")), Some("Courier New"));
     }
 }
