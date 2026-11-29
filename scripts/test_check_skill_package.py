@@ -74,7 +74,10 @@ def test_refuses_unsafe_inventory(entries, reason):
 @pytest.mark.parametrize(
     "command",
     [
-        *["${__dirname}/bin/server." + ext for ext in ["py", "js", "mjs", "cjs", "ts", "bat", "ps1", "com", "pl", "rb", "jar"]],
+        *[
+            "${__dirname}/bin/server." + ext
+            for ext in ["py", "js", "mjs", "cjs", "ts", "bat", "ps1", "com", "pl", "rb", "jar"]
+        ],
         ["uvx", "jubarte"],
         ["${__dirname}/bin/jubarte"],
         {"run": "uvx jubarte"},
@@ -152,10 +155,13 @@ def test_full_skips_slim_component_budgets_only():
     assert result["headroom"] == 777_215
 
 
-@pytest.mark.parametrize(("entries", "reason"), [
-    ([Entry("bin/jubarte", 16_777_216)], "protocol bytes"),
-    ([Entry(f"references/{i}", 0) for i in range(513)], "protocol files"),
-])
+@pytest.mark.parametrize(
+    ("entries", "reason"),
+    [
+        ([Entry("bin/jubarte", 16_777_216)], "protocol bytes"),
+        ([Entry(f"references/{i}", 0) for i in range(513)], "protocol files"),
+    ],
+)
 def test_full_still_refuses_protocol_ceilings(entries, reason):
     with pytest.raises(ValueError, match=reason):
         check_entries(entries, "full")
@@ -172,7 +178,25 @@ def test_parent_file_collisions_and_case_alias_directories_are_refused(name):
         check_entries([Entry("bin/jubarte", 1), Entry(name, 1)])
 
 
-@pytest.mark.parametrize("name", ["CON", "references/a.", "references/a:stream", "references/a ", "a|b", "a*b", "a?b", "a<b", "a>b", 'a"b', "a\x01b", "a\x1fb", "x" * 256, "\U0001f600" * 128])
+@pytest.mark.parametrize(
+    "name",
+    [
+        "CON",
+        "references/a.",
+        "references/a:stream",
+        "references/a ",
+        "a|b",
+        "a*b",
+        "a?b",
+        "a<b",
+        "a>b",
+        'a"b',
+        "a\x01b",
+        "a\x1fb",
+        "x" * 256,
+        "\U0001f600" * 128,
+    ],
+)
 def test_names_unsafe_on_windows_are_refused_on_every_host(name):
     with pytest.raises(ValueError, match="path"):
         check_entries([Entry(name, 1)])
@@ -352,3 +376,18 @@ def test_archive_measures_complete_valid_payloads(compression):
         [entry] = archive_entries(archive)
     assert entry.size == len(payload)
     assert entry.content == payload
+
+
+@pytest.mark.parametrize("name", ["SKILL.md", "references/guide.md"])
+def test_skill_text_requires_lf_for_reproducibility(name):
+    with pytest.raises(ValueError, match="LF"):
+        check_entries([Entry(name, 6, content=b"text\r\n")])
+
+
+def test_integration_tree_refuses_crlf_references(tmp_path):
+    from check_skill_package import tree_entries
+
+    (tmp_path / "references").mkdir()
+    (tmp_path / "references/guide.md").write_bytes(b"text\r\n")
+    with pytest.raises(ValueError, match="LF"):
+        check_entries(tree_entries(tmp_path))

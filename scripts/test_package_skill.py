@@ -14,7 +14,7 @@ def test_zip_is_sorted_reproducible_with_fixed_metadata_and_executable_mode():
     files = {
         "bin/jubarte": b"native executable",
         "SKILL.md": b"---\nname: jubarte\n---\n",
-        "references/a.md": b"hello\r\n",
+        "references/a.md": b"hello\n",
     }
     first = zip_bytes(files)
     assert first.startswith(b"PK"), "packager must emit a ZIP"
@@ -194,3 +194,12 @@ def test_integration_mcpb_stage_contains_only_desktop_payload_and_user_readme(tm
     assert "Layer 8" not in user_readme
     assert "Document folder" in (desktop / "README.md").read_text()
     assert (Path(__file__).resolve().parents[1] / "packaging/README.md").read_text() != user_readme
+
+
+def test_integration_git_attributes_pin_skill_text_to_lf():
+    import subprocess
+    result = subprocess.run(["git", "check-attr", "eol", "--",
+                             "skills/jubarte/SKILL.md", "skills/jubarte/references/commands.md", "skills/jubarte/references/example.txt"],
+                            capture_output=True, text=True, check=True)
+    assert all(line.endswith(": eol: lf") for line in result.stdout.splitlines())
+    assert len(result.stdout.splitlines()) == 3

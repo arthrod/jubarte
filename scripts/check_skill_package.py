@@ -100,6 +100,8 @@ def check_entries(entries: list[Entry], variant: str = "slim") -> dict:
         else:
             # Unknown files count against notices/manifests too: no unbudgeted bucket.
             component = "notices"
+        if (name == "SKILL.md" or name.startswith("references/")) and b"\r\n" in entry.content:
+            raise ValueError(f"skill text must use LF line endings: {name}")
         sizes[component] += entry.size
         if name.lower().endswith(".json"):
             try:
@@ -147,7 +149,11 @@ def tree_entries(root: Path) -> list[Entry]:
                 entries.append(Entry(name, 0, "directory"))
                 visit(path)
             elif stat.S_ISREG(mode):
-                content = path.read_bytes() if name == "SKILL.md" or name.lower().endswith(".json") else b""
+                content = (
+                    path.read_bytes()
+                    if name == "SKILL.md" or name.startswith("references/") or name.lower().endswith(".json")
+                    else b""
+                )
                 entries.append(Entry(name, path.stat().st_size, content=content))
             else:
                 raise ValueError(f"special file refused: {name}")

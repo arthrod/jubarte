@@ -18,5 +18,5 @@ tests/fixtures/**/*.docx binary
 tests/data/wml_main_schema.json text eol=lf
 
 # Embedded skill digests must be identical on every platform.
-skills/**/*.md text eol=lf
-crates/jubarte-mcp/skill/**/*.md text eol=lf
+skills/** text eol=lf
+crates/jubarte-mcp/skill/** text eol=lf
