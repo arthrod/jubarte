@@ -18,13 +18,16 @@ command-specific sections below. `capabilities` takes neither.
 
 ## MCP tool catalog
 
-The server registers these 14 document tools. Paths are relative to its
-configured root; outputs must be new paths. Tool results carry `ok`, `code`,
+The server registers these document tools and app helpers. Paths are relative to its
+configured root; outputs must be new paths. Document-operation results carry `ok`, `code`,
 `message`, `data`, `outputs`, `warnings`, and `durability_uncertain`.
 Use the live `tools/list` schemas for the full parameter definitions.
 
 | Tool | Inputs and behavior |
 |---|---|
+| `docx_view` | Optional `path` or `paths` (1–3, mutually exclusive); no path lists DOCX files. Text content carries each document's `docx_read` markup. Optional `pages` (1–3 positive, 1-based page numbers per document) and `dpi` (1–150, default 96, requires `pages`) return PNG blocks using Word revisions |
+| `docx_preview` | App-only `path`, `view` (`tracked`, `accepted`, `original`); returns Markdown, counts, warnings and source hash for a column |
+| `docx_image` | App-only `path`, image `id`, optional `view`, `sha256`; loads a picture from the matching preview |
 | `docx_read` | `file`; optional `view` (`tracked`, `clean`, `original`) and `range`; returns Markdown and source hash |
 | `docx_edit_plan` | `file`, inline `plan`; `out` required unless `dry_run: true`; validates the source hash and publishes the redline |
 | `docx_compare` | `original`, `revised`, new `out`; optional `author`, `datetime`, `mode` (`word`, `word-windows`) |
@@ -39,6 +42,20 @@ Use the live `tools/list` schemas for the full parameter definitions.
 | `docx_scrub` | `file`, new `out`; optional `author_alias`, `rsids`, `docprops`, `comments`; no selectors scrubs all metadata |
 | `docx_capabilities` | No arguments; returns the engine capability manifest |
 | `docx_doctor` | No arguments; reports embedded and host fonts and missing families/styles |
+
+`docx_view` returns `{path,counts,warnings}` for a single path or
+`{paths,documents}` for multiple paths. Its markup budget is 2 MiB across all
+shown documents; the whole serialized result is capped at 8 MiB. A limit
+refusal is `TOO_LARGE`; use `docx_read` with a range, fewer pages or lower DPI.
+Requested pages apply to every path. Missing pages and invalid options are
+`INVALID_ARGUMENT`. If PNG rendering needs unavailable fonts, markup remains
+available and that document reports `render_error.code: FONT_UNAVAILABLE`
+and no images. Rendering publishes no files. Without `pages`, no rendering runs.
+
+The card requests fullscreen when showing multiple columns; a narrow host
+stacks them vertically. Single keeps the last path; two columns show one
+companion plus the last path, and Swap chooses/reorders the companions.
+Each column has independent Tracked/Original/Accepted views and image loading.
 
 ## Outputs, exit codes, receipts
 

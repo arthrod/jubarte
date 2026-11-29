@@ -26,6 +26,14 @@ SPDX-License-Identifier: Apache-2.0
       <span class="appbar-end"><span class="appbar-ver" id="appbar-ver"></span></span>
     </div>
 
+    <nav class="column-controls" aria-label="Document layout">
+      <button type="button" class="tool" id="view-single" aria-pressed="true">Single</button>
+      <button type="button" class="tool" id="view-2" aria-pressed="false" disabled>2 columns</button>
+      <button type="button" class="tool" id="view-3" aria-pressed="false" disabled>3 columns</button>
+      <button type="button" class="tool" id="view-swap" aria-pressed="false" disabled>Swap</button>
+    </nav>
+    <div id="document-columns">
+    <section data-document-column>
     <!-- waiting, busy, failed: the desk's empty preview -->
     <section class="preview-empty busy" id="empty" aria-live="polite">
       <svg class="empty-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M6 2h9l5 5v15a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1z" /><path d="M15 2v5h5" /><path d="M8.5 13h7M8.5 16.5h7M8.5 9.5H12" stroke-linecap="round" /></svg>
@@ -92,6 +100,8 @@ SPDX-License-Identifier: Apache-2.0
       <button type="button" class="tool" id="close-discussions">Close discussions</button>
       <div id="threads"></div>
     </aside>
+    </section>
+    </div>
   </main>
 
   <script type="module" src="./view.js"></script>

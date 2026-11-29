@@ -160,7 +160,19 @@ choices!(UiView {
     Accepted,
     Original
 });
-input!(UiOpen { pub path: Option<String> });
+input!(UiOpen {
+    /// One root-relative document. Omit both path and paths to list documents.
+    pub path: Option<String>,
+    /// One to three documents, in display order. Mutually exclusive with path.
+    #[schemars(length(min = 1, max = 3))]
+    pub paths: Option<Vec<String>>,
+    /// Opt-in PNGs: one to three 1-based pages from each shown document.
+    #[schemars(length(min = 1, max = 3))]
+    pub pages: Option<Vec<usize>>,
+    /// PNG resolution, 1..=150 (default 96). Requires pages.
+    #[schemars(range(min = 1, max = 150))]
+    pub dpi: Option<u32>,
+});
 input!(UiPreview {
     pub path: String,
     #[serde(default)] pub view: UiView,

@@ -8,6 +8,7 @@ import { defineConfig } from "vitest/config";
 // (`node --test reader/*.test.mjs`), as they run in jubarte-app.
 export default defineConfig({
   test: {
+    maxWorkers: 4,
     include: ["src/**/*.test.js"],
     css: { include: [/reader\/style\.css/] },
     coverage: {

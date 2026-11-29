@@ -144,7 +144,7 @@ fn success_schema(name: &str) -> Value {
         |required: &[&str]| json!({"type":"array","items":{"type":"object","required":required}});
     match name {
         "docx_view" => {
-            json!({"anyOf":[{"type":"object","required":["files","truncated"]},{"type":"object","required":["path","counts"]}]})
+            json!({"anyOf":[{"type":"object","required":["files","truncated"]},{"type":"object","required":["path","counts"]},{"type":"object","required":["paths","documents"]}]})
         }
         "docx_preview" => {
             json!({"type":"object","required":["path","name","sha256","view","markdown","warnings","revision_kinds","counts"]})
