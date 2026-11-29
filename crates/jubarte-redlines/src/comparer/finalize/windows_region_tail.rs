@@ -131,15 +131,16 @@ pub fn windows_replaced_region_tail(
         .unwrap_or_default();
     let mark_differs =
         formatting_signature(dom, &old_mark) != formatting_signature(dom, &live_mark);
-    // The carrier's own paragraph properties. Where the closing paragraph
-    // has none of its own, Reject All must still read that absence, so the
-    // record is written empty (CodeRabbit on arthrod/jubarte#160).
+    // The carrier's own paragraph properties, live or recorded. Where the
+    // closing paragraph has none of its own, Reject All must still read
+    // that absence, so the record is written empty (CodeRabbit on
+    // arthrod/jubarte#160). A carrier holding only a history counts too:
+    // left alone, Reject All would read the carrier's old properties
+    // (CodeRabbit and CodeAnt on arthrod/jubarte#193).
     let carrier_props = dom.element(last_run, &W::p_pr()).is_some_and(|ppr| {
-        dom.elements(ppr, None).into_iter().any(|c| {
-            !dom.name_is(c, &W::r_pr())
-                && !dom.name_is(c, &W::sect_pr())
-                && !dom.name_is(c, &W::p_pr_change())
-        })
+        dom.elements(ppr, None)
+            .into_iter()
+            .any(|c| !dom.name_is(c, &W::r_pr()) && !dom.name_is(c, &W::sect_pr()))
     });
     // A record of the closing mark's own: it moves with the mark, and its
     // old properties are what Reject All reads.
@@ -1179,6 +1180,30 @@ mod tests {
             let (dom, closing) = resolved_closing(&after, true);
             assert_eq!(spacing_after(&dom, closing), None, "{tail}");
         }
+    }
+
+    /// A carrier whose only paragraph property is a history of its own
+    /// (`w:pPrChange`, centred) and a closing paragraph with no properties:
+    /// Reject All must read the closing paragraph's absence, not the
+    /// carrier's centring, so the empty record is written in its place
+    /// (CodeRabbit and CodeAnt on arthrod/jubarte#193).
+    #[test]
+    fn a_history_only_carrier_takes_the_absent_closing_properties() {
+        let own_history = format!(
+            r#"<w:p><w:pPr><w:rPr><w:ins w:id="1" {BY}/></w:rPr><w:pPrChange w:id="9" {BY}><w:pPr><w:jc w:val="center"/></w:pPr></w:pPrChange></w:pPr><w:ins w:id="2" {BY}><w:r><w:t>Tail</w:t></w:r></w:ins></w:p>"#
+        );
+        let before = format!("{}{own_history}{}<w:p/>", deleted("Gone"), table(true));
+        let after = serialized(&before, true);
+        assert_eq!(shapes(&after), ["Gone¶-", "T", "Tail¶."]);
+        let (dom, closing) = resolved_closing(&after, false);
+        let centred = dom
+            .element(closing, &W::p_pr())
+            .and_then(|ppr| dom.element(ppr, &W::name("jc")));
+        assert!(
+            centred.is_none(),
+            "Reject All reads the carrier's old centring: {}",
+            dom.serialize_element(closing)
+        );
     }
 
     /// A closing paragraph that holds deletions of its own beside its
