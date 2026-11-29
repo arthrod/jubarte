@@ -506,7 +506,19 @@ impl PrivateStaging {
             let mut options = private_file_options();
             options.read(true).write(true).create_new(true);
             let lock = owner.open_with("lock", &options)?.into_std();
-            lock.try_lock()?;
+            // Another server's recovery may hold the lock for a moment
+            // while it checks this owner; it never takes a fresh one.
+            let mut tries = 0;
+            loop {
+                match lock.try_lock() {
+                    Ok(()) => break,
+                    Err(std::fs::TryLockError::WouldBlock) if tries < 100 => {
+                        tries += 1;
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Err(error) => return Err(error.into()),
+                }
+            }
             // Publish ownership only after locking. Recovery preserves a live
             // initializer even before its marker has been written.
             use std::io::Write;
@@ -572,7 +584,19 @@ fn sweep_owners(container: &cap_std::fs::Dir) -> io::Result<()> {
                 }
                 Err(error) => return Err(error),
             };
-            if !lock.metadata()?.is_file() {
+            let metadata = lock.metadata()?;
+            if !metadata.is_file() {
+                return Ok(());
+            }
+            // A fresh unmarked lock may be an initializer that has created
+            // it and not yet taken it: leave it for a later startup.
+            if !was_marked
+                && metadata
+                    .modified()
+                    .ok()
+                    .and_then(|at| at.elapsed().ok())
+                    .is_none_or(|age| age < UNMARKED_OWNER_GRACE)
+            {
                 return Ok(());
             }
             match lock.try_lock() {
@@ -622,6 +646,11 @@ fn private_dir_builder() -> cap_std::fs::DirBuilder {
 }
 
 const STAGING_MARKER: &str = ".jubarte-owner-v1";
+/// How long recovery leaves an unmarked, lock-only owner alone: another
+/// server may have created its lock and not yet taken it. A live
+/// initializer marks its owner within microseconds; an interrupted one
+/// stays unmarked, and a later startup reaps it once this has passed.
+const UNMARKED_OWNER_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
 const STAGING_MAGIC: &[u8] = b"jubarte private staging v1\n";
 
 fn marked_staging(dir: &cap_std::fs::Dir) -> bool {
@@ -1417,11 +1446,29 @@ mod tests {
         root.create_dir_with(STAGING_CONTAINER, &private_dir_builder())
             .unwrap();
         let container = root.open_dir(STAGING_CONTAINER).unwrap();
-        for name in ["dead", "live", "foreign", "invalid-marker", "no-lock"] {
+        for name in [
+            "dead",
+            "live",
+            "fresh",
+            "foreign",
+            "invalid-marker",
+            "no-lock",
+        ] {
             container.create_dir(name).unwrap();
             if name != "no-lock" {
                 container.write(Path::new(name).join("lock"), b"").unwrap();
             }
+        }
+        // An interrupted initializer's lock is old; "fresh" is one that has
+        // created its lock and not yet taken it (review of #289, CodeAnt).
+        let old = std::time::SystemTime::now() - 2 * UNMARKED_OWNER_GRACE;
+        for name in ["dead", "live"] {
+            std::fs::File::options()
+                .write(true)
+                .open(temp.path().join(STAGING_CONTAINER).join(name).join("lock"))
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
         }
         container.write("foreign/bytes", b"keep").unwrap();
         container
@@ -1444,6 +1491,10 @@ mod tests {
         assert!(
             container.exists("live/lock"),
             "concurrent initializer lost its lock"
+        );
+        assert!(
+            container.exists("fresh/lock"),
+            "an initializer between creating and taking its lock was reaped"
         );
         assert_eq!(container.read("foreign/bytes").unwrap(), b"keep");
         assert!(container.exists("foreign/lock"));
