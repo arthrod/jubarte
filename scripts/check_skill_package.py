@@ -27,14 +27,14 @@ class Entry:
 
 LIMITS = {"executable": 15_728_640, "SKILL.md bytes": 24_576, "references": 262_144, "notices": 131_072}
 LAUNCHER = re.compile(
-    r"(?i)(?<![\w-])(?:env|sh|bash|zsh|cmd|powershell|pwsh|uvx|npx|python(?:\d+(?:\.\d+)*)?|node|uv|pip\d*)(?:\.exe)?(?![\w.-])"
+    r"(?i)(?<![\w-])(?:py|js|mjs|cjs|ts|bat|ps1|com|pl|rb|jar|env|sh|bash|zsh|cmd|powershell|pwsh|uvx|npx|python(?:\d+(?:\.\d+)*)?|node|uv|pip\d*)(?:\.exe)?(?![\w.-])"
 )
 
 
 def check_commands(value: object) -> None:
     if isinstance(value, dict):
         for key, item in value.items():
-            if key in {"command", "runtime", "runtimeHint"} and isinstance(item, str) and LAUNCHER.search(item):
+            if key in {"command", "runtime", "runtimeHint"} and (not isinstance(item, str) or LAUNCHER.search(item)):
                 raise ValueError(f"forbidden launcher: {item}")
             check_commands(item)
     elif isinstance(value, list):

@@ -74,6 +74,11 @@ def test_refuses_unsafe_inventory(entries, reason):
 @pytest.mark.parametrize(
     "command",
     [
+        *["${__dirname}/bin/server." + ext for ext in ["py", "js", "mjs", "cjs", "ts", "bat", "ps1", "com", "pl", "rb", "jar"]],
+        ["uvx", "jubarte"],
+        ["${__dirname}/bin/jubarte"],
+        {"run": "uvx jubarte"},
+        None,
         "uvx",
         "npx",
         "python",
