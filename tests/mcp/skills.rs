@@ -98,14 +98,20 @@ fn manifests(legacy: bool) {
     cache(&listed["result"], legacy);
     let skill = &skills[0];
     assert_eq!(skill["uri"], SKILL);
-    assert_eq!(skill["frontmatter"]["metadata"]["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        skill["frontmatter"]["metadata"]["version"],
+        env!("CARGO_PKG_VERSION")
+    );
     assert_eq!(skill["frontmatter"]["name"], "jubarte");
     let resources = call(&mut server, legacy, "resources/list", json!({}));
     let entries = resources["result"]["resources"].as_array().unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0]["uri"], SKILL);
     assert_eq!(entries[0]["name"], skill["frontmatter"]["name"]);
-    assert_eq!(entries[0]["description"], skill["frontmatter"]["description"]);
+    assert_eq!(
+        entries[0]["description"],
+        skill["frontmatter"]["description"]
+    );
     assert_eq!(entries[0]["mimeType"], "text/markdown");
     assert_eq!(entries[0]["size"], source_files()["SKILL.md"].len());
     cache(&resources["result"], legacy);
@@ -300,4 +306,20 @@ fn mcp_skills_modern_capabilities() {
 #[test]
 fn mcp_skills_legacy_capabilities() {
     capabilities(true);
+}
+
+#[test]
+fn mcp_skills_malformed_params_are_invalid_params() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        for method in ["skills/get", "resources/read", "resources/directory/read"] {
+            for params in [json!({}), json!({"uri":5}), json!({"uri":null})] {
+                let response = call(&mut server, legacy, method, params);
+                assert_eq!(response["error"]["code"], -32602, "{method}: {response}");
+            }
+        }
+        let response = call(&mut server, legacy, "unknown/method", json!({}));
+        assert_eq!(response["error"]["code"], -32601);
+        server.eof();
+    }
 }

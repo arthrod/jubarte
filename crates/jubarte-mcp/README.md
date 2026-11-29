@@ -119,6 +119,10 @@ On protocol `2026-07-28` all four responses have `resultType: "complete"`,
 `2025-11-25` initialization; rmcp omits the modern result and cache fields for
 those peers. The manifest contains no executable or `ui://` entry.
 
+Malformed parameters for `skills/get`, `resources/read`, and
+`resources/directory/read` return `-32602` (Invalid params). Unknown methods
+retain `-32601` (Method not found).
+
 The canonical instructions live in `skills/jubarte/` at the repository root.
 Run `python3 scripts/sync_skill.py` after editing them, then
 `python3 scripts/sync_skill.py --check` to verify the crate's byte-identical

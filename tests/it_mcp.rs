@@ -152,7 +152,10 @@ fn mcp_protocol_discover_and_direct_requests() {
         if key == "tools" {
             assert_eq!(response["result"][key].as_array().unwrap().len(), 13);
         } else {
-            assert_eq!(response["result"][key][0]["uri"], "skill://jubarte/SKILL.md");
+            assert_eq!(
+                response["result"][key][0]["uri"],
+                "skill://jubarte/SKILL.md"
+            );
         }
     }
     server.eof();

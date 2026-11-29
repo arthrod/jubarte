@@ -34,6 +34,30 @@ struct Server {
 }
 
 impl ServerHandler for Server {
+    // rmcp retains recognized methods with malformed params as CustomRequest.
+    async fn on_custom_request(
+        &self,
+        request: rmcp::model::CustomRequest,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CustomResult, rmcp::ErrorData> {
+        match request.method.as_str() {
+            "skills/get" | "resources/read" | "resources/directory/read" => {
+                Err(rmcp::ErrorData::invalid_params(
+                    format!(
+                        "invalid parameters for {}: expected a string uri",
+                        request.method
+                    ),
+                    None,
+                ))
+            }
+            _ => Err(rmcp::ErrorData::new(
+                rmcp::model::ErrorCode::METHOD_NOT_FOUND,
+                request.method,
+                None,
+            )),
+        }
+    }
+
     async fn list_skills(
         &self,
         _: Option<rmcp::model::PaginatedRequestParams>,
