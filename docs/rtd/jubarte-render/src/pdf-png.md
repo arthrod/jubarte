@@ -23,7 +23,8 @@ screen resolution, 150 reads comfortably, 300 is print, and `MAX_PNG_DPI`
 PDF, the PNGs and a report, optionally for chosen pages only
 (`RenderRequest`). `pdf_page_count` counts the pages of a PDF.
 
-Every one of them returns `Err(ConvertError::FontUnavailable { .. })`,
+Every one that lays a document out (all but `pdf_page_count`, which only
+reads PDF bytes) returns `Err(ConvertError::FontUnavailable { .. })`,
 whose `Display` starts with `FONT_UNAVAILABLE`, when a family the document
 paints in is on no source (a build without `embedded-fonts` on a machine
 without the family or its open substitute): nothing is written and nothing

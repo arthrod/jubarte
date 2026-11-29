@@ -275,9 +275,10 @@ The default crate features include the CLI, fast allocator, self-update
 support and the embedded fonts (`embedded-fonts`). Library-only consumers
 can disable defaults and opt into features deliberately. `cli` on its own
 (`--no-default-features --features cli`) builds without the 16 embedded font
-programs: a render then takes its faces from the machine and refuses a
-family neither installed nor covered by its open substitute with
-`FONT_UNAVAILABLE`, before writing anything.
+programs: a render then takes its faces from the document and the machine,
+and refuses a family the document does not embed, the machine does not
+have, and no open substitute covers with `FONT_UNAVAILABLE`, before writing
+anything.
 
 MSRV: **Rust 1.94**.
 
@@ -991,7 +992,9 @@ export JUBARTE_SYSTEM_FONTS=off
 to leave the system, Word and cloud-font folders out of the search: a render
 then uses the fonts a document embeds, the faces compiled in and
 `JUBARTE_FONT_DIR` alone, so it depends on no font the machine happens to
-have.
+have. These variables, and `jubarte doctor` below, belong to the native
+command line and Rust crates; the WebAssembly packages search no folders
+and draw with the faces compiled in and the fonts a document embeds.
 
 The Carlito and Liberation faces are compiled in by the crate's
 `embedded-fonts` feature. A build without it draws with the faces of the

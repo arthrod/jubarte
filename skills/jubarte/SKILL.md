@@ -62,9 +62,10 @@ legacy `.doc` is converted to `.docx` first (see
    `docx_changes` (every change carries your author) and `docx_diff`
    between the original and the accepted output.
 3. **Slim build.** PDF and PNG layout needs fonts installed on the host
-   ([gotchas](references/gotchas.md#slim-builds-and-fonts)). Reading,
-   editing, comparing, and validating need no fonts; without them a
-   read's page markers can be estimates (`--no-page-markers` omits them).
+   ([gotchas](references/gotchas.md#slim-builds-and-fonts)), and so does an
+   edit plan with `update_fields: true`. Reading, other edits, comparing,
+   and validating need no fonts; without them a read's page markers can be
+   estimates (`--no-page-markers` omits them).
 
 New documents come from jubarte's own Markdown-to-DOCX conversion
 (`jubarte convert draft.md -o draft.docx`, optionally

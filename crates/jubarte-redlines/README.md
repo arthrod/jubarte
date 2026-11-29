@@ -22,7 +22,7 @@ It also accepts or rejects the revisions in a package.
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
+`jubarte-doc` → `jubarte-markdown` → `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
 `jubarte-redlines` sits on `jubarte-dom` and `jubarte-opc`, beside
 `jubarte-render`, and below the document, Markdown and edit layers.

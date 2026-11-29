@@ -18,10 +18,11 @@ by the facade crate. To install the command line, run
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
+`jubarte-doc` → `jubarte-markdown` → `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
-`jubarte-cli` sits on every other jubarte crate and is the top layer below
-the facade `jubarte`, whose binary drives it.
+`jubarte-cli` sits on every engine crate below it and is a top layer
+beside `jubarte-mcp` (the MCP server, which it does not depend on), below
+the facade `jubarte`, whose binary drives both.
 
 ## When to use this crate
 

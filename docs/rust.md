@@ -193,7 +193,7 @@ convention. PNG output caps at `MAX_PNG_DPI` (1200).
 |---|---|
 | `JUBARTE_FONT_DIR` | extra font lookup directory |
 | `JUBARTE_FONT_INDEX` | font index path; `off` disables the persistent index |
-| `JUBARTE_SYSTEM_FONTS` | `off` skips the system, Word and cloud-font folders: a render uses the embedded faces and `JUBARTE_FONT_DIR` alone |
+| `JUBARTE_SYSTEM_FONTS` | `off` skips the system, Word and cloud-font folders: a render uses the fonts a document embeds, the faces compiled in (builds with `embedded-fonts`) and `JUBARTE_FONT_DIR` alone, and a build without `embedded-fonts` may then refuse with `FONT_UNAVAILABLE` |
 | `JUBARTE_TRACE` / `JUB_TRACE` | comparer tracing (debugging) |
 | `OOXMLSDK_DEBUG_MOVES` | move-detection tracing (debugging) |
 

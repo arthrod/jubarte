@@ -23,7 +23,7 @@ it diffs two texts as CriticMarkup; and it reads Word 97-2003 `.doc` files.
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
+`jubarte-doc` → `jubarte-markdown` → `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
 `jubarte-markdown` sits on `jubarte-dom`, `jubarte-opc`, `jubarte-redlines`
 and `jubarte-doc`, and on `jubarte-render` behind its `render` feature.

@@ -99,8 +99,10 @@ SPDX-License-Identifier: Apache-2.0
 ## Slim builds and fonts
 
 - Reading, editing, comparing, and validating need no fonts. Page layout
-  does: `read` without `--no-page-markers` lays out pages, and PDF/PNG
-  rendering substitutes missing fonts and warns.
+  does: an edit plan with `update_fields: true` pages the document and can
+  fail with `FONT_UNAVAILABLE`; `read` without `--no-page-markers` tries a
+  layout and falls back to estimated page markers; PDF/PNG rendering uses
+  an open substitute for a missing family and refuses one it has none for.
 - `$JUBARTE_FONT_DIR`, when set, overrides the platform directory (no
   fallback between them): macOS `~/Library/Application Support/jubarte/fonts`,
   Windows `%APPDATA%\jubarte\fonts`, Linux `$XDG_DATA_HOME/jubarte/fonts`
@@ -113,5 +115,5 @@ SPDX-License-Identifier: Apache-2.0
   missing. The slim build has no embedded fonts: a render that needs a face
   no source has exits 1 with `FONT_UNAVAILABLE` and writes nothing. Install
   the family or its substitute (Carlito, Liberation), or point
-  `JUBARTE_FONT_DIR` at a folder that holds one. Reading, editing, comparing
-  and validating need no font.
+  `JUBARTE_FONT_DIR` at a folder that holds one. Reading, editing (except
+  `update_fields`), comparing and validating need no font.

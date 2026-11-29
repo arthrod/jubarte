@@ -22,7 +22,7 @@ metadata, append documents and update fields.
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
+`jubarte-doc` → `jubarte-markdown` → `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
 `jubarte-doc` sits on `jubarte-dom`, `jubarte-opc` and `jubarte-redlines`,
 and on `jubarte-render` behind its `render` feature. `jubarte-markdown` and
