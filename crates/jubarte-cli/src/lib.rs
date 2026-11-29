@@ -7,7 +7,7 @@
 //! The jubarte engine's command line: every operation of the library behind
 //! one clap surface - compare, changes, accept, reject, convert, diff, read,
 //! edit, add, comments, append, validate, check, scrub, visual-diff,
-//! capabilities, debug and `self-update` (behind its feature). This crate is
+//! capabilities, doctor, debug and `self-update` (behind its feature). This crate is
 //! a library with no binary: the `jubarte` executable is built by the
 //! facade crate `jubarte` (`cargo install jubarte`). `build.rs` stamps
 //! `--version` with the source commit when the crate is built from this

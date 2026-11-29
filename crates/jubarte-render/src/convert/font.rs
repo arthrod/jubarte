@@ -316,7 +316,9 @@ impl FontScope {
 
     /// `$JUBARTE_SYSTEM_FONTS=off`: jubarte's own folder alone.
     pub(crate) const USER_ONLY: Self = Self(Self::USER);
-    /// No folder at all: the embedded faces and a document's own.
+    /// No folder at all: the embedded faces and a document's own. Only
+    /// a test sets it ([`with_scope`]).
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const HERMETIC: Self = Self(0);
     /// Every folder the machine has.
     const MACHINE: Self = Self(Self::SYSTEM | Self::USER);
@@ -2739,7 +2741,9 @@ fn scan_family_faces(family: &str, user: Option<&Path>) -> (SourcedFaces, Vec<Pa
     let user = user.filter(|_| scope.has_user());
     let mut listed: Vec<PathBuf> = dirs.iter().map(|(d, _)| d.clone()).collect();
     listed.extend(user.map(Path::to_path_buf));
-    if dirs.is_empty() {
+    // A name with no Latin key matches no file name: only a whole-family
+    // folder (above) can answer it, not jubarte's own.
+    if !latin {
         return (Vec::new(), listed);
     }
     (faces_with_user_fonts(family, &dirs, user), listed)

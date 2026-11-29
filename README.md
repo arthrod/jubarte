@@ -271,9 +271,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-The default crate features include the CLI, fast allocator and self-update
-support. Library-only consumers can disable defaults and opt into features
-deliberately.
+The default crate features include the CLI, fast allocator, self-update
+support and the embedded fonts (`embedded-fonts`). Library-only consumers
+can disable defaults and opt into features deliberately. `cli` on its own
+(`--no-default-features --features cli`) builds without the 16 embedded font
+programs: a render then takes its faces from the machine and refuses a
+family neither installed nor covered by its open substitute with
+`FONT_UNAVAILABLE`, before writing anything.
 
 MSRV: **Rust 1.94**.
 
@@ -386,6 +390,7 @@ Python wheel, the npm CLI) is in the [per-surface guides](#documentation).
 | `jubarte edit` | Edit a document: -p WHERE with --anchor, --content, --delete, --resolve, --reply, --accept, --reject, --strike, --restore or --style (several -p per command), or a JSON plan. Writes FILE_modified.docx (--in-place replaces FILE; --out-dir: the bundle), then prints SUCCESS and a fenced before/after diff of the full agent views (refusal: exit 3) |
 | `jubarte add` | Add a paragraph, a comment or a reply: -p WHERE --content TEXT (several -p per command). Writes FILE_modified.docx, as edit does (--in-place replaces FILE), and prints SUCCESS and a fenced before/after diff of the full agent views |
 | `jubarte capabilities` | What this binary can do, for agents choosing an operation |
+| `jubarte doctor` | Report what this build can draw with: the fonts compiled in, the folders searched, and the open substitute faces found on this machine |
 | `jubarte visual-diff` | Compare rendered pages pixel by pixel (different pages: exit 5) |
 | `jubarte comments` | List comments, threads and the text they annotate |
 | `jubarte append` | Join documents in order, preserving images, styles, lists and notes |
@@ -947,7 +952,27 @@ Set:
 export JUBARTE_FONT_INDEX=off
 ```
 
-to disable the persistent font index.
+to disable the persistent font index, and:
+
+```sh
+export JUBARTE_SYSTEM_FONTS=off
+```
+
+to leave the system, Word and cloud-font folders out of the search: a render
+then uses the fonts a document embeds, the faces compiled in and
+`JUBARTE_FONT_DIR` alone, so it depends on no font the machine happens to
+have.
+
+The Carlito and Liberation faces are compiled in by the crate's
+`embedded-fonts` feature. A build without it draws with the faces of the
+machine instead, and refuses a family that is neither installed there nor
+covered by its open substitute with `FONT_UNAVAILABLE` (exit 1, nothing
+written). `jubarte doctor` says which build it is and what the machine has:
+
+```sh
+jubarte doctor            # the faces compiled in, the folders searched, what is missing
+jubarte doctor --json
+```
 
 Default per-user font directories are documented in the installation section
 of this repository.

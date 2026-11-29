@@ -110,9 +110,10 @@ pub use diff_render::{DiffOptions, PageDiff, RenderDiff, diff_render};
 pub use font::{EMBEDDED_FONTS, FontReportEntry, FontStep, font_report_json};
 pub use font_doctor::{FontDoctor, FontStyle, SubstituteFamily, font_doctor, font_doctor_text};
 
-/// The bundled catalogue faces alone (metric twins of Word's: Carlito for
-/// Calibri, Liberation for Arial and Times). Chrome parts load before the
-/// document's own faces exist; their measures come from these.
+/// The catalogue faces alone (the machine's own, else the metric twins of
+/// Word's: Carlito for Calibri, Liberation for Arial and Times). Chrome
+/// parts load before the document's own faces exist; their measures come
+/// from these.
 fn fonts() -> &'static Fonts<'static> {
     use std::sync::LazyLock;
     static FONTS: LazyLock<Fonts<'static>> = LazyLock::new(Fonts::new);

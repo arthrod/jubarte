@@ -24,6 +24,7 @@ touch `word/document.xml`.
 | Clean copy of a redline | `jubarte accept redline.docx -o clean.docx` (or `reject`) |
 | Will Word open it, is every edit tracked | `jubarte validate redline.docx --original file.docx --author "Name"` (`--repair fixed.docx` fixes what it can) |
 | What can this build do | `jubarte capabilities` (`--json` for the manifest) |
+| What can this build draw with | `jubarte doctor` (`--json`): the fonts compiled in, the folders searched, the open substitute faces found on this machine |
 
 Python: `import jubarte; doc = jubarte.read("file.docx")`,
 then `doc.markdown()`, `doc.inspect()`, `doc.edit(plan)`, `doc.to_png()`,
@@ -446,6 +447,10 @@ Gotchas:
   difference between renderer and Word as possible on dense documents.
 - `--report` lists every font and whether it was substituted;
   `--fail-on-substitution` turns that into exit 4 for CI.
+- A render that needs a face no source has (a build without the embedded
+  fonts on a machine without the family or its open substitute) exits 1
+  with `FONT_UNAVAILABLE` and writes nothing; `jubarte doctor` says what is
+  missing. Reading, editing, comparing and validating need no font.
 - `jubarte accept review/redline.docx -o check.docx` then `jubarte read
   check.docx` must show the text of `jubarte read review/clean.docx`. That is the
   every-edit-is-tracked check; it replaces `validate.py --author`. Under

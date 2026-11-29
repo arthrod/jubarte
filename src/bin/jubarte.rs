@@ -4924,6 +4924,19 @@ fn cli_main() -> ExitCode {
             };
             return exit_code(printed);
         }
+        Some(Command::Doctor { json }) => {
+            let report = jubarte::convert::font_doctor();
+            let printed = if json {
+                outln!(
+                    "{}",
+                    serde_json::to_string_pretty(&report).expect("the font report serializes")
+                );
+                Ok(())
+            } else {
+                write_stdout(jubarte::convert::font_doctor_text(&report))
+            };
+            return exit_code(printed);
+        }
         Some(Command::SelfUpdate {
             check,
             yes,

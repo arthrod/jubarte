@@ -164,7 +164,8 @@ fn font_doctor_with(
 
 /// The report as `jubarte doctor` prints it without `--json`: the build's
 /// embedded programs, the search folders, one line per substitute family
-/// (where each style comes from) and the families with a style missing.
+/// (where each style comes from), the families with a style missing and,
+/// when one is, what that means for a document.
 #[must_use]
 pub fn font_doctor_text(report: &FontDoctor) -> String {
     let mut out = String::new();
@@ -209,6 +210,11 @@ pub fn font_doctor_text(report: &FontDoctor) -> String {
         out.push_str("missing: none\n");
     } else {
         let _ = writeln!(out, "missing: {}", report.missing.join(", "));
+        out.push_str(
+            "A document whose family is installed draws in it; a missing substitute refuses a \
+             document in a family it stands in for (FONT_UNAVAILABLE). Put the family's fonts in \
+             a search folder.\n",
+        );
     }
     out
 }

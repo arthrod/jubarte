@@ -1589,6 +1589,13 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["operation", "field"])]
         matrix: bool,
     },
+    /// Report what this build can draw with: the fonts compiled in, the
+    /// folders searched, and the open substitute faces found on this machine.
+    Doctor {
+        /// The report as JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check or install a release from GitHub.
     #[command(after_help = "Examples:\n  \
         jubarte self-update --check          installed and latest versions\n  \

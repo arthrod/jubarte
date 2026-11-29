@@ -7,7 +7,7 @@ SPDX-License-Identifier: Apache-2.0
 The command-line layer of the [jubarte]({{repository}}) DOCX engine: the
 clap declarations of every `jubarte` command (compare, changes, accept,
 reject, convert, diff, read, edit, add, comments, append, validate, check,
-scrub, visual-diff, capabilities, debug, self-update), their argument
+scrub, visual-diff, capabilities, doctor, debug, self-update), their argument
 parsing, the typed inline edit actions, and the `self-update` installer.
 
 This crate is a library. It has no binary: the `jubarte` executable is built
