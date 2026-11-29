@@ -31,6 +31,7 @@ VARIANTS = {
 }
 DESCRIPTION = "Read, edit, compare, validate and render Word documents with a bundled native engine."
 REPO = "https://github.com/jandira-tech/jubarte"
+PLUGIN_ICON = ".claude-plugin/icon.svg"
 
 
 def version_at(root: Path) -> str:
@@ -80,6 +81,7 @@ def manifests(version: str, target: str, variant: str, *, mcpb_sha256: str = "0"
     claude = {
         **metadata,
         "name": name,
+        "icon": "./" + PLUGIN_ICON,
         "userConfig": {
             "root": {
                 "type": "directory",
@@ -218,6 +220,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     outputs = generate(version_at(args.root))
     drift = []
+    # The icon is a hand-maintained asset, shared by the root and every wrapper.
+    # Generation must not overwrite it; check mode refuses a dangling icon path.
+    if args.check and not (args.root / PLUGIN_ICON).is_file():
+        drift.append(PLUGIN_ICON)
     for rel, data in outputs.items():
         path = args.root / rel
         if args.check:

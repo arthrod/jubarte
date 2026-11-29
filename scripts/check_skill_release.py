@@ -18,7 +18,7 @@ import zipfile
 from check_skill_package import (
     Entry, FULL_ARCHIVE_BOUND, archive_content, archive_entries, check_entries, check_tree,
 )
-from gen_market_manifests import ROOT, TARGETS, VARIANTS, encode, generate, manifests, row_names, record_name
+from gen_market_manifests import ROOT, TARGETS, VARIANTS, PLUGIN_ICON, encode, generate, manifests, row_names, record_name
 from package_skill import check_binary, package_files, user_readme, gemini_context
 
 
@@ -107,12 +107,11 @@ def checked_wrapper(path: Path, files: dict[str, bytes], version: str, variant: 
     expected_content = {'README.md': user_readme(variant, target, path.suffix == '.mcpb', version)}
     if path.suffix != '.mcpb':
         expected_content['GEMINI.md'] = gemini_context(ROOT)
+        expected_content[PLUGIN_ICON] = (ROOT / PLUGIN_ICON).read_bytes()
     for name, content in expected_content.items():
         if payload.get(name) != content:
             raise ValueError(f"wrapper content differs: {path.name}/{name}")
-    allowed = set(expected_skill) | set(expected_manifests) | {'README.md'}
-    if path.suffix != '.mcpb':
-        allowed.add('GEMINI.md')
+    allowed = set(expected_skill) | set(expected_manifests) | set(expected_content)
     if set(payload) != allowed:
         raise ValueError(f"unexpected or missing wrapper files: {path.name}")
 

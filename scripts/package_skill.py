@@ -17,7 +17,7 @@ import tempfile
 import zipfile
 
 from check_skill_package import Entry, check_entries, check_tree, tree_entries
-from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, slug, version_at, row_names
+from gen_market_manifests import ROOT, TARGETS, VARIANTS, PLUGIN_ICON, manifests, slug, version_at, row_names
 from sync_license_files import bundle
 
 
@@ -64,7 +64,9 @@ def user_readme(variant: str, target: str, desktop: bool, version: str) -> bytes
     install = (
         "Open the .mcpb file in Claude Desktop and select an existing absolute Document folder when prompted."
         if desktop
-        else f"Install in Claude Code after this release is published:\n\n"
+        else f"Install in Claude Code 2.1.275 or later after this release is published:\n\n"
+        f"/plugin install {slug(variant, target)} --marketplace jandira-tech/jubarte\n\n"
+        "For older Claude Code, use the two-step form with the released marketplace:\n\n"
         f"/plugin marketplace add https://github.com/jandira-tech/jubarte/releases/download/v{version}/marketplace.json\n"
         f"/plugin install {slug(variant, target)}@jubarte\n\n"
         "Choose an existing absolute Document folder when prompted."
@@ -121,6 +123,7 @@ def stage_wrapper(
             path.write_bytes(data)
         if not desktop:
             (staging / "GEMINI.md").write_bytes(gemini_context(root))
+            (staging / PLUGIN_ICON).write_bytes((root / PLUGIN_ICON).read_bytes())
         (staging / "README.md").write_bytes(user_readme(variant, target, desktop, version))
         check_tree(staged, variant, archive)
         staging.rename(folder)

@@ -196,6 +196,22 @@ def test_integration_zero_wrapper_registry_hash_is_refused(dist):
         prepare(dist, VERSION)
 
 
+@pytest.mark.parametrize('variant', ['full', 'slim'])
+def test_integration_missing_plugin_icon_is_refused(dist, variant):
+    plugin = dist / row_names(VERSION, variant, 'macos-aarch64')[2]
+    rewrite_wrapper(plugin, lambda files: files.pop('.claude-plugin/icon.svg', None))
+    with pytest.raises(ValueError, match=r'icon\.svg'):
+        prepare(dist, VERSION)
+
+
+@pytest.mark.parametrize('variant', ['full', 'slim'])
+def test_integration_changed_plugin_icon_is_refused(dist, variant):
+    plugin = dist / row_names(VERSION, variant, 'macos-aarch64')[2]
+    rewrite_wrapper(plugin, lambda files: files.update({'.claude-plugin/icon.svg': b'<svg/>'}))
+    with pytest.raises(ValueError, match=r'icon\.svg'):
+        prepare(dist, VERSION)
+
+
 def test_integration_staged_wrapper_hash_names_the_uploaded_mcpb(dist):
     import hashlib
     from check_skill_release import row_names

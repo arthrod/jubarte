@@ -35,6 +35,7 @@ def test_market_launches_are_native_and_target_specific(target, variant):
     assert not mcpb["compatibility"].get("runtimes")
     plugin = json.loads(outputs[prefix + ".claude-plugin/plugin.json"])
     assert plugin["skills"] == "./skills/"
+    assert plugin["icon"] == "./.claude-plugin/icon.svg"
     assert plugin["mcpServers"]["jubarte"]["command"] == "${CLAUDE_PLUGIN_ROOT}/skills/jubarte/bin/" + executable
     assert plugin["mcpServers"]["jubarte"]["args"] == ["mcp", "--root", "${user_config.root}"]
     gemini = json.loads(outputs[prefix + "gemini-extension.json"])
@@ -83,6 +84,7 @@ def test_integration_generator_detects_missing_changed_and_stale_outputs(tmp_pat
     args = ["--root", str(tmp_path)]
     assert main([*args, "--check"]) == 1
     assert main(args) == 0
+    shutil.copyfile(ROOT / ".claude-plugin/icon.svg", tmp_path / ".claude-plugin/icon.svg")
     assert main([*args, "--check"]) == 0
     manifest = tmp_path / "gemini-extension.json"
     manifest.write_text("{}")
@@ -148,6 +150,9 @@ def test_integration_installed_validator_claude(tmp_path, target, variant):
     path = tmp_path / ".claude-plugin/plugin.json"
     path.parent.mkdir()
     path.write_bytes(generate("1.2.3")[prefix + ".claude-plugin/plugin.json"])
+    shutil.copyfile(ROOT / ".claude-plugin/icon.svg", path.parent / "icon.svg")
+    from package_skill import user_readme
+    (tmp_path / "README.md").write_bytes(user_readme(variant, target, False, "1.2.3"))
     shutil.copytree(ROOT / "skills", tmp_path / "skills")
     env = dict(
         os.environ,
@@ -160,6 +165,8 @@ def test_integration_installed_validator_claude(tmp_path, target, variant):
         [CLAUDE, "plugin", "validate", "--strict", str(tmp_path)], capture_output=True, text=True, env=env
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    assert "These checks found nothing to report" in result.stdout, result.stdout + result.stderr
+    assert "Advice" not in result.stdout, result.stdout
     invalid = json.loads(path.read_text())
     invalid["userConfig"]["root"]["type"] = "not-a-config-type"
     path.write_text(json.dumps(invalid))
@@ -225,3 +232,16 @@ def test_market_identities_share_unique_portable_slugs():
                 assert re.fullmatch(r"[a-z0-9-]+", name)
             names.append(expected)
     assert len(set(names)) == 10
+
+
+def test_integration_generator_check_refuses_missing_plugin_icon(tmp_path):
+    from gen_market_manifests import main
+
+    (tmp_path / "Cargo.toml").write_text('[workspace.package]\nversion="1.2.3"\n')
+    assert main(["--root", str(tmp_path)]) == 0
+    assert main(["--root", str(tmp_path), "--check"]) == 1
+    icon = tmp_path / ".claude-plugin/icon.svg"
+    shutil.copyfile(ROOT / ".claude-plugin/icon.svg", icon)
+    assert main(["--root", str(tmp_path), "--check"]) == 0
+    icon.unlink()
+    assert main(["--root", str(tmp_path), "--check"]) == 1

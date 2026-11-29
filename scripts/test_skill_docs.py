@@ -100,3 +100,25 @@ def test_readme_mcpb_download_uses_the_asset_platform_label():
     readme = (ROOT / 'README.md').read_text()
     assert '"jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb"' in readme
     assert '"jubarte-$VARIANT-$VERSION-$TARGET.mcpb"' not in readme
+
+
+def test_integration_plugin_docs_offer_one_step_and_legacy_install():
+    for name in ['README.md', 'docs/adoption/skill.md']:
+        text = (ROOT / name).read_text()
+        assert '/plugin install jubarte-slim-macos-aarch64 --marketplace jandira-tech/jubarte' in text
+        assert '2.1.275' in text
+        assert 'plugin marketplace add' in text
+        assert 'plugin install jubarte-slim-macos-aarch64@jubarte' in text
+    # The root plugin is full, so its validator also needs its own install line.
+    assert '/plugin install jubarte-full-macos-aarch64 --marketplace jandira-tech/jubarte' in (ROOT / 'README.md').read_text()
+
+
+def test_integration_plugin_icon_is_the_licensed_whale_svg():
+    import xml.etree.ElementTree as ET
+
+    text = (ROOT / '.claude-plugin/icon.svg').read_text()
+    assert 'SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC' in text[:4096]
+    assert 'SPDX-License-Identifier: Apache-2.0' in text[:4096]
+    svg = ET.fromstring(text)
+    assert svg.attrib['viewBox'] == '0 0 1024 1024'
+    assert len(svg.findall('.//{http://www.w3.org/2000/svg}path')) == 3

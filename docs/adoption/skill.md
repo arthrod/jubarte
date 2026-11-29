@@ -65,7 +65,15 @@ see [packaging evidence](../../packaging/README.md) and release `sizes.json`.
 
 ## Claude Code plugin marketplace
 
-Use the released marketplace, whose archive hashes match its release:
+In Claude Code 2.1.275 or later, install the default slim plugin for macOS arm64
+in one step once the release is published:
+
+```text
+/plugin install jubarte-slim-macos-aarch64 --marketplace jandira-tech/jubarte
+```
+
+For older Claude Code, use the two-step form with the released marketplace,
+whose archive hashes match its release:
 
 ```sh
 claude plugin marketplace add "https://github.com/jandira-tech/jubarte/releases/download/v$VERSION/marketplace.json"

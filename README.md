@@ -370,6 +370,21 @@ Use a tagged release containing the skill artifacts. `VERSION`, `TARGET`,
 [installation guide](docs/adoption/skill.md); the source checkout contains no
 bundled executable. Generated manifests do not prove directory acceptance.
 
+In Claude Code 2.1.275 or later, install the default slim plugin for macOS arm64
+in one step once the release is published:
+
+```text
+/plugin install jubarte-slim-macos-aarch64 --marketplace jandira-tech/jubarte
+```
+
+For the full variant with embedded fonts:
+
+```text
+/plugin install jubarte-full-macos-aarch64 --marketplace jandira-tech/jubarte
+```
+
+For older Claude Code, keep the two-step released-marketplace form below.
+
 | Market | Install after download and extraction |
 | --- | --- |
 | Claude Code plugin marketplace | `claude plugin marketplace add "https://github.com/jandira-tech/jubarte/releases/download/v$VERSION/marketplace.json"`, then `claude plugin install jubarte-slim-macos-aarch64@jubarte` (choose your CPU/variant) |

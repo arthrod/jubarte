@@ -13,6 +13,7 @@
     "word",
     "redline"
   ],
+  "icon": "./.claude-plugin/icon.svg",
   "userConfig": {
     "root": {
       "type": "directory",
