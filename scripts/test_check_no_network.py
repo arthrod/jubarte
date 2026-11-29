@@ -75,11 +75,32 @@ class Sources(unittest.TestCase):
         self.assertEqual(len(check_no_network.network_uses(other)), 3)
         for code in ["tokio::net::TcpStream", "tokio::net::UnixStream", "use tokio::{net};",
                      "use tokio;", "tokio::runtime::Builder; reqwest::get(url)",
-                     "rustls::ClientConfig", "std::net::UdpSocket", "use hyper::Client", "openssl::ssl"]:
+                     "rustls::ClientConfig", "std::net::UdpSocket", "use hyper::Client", "openssl::ssl",
+                     # Review of #287: the dependency check allows mio for the runtime.
+                     "mio::net::UnixStream::connect(path)", "use mio::net::TcpStream;"]:
             with self.subTest(code=code):
                 src = self.tree({"jubarte-mcp/src/lib.rs": code})
                 self.assertEqual(len(check_no_network.network_uses(src)), 1)
 
+
+    def test_mcp_runtime_is_allowed_when_src_is_the_crate_itself(self):
+        # Review of #289: `--src crates/jubarte-mcp` scans the same crate.
+        safe = "tokio::runtime::Builder::new_current_thread();\ntokio::io::stdin();\n"
+        src = self.tree({"jubarte-mcp/src/lib.rs": safe})
+        self.assertEqual(check_no_network.network_uses(src / "jubarte-mcp"), [])
+        bad = self.tree({"jubarte-mcp/src/lib.rs": "tokio::net::TcpStream"})
+        self.assertEqual(len(check_no_network.network_uses(bad / "jubarte-mcp")), 1)
+
+    def test_path_separators_are_normalized_in_linear_time(self):
+        # Review of #289: one pass, not one rebuild of the file per `::`.
+        import time
+        body = "\n".join(f'let s{i} = "a :: b"; std :: path :: Path::new("x");' for i in range(20000))
+        src = self.tree({"jubarte-doc/src/lib.rs": body + "\nstd :: net :: TcpStream::connect(a);\n"})
+        started = time.monotonic()
+        uses = check_no_network.network_uses(src)
+        self.assertLess(time.monotonic() - started, 5.0)
+        self.assertEqual(len(uses), 1)
+        self.assertTrue(uses[0].split(":")[1] == "20001", uses)
 
     def test_mcp_confinement_runtime_apis_are_scoped(self):
         # Filesystem integration: the scanner walks real temporary source trees.

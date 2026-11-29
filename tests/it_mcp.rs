@@ -326,6 +326,22 @@ fn mcp_protocol_usage_errors_keep_stdout_empty() {
     for args in [
         vec!["mcp", "--json"],
         vec!["mcp", "--root", root.path().to_str().unwrap(), "--json"],
+        // Review of #287: a global option before `mcp` still routes to the
+        // server, so its usage errors keep the protocol channel empty too.
+        vec![
+            "-q",
+            "mcp",
+            "--root",
+            root.path().to_str().unwrap(),
+            "--json",
+        ],
+        vec![
+            "--json",
+            "mcp",
+            "--root",
+            root.path().to_str().unwrap(),
+            "--bogus",
+        ],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_jubarte"))
             .args(args)

@@ -216,6 +216,11 @@ class RegistryProbes(unittest.TestCase):
                      "jubarte-markdown", "jubarte-edit", "jubarte-cli", "jubarte-mcp", "crates.io jubarte,"):
             self.assertIn(name, item)
         self.assertIn("--local-publish", item)
+        # Review of #287: the command publishes the crates alone, so it needs
+        # no npm or PyPI credentials.
+        command = item.rsplit("|", 1)[1]
+        self.assertIn("--local-publish-crates", command)
+        self.assertNotRegex(command, r"--local-publish(?!-crates)")
 
 
 def step(n: int) -> str:

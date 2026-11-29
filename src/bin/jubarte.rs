@@ -4550,7 +4550,7 @@ fn cli_main() -> ExitCode {
     #[cfg(feature = "mcp")]
     let bounded_task = match &parsed {
         Ok(cli) => !matches!(&cli.command, Some(Command::Mcp { .. })),
-        Err(_) => argv.first().is_none_or(|arg| arg != "mcp"),
+        Err(_) => !jubarte::cli::routes_to_mcp(&argv),
     };
     #[cfg(not(feature = "mcp"))]
     let bounded_task = true;
@@ -4592,7 +4592,7 @@ fn cli_main() -> ExitCode {
             jubarte::cli::removed_spellings(argv.iter().map(String::as_str)).first()
         {
             let removed = jubarte::cli::removed_error(old, now);
-            if argv.first().is_none_or(|arg| arg != "mcp") && jubarte::cli::wants_json(&argv) {
+            if !jubarte::cli::routes_to_mcp(&argv) && jubarte::cli::wants_json(&argv) {
                 let message = removed.strip_prefix("error: ").unwrap_or(&removed);
                 let _ = write_stdout(jubarte::cli::removed_json_error(
                     &error, &argv, "jubarte", message,
@@ -4606,7 +4606,7 @@ fn cli_main() -> ExitCode {
         for note in jubarte::cli::notes(&argv) {
             eprintln!("{note}");
         }
-        if argv.first().is_none_or(|arg| arg != "mcp")
+        if !jubarte::cli::routes_to_mcp(&argv)
             && jubarte::cli::wants_json(&argv)
             && let Some(line) = jubarte::cli::usage_json_error(&error, &argv, "jubarte")
         {

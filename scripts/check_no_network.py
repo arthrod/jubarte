@@ -87,7 +87,7 @@ def tree_command(features: str) -> list[str]:
 CRATE = re.compile(r"^[\s│├└─|`\\-]*(?P<name>[A-Za-z0-9_-]+) v\d")
 
 _CRATES = (
-    r"(?:ureq|reqwest|hyper|self_update|curl|attohttpc|isahc|socket2|minreq|tokio|smol|async_std|tungstenite|openssl|rustls)"
+    r"(?:ureq|reqwest|hyper|self_update|curl|attohttpc|isahc|socket2|mio|minreq|tokio|smol|async_std|tungstenite|openssl|rustls)"
 )
 
 # A network API in Rust source, or a command that fetches over the network.
@@ -147,6 +147,40 @@ def allowed(path: Path, src: Path) -> bool:
     return rel == "jubarte-cli/src/update.rs" or rel.startswith("jubarte-cli/src/update/")
 
 
+def squeeze_separators(code: str) -> tuple[str, list[int]]:
+    """`code` with each `::` outside a literal written without the whitespace
+    Rust allows around it, and each new character's offset in `code`. One
+    pass over the file, however many separators it holds."""
+    literals = [m.span() for m in TOKEN.finditer(code)
+                if m.group("raw") or m.group("string") or m.group("char")]
+    pieces: list[str] = []
+    offsets: list[int] = []
+    at = 0
+    literal = 0
+    for match in re.finditer(r"\s*::\s*", code):
+        start, end = match.span()
+        while literal < len(literals) and literals[literal][1] <= start:
+            literal += 1
+        if literal < len(literals) and literals[literal][0] <= start:
+            continue
+        pieces.append(code[at:start])
+        offsets.extend(range(at, start))
+        pieces.append("::")
+        offsets.extend((start, start))
+        at = end
+    pieces.append(code[at:])
+    offsets.extend(range(at, len(code)))
+    return "".join(pieces), offsets
+
+
+def in_mcp_crate(path: Path, src: Path) -> bool:
+    """Whether `path` is in the jubarte-mcp crate, whether `src` is a tree
+    holding it, the crate itself, or its `src` or `tests` folder."""
+    if path.is_relative_to(src / "jubarte-mcp") or src.name == "jubarte-mcp":
+        return True
+    return src.name in {"src", "tests"} and src.parent.name == "jubarte-mcp"
+
+
 def network_uses(src: Path) -> list[str]:
     """Each `file:line: text` outside the self-update code that names a
     network API."""
@@ -158,20 +192,10 @@ def network_uses(src: Path) -> list[str]:
         code = strip_comments(text)
         # Rust permits whitespace (including newlines) around path separators.
         # Keep original offsets so diagnostics still name the source line.
-        offsets = list(range(len(code)))
-        literals = [m.span() for m in TOKEN.finditer(code)
-                    if m.group("raw") or m.group("string") or m.group("char")]
-        for match in reversed(list(re.finditer(r"\s*::\s*", code))):
-            if any(start <= match.start() < end for start, end in literals):
-                continue
-            start, end = match.span()
-            code = code[:start] + "::" + code[end:]
-            offsets[start:end] = [start, start]
+        code, offsets = squeeze_separators(code)
         # Exact crate path, not a blanket tokio exception. Grouped/aliased
         # imports still trip the guard; use explicit non-network runtime paths.
-        if path.is_relative_to(src / "jubarte-mcp") or (
-            src.name in {"src", "tests"} and src.parent.name == "jubarte-mcp"
-        ):
+        if in_mcp_crate(path, src):
             code = re.sub(
                 r"\btokio::(?:runtime\b|sync\b|select(?=!)|spawn\b|"
                 r"task::spawn_blocking\b|io::(?:stdin|stdout|stderr)\b)",

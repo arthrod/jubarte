@@ -35,8 +35,7 @@ def check_inventory(paths: list[Path], version: str) -> dict[str, Path]:
             problems.append(f"missing {name}")
         elif counts[name] != 1:
             problems.append(f"duplicate {name}")
-    for name in sorted(counts.keys() - expected):
-        problems.append(f"unexpected skill artifact {name}")
+    problems.extend(f"unexpected skill artifact {name}" for name in sorted(counts.keys() - expected))
     if problems:
         raise ValueError('; '.join(problems))
     return {p.name: p for p in paths}
@@ -47,7 +46,7 @@ def inventory(folder: Path, version: str) -> dict[str, Path]:
     for path in folder.rglob('*'):
         if path.is_symlink():
             raise ValueError(f"symlink in release: {path}")
-        if path.is_file() and (path.suffix == '.mcpb' or path.name.startswith(('jubarte-skill', 'jubarte-plugin')) and path.suffix == '.zip'):
+        if path.is_file() and (path.suffix == '.mcpb' or (path.name.startswith(('jubarte-skill', 'jubarte-plugin')) and path.suffix == '.zip')):
             paths.append(path)
     return check_inventory(paths, version)
 
