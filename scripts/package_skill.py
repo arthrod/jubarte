@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+# SPDX-License-Identifier: Apache-2.0
+"""Build a deterministic skill ZIP and optionally stage a native market wrapper."""
+
+from __future__ import annotations
+
+import argparse
+import io
+from pathlib import Path
+import re
+import stat
+import sys
+import zipfile
+
+from check_skill_package import Entry, check_entries, check_tree, tree_entries
+from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, version_at
+from sync_license_files import bundle
+
+
+def zip_bytes(files: dict[str, bytes]) -> bytes:
+    check_entries([Entry(name, len(data), content=data) for name, data in files.items()], "full")
+    output = io.BytesIO()
+    # STORE avoids compressor-version differences and preserves deterministic bytes.
+    with zipfile.ZipFile(output, "w", compression=zipfile.ZIP_STORED) as archive:
+        for name, data in sorted(files.items()):
+            info = zipfile.ZipInfo("jubarte/" + name, date_time=(1980, 1, 1, 0, 0, 0))
+            info.create_system = 3
+            info.external_attr = (stat.S_IFREG | (0o755 if name.startswith("bin/") else 0o644)) << 16
+            archive.writestr(info, data)
+    return output.getvalue()
+
+
+def package(root: Path, variant: str, target: str, binary: Path, output: Path, market_dir: Path | None = None) -> Path:
+    version = version_at(root)
+    if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
+        raise ValueError("unsafe version")
+    row = TARGETS[target]
+    skill = root / "skills/jubarte"
+    inventory = tree_entries(skill)
+    check_entries(inventory, "full")
+    files = {entry.name: (skill / entry.name).read_bytes() for entry in inventory if entry.kind == "file"}
+    if "SKILL.md" not in files or any(name != "SKILL.md" and not name.startswith("references/") for name in files):
+        raise ValueError("skill source must contain SKILL.md and references only")
+    if binary.is_symlink() or not binary.is_file():
+        raise ValueError("binary must be a regular file, not a symlink")
+    files["bin/" + row["exe"]] = binary.read_bytes()
+    for name in ["LICENSE", "NOTICE"]:
+        files[name] = (root / name).read_bytes()
+    # The crate notice points to the embedded gzip with its complete UI notices.
+    # Use the engine aggregator without reading Python or UI sources.
+    files["THIRD_PARTY_NOTICES.md"] = bundle(root).encode()
+    check_entries([Entry(name, len(data), content=data) for name, data in files.items()], variant)
+    output.mkdir(parents=True, exist_ok=True)
+    archive = output / f"jubarte-skill{VARIANTS[variant]['suffix']}-{version}-{target}.zip"
+    archive.write_bytes(zip_bytes(files))
+    if market_dir is not None:
+        if market_dir.exists():
+            raise ValueError("market directory must be new (refusing stale files)")
+        staged = market_dir / "skills/jubarte"
+        for name, data in files.items():
+            path = staged / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(0o755 if name.startswith("bin/") else 0o644)
+        for name, data in manifests(version, target, variant).items():
+            path = market_dir / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        (market_dir / "GEMINI.md").write_bytes((root / "GEMINI.md").read_bytes())
+        (market_dir / "README.md").write_bytes((root / "packaging/README.md").read_bytes())
+        check_tree(staged, variant, archive)
+    return archive
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--variant", choices=VARIANTS, required=True)
+    parser.add_argument("--target", choices=TARGETS, required=True)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--root", type=Path, default=ROOT)
+    parser.add_argument("--market-dir", type=Path, help="new directory for Claude/Gemini/Codex/MCPB wrapper")
+    args = parser.parse_args(argv)
+    try:
+        print(package(args.root, args.variant, args.target, args.binary, args.output, args.market_dir))
+    except (ValueError, OSError) as error:
+        print(f"REFUSED: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
