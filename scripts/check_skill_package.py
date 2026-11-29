@@ -109,7 +109,9 @@ def check_entries(entries: list[Entry], variant: str = "slim") -> dict:
             except (UnicodeError, json.JSONDecodeError) as error:
                 raise ValueError(f"invalid JSON manifest: {name}") from error
     total = sum(sizes.values())
-    if total >= 16_777_216:
+    # Full carries the embedded fonts and is exempt from the byte ceiling by
+    # design (#270); the file limit still applies to every variant.
+    if variant != "full" and total >= 16_777_216:
         raise ValueError(f"protocol bytes: {total} >= 16777216")
     if files > 512:
         raise ValueError(f"protocol files: {files} > 512")
@@ -123,13 +125,13 @@ def check_entries(entries: list[Entry], variant: str = "slim") -> dict:
                 raise ValueError(f"{component}: {sizes[component]} > {limit}")
         if lines >= 500:
             raise ValueError(f"SKILL.md lines: {lines} >= 500")
-    ceiling = {"slim": 16_146_432, "protocol": 16_777_215, "full": 16_777_215}[variant]
+    ceiling = {"slim": 16_146_432, "protocol": 16_777_215, "full": None}[variant]
     return {
         **sizes,
         "total": total,
         "files": files,
         "lines": lines,
-        "headroom": ceiling - total,
+        "headroom": None if ceiling is None else ceiling - total,
     }
 
 
