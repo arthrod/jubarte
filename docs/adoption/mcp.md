@@ -40,7 +40,7 @@ Use `tools/list` for the complete input and output schemas.
 | `docx_scrub` | `file`, `out`, optional selectors | New DOCX with selected metadata removed |
 | `docx_capabilities` | none | Engine capability manifest |
 | `docx_doctor` | none | Font mode, missing families/styles and search directories |
-| `docx_view` | optional `path` | Document card or bounded DOCX listing |
+| `docx_view` | optional `path` or `paths`, `pages`, `dpi` | Document card or bounded DOCX listing; at most five rendered pages total across all documents per call, otherwise `INVALID_ARGUMENT` |
 | `docx_preview` | `path`, optional `view` | Card Markdown, counts and source hash |
 | `docx_image` | `path`, `id`, optional `view`, `sha256` | A card image, optionally source-hash guarded |
 

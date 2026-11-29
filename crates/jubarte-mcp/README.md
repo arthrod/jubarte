@@ -226,8 +226,8 @@ independent Tracked/Original/Accepted views in up to three columns; Single keeps
 the last path, and Swap changes the companion order. It requests fullscreen for
 multiple columns and stacks them in narrow hosts.
 
-Opt into PNG content blocks with `pages: [1]` (one to three 1-based pages from
-each document) and optional `dpi` (1–150, default 96). The renderer uses
+Opt into PNG content blocks with `pages: [1]` (one to five 1-based pages, applied to
+each document, at most five rendered pages total across all documents) and optional `dpi` (1–150, default 96). The renderer uses
 `RevisionStyle::Word` directly, writes no files and starts no subprocesses.
 Markup across documents is limited to 2 MiB and the serialized result to 8 MiB
 (`TOO_LARGE`). Invalid/missing pages return `INVALID_ARGUMENT`. Missing fonts

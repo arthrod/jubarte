@@ -41,6 +41,7 @@ legacy `.doc` is converted to `.docx` first (see
    or compare up to three with `{"paths":["original.docx","revised.docx","redline.docx"]}`.
    Its text content includes the same markup as `docx_read`. PNGs are opt-in:
    add `"pages":[1],"dpi":96` to render selected pages with Word revision styling.
+   At most five pages total across all documents; larger requests return `INVALID_ARGUMENT`.
    The card has Single/2/3-column and Swap controls, with a view switch in each
    column. See [the tool catalog](references/commands.md#mcp-tool-catalog) for limits.
    The reference files below are read from the same server

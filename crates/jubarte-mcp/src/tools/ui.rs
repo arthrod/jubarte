@@ -39,6 +39,16 @@ pub(super) fn metadata(mut tool: Tool) -> Tool {
         let input = Arc::make_mut(&mut tool.input_schema);
         input.insert("not".into(), json!({"required":["path","paths"]}));
         input.insert("dependentRequired".into(), json!({"dpi":["pages"]}));
+        input.insert("allOf".into(), json!([
+            {
+                "if":{"required":["paths"],"properties":{"paths":{"type":"array","minItems":2}}},
+                "then":{"properties":{"pages":{"maxItems":2}}}
+            },
+            {
+                "if":{"required":["paths"],"properties":{"paths":{"type":"array","minItems":3}}},
+                "then":{"properties":{"pages":{"maxItems":1}}}
+            }
+        ]));
         meta["com.google.antigravity/ui"] =
             json!({"entrypoints":["aux_pane","global"],"title":"Jubarte"});
     }
@@ -196,10 +206,10 @@ pub(super) fn compute(
             }
             if p.pages
                 .as_ref()
-                .is_some_and(|pages| pages.is_empty() || pages.len() > 3 || pages.contains(&0))
+                .is_some_and(|pages| pages.is_empty() || pages.len() > 5 || pages.contains(&0))
             {
                 return Err(invalid(
-                    "pages must contain one to three 1-based page numbers",
+                    "pages must contain one to five 1-based page numbers",
                 ));
             }
             let multiple = p.paths.is_some();
@@ -230,6 +240,14 @@ pub(super) fn compute(
                     message,
                 ));
             };
+            if p.pages
+                .as_ref()
+                .is_some_and(|pages| pages.len() * paths.len() > 5)
+            {
+                return Err(invalid(
+                    "at most five rendered pages in total across all documents",
+                ));
+            }
             let mut documents = Vec::new();
             let mut content = Vec::new();
             let mut markup_bytes = 0;

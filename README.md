@@ -358,7 +358,9 @@ Browser builds are exported from `jubarte-wasm/web` and
 
 The native `jubarte mcp --root /absolute/documents` server exposes the Rust
 engine over stdio. Both full and slim skill packages contain its tools,
-immutable skill text and MCP Apps document card. Full embeds fonts; slim
+immutable skill text and MCP Apps document card. `docx_view` accepts at most five
+rendered pages total across all documents per call; larger requests return
+`INVALID_ARGUMENT`. Full embeds fonts; slim
 needs host fonts for PDF/PNG. Run `jubarte doctor --json`; a font-less render
 returns `FONT_UNAVAILABLE`. Read, edit, compare and validate need no fonts.
 Full exceeds the 16 MiB skill ceiling; choose slim for hosts with that limit.

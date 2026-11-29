@@ -806,7 +806,7 @@ fn mcp_ui_view_render_arguments_are_bounded() {
     for args in [
         json!({"path":"letter.docx","pages":[]}),
         json!({"path":"letter.docx","pages":[0]}),
-        json!({"path":"letter.docx","pages":[1,2,3,4]}),
+        json!({"path":"letter.docx","pages":[1,2,3,4,5,6]}),
         json!({"path":"letter.docx","pages":[1],"dpi":0}),
         json!({"path":"letter.docx","pages":[1],"dpi":151}),
         json!({"path":"letter.docx","dpi":72}),
@@ -914,5 +914,85 @@ fn mcp_ui_view_schema_describes_path_choice() {
     ] {
         assert!(!schema.is_valid(&args), "schema should refuse {args}");
     }
+    server.eof();
+}
+
+#[test]
+fn mcp_ui_view_total_page_limit_both_protocols() {
+    for legacy in [false, true] {
+        let mut server = start(legacy);
+        // Nonexistent paths prove the aggregate limit is checked before any I/O.
+        for args in [
+            json!({"paths":["a.docx","b.docx"],"pages":[1,2,3]}),
+            json!({"paths":["a.docx","b.docx","c.docx"],"pages":[1,2]}),
+        ] {
+            let result = call(&mut server, legacy, "docx_view", args);
+            assert_eq!(
+                result["structuredContent"]["code"], "INVALID_ARGUMENT",
+                "{result}"
+            );
+        }
+        server.eof();
+    }
+}
+
+#[test]
+fn mcp_ui_view_schema_enforces_total_page_limit() {
+    let mut server = start(false);
+    let listed = request(&mut server, false, "tools/list", json!({}));
+    let tool = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "docx_view")
+        .unwrap();
+    let schema = jsonschema::validator_for(&tool["inputSchema"]).unwrap();
+    for args in [
+        json!({"path":"a.docx","pages":[1,2,3,4,5]}),
+        json!({"paths":["a.docx"],"pages":[1,2,3,4,5]}),
+        json!({"paths":["a.docx","b.docx"],"pages":[1,2]}),
+        json!({"paths":["a.docx","b.docx","c.docx"],"pages":[1]}),
+    ] {
+        assert!(schema.is_valid(&args), "{args}");
+    }
+    for args in [
+        json!({"path":"a.docx","pages":[1,2,3,4,5,6]}),
+        json!({"paths":["a.docx","b.docx"],"pages":[1,2,3]}),
+        json!({"paths":["a.docx","b.docx","c.docx"],"pages":[1,2]}),
+    ] {
+        assert!(!schema.is_valid(&args), "{args}");
+    }
+    server.eof();
+}
+
+#[cfg(feature = "embedded-fonts")]
+#[test]
+fn mcp_ui_view_renders_five_pages_at_the_boundary() {
+    let mut server = start(false);
+    let text = "A paragraph with enough text to span many pages.\n\n".repeat(500);
+    let bytes = jubarte::markdown::markdown_to_docx(&text, &Default::default())
+        .unwrap()
+        .docx;
+    std::fs::write(server._root.path().join("long.docx"), bytes).unwrap();
+    let result = call(
+        &mut server,
+        false,
+        "docx_view",
+        json!({"path":"long.docx","pages":[1,2,3,4,5],"dpi":18}),
+    );
+    assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(
+        result["structuredContent"]["rendered_pages"],
+        json!([1, 2, 3, 4, 5])
+    );
+    assert_eq!(
+        result["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["type"] == "image")
+            .count(),
+        5
+    );
     server.eof();
 }

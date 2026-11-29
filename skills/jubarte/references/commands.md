@@ -25,7 +25,7 @@ Use the live `tools/list` schemas for the full parameter definitions.
 
 | Tool | Inputs and behavior |
 |---|---|
-| `docx_view` | Optional `path` or `paths` (1–3, mutually exclusive); no path lists DOCX files. Text content carries each document's `docx_read` markup. Optional `pages` (1–3 positive, 1-based page numbers per document) and `dpi` (1–150, default 96, requires `pages`) return PNG blocks using Word revisions |
+| `docx_view` | Optional `path` or `paths` (1–3, mutually exclusive); no path lists DOCX files. Text content carries each document's `docx_read` markup. Optional `pages` (1–5 positive, 1-based page numbers; at most 5 rendered pages total across all documents) and `dpi` (1–150, default 96, requires `pages`) return PNG blocks using Word revisions |
 | `docx_preview` | App-only `path`, `view` (`tracked`, `accepted`, `original`); returns Markdown, counts, warnings and source hash for a column |
 | `docx_image` | App-only `path`, image `id`, optional `view`, `sha256`; loads a picture from the matching preview |
 | `docx_read` | `file`; optional `view` (`tracked`, `clean`, `original`) and `range`; returns Markdown and source hash |
@@ -47,7 +47,9 @@ Use the live `tools/list` schemas for the full parameter definitions.
 `{paths,documents}` for multiple paths. Its markup budget is 2 MiB across all
 shown documents; the whole serialized result is capped at 8 MiB. A limit
 refusal is `TOO_LARGE`; use `docx_read` with a range, fewer pages or lower DPI.
-Requested pages apply to every path. Missing pages and invalid options are
+Requested pages apply to every path. The page count times the document count
+must be at most five; larger requests return `INVALID_ARGUMENT` before reading
+any document. Missing pages and invalid options are
 `INVALID_ARGUMENT`. If PNG rendering needs unavailable fonts, markup remains
 available and that document reports `render_error.code: FONT_UNAVAILABLE`
 and no images. Rendering publishes no files. Without `pages`, no rendering runs.
