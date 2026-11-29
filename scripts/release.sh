@@ -224,6 +224,7 @@ before|you|bench hygiene while scoring: one scoring job at a time; Word only thr
 11|you|When a wheel job fails: fix the release jobs and rerun the workflow on the tag (a run that lost a wheel never becomes a public release), or consent explicitly with --local-publish --no-wait to the partial set|gh run rerun <run-id> --failed; scripts/release.sh @V@ <summaries> --local-publish --no-wait
 12|auto|Verify: every registry answers with the new version AND its summary|scripts/release.sh step 12 checks (crates.io, npm x2, PyPI, GitHub)
 12|auto|Each channel installs the way a user installs it: this machine's archive matches SHA256SUMS.txt and answers jubarte @V@; pip install jubarte-redlines==@V@ in a fresh uv environment reports engine @V@; npx -y jubarte-redlines@@V@ --version answers @V@; npm i jubarte-wasm@@V@ then require() loads — 0.13.0 never reached npm and no step said so; docs.rs only warns, since it lags|scripts/release.sh step 12 (archive_runs, pip_installs, npx_runs, npm_requires, docsrs_built)
+12|auto|The source plugin marketplace names v@V@'s archives with the digests SHA256SUMS.txt gives them, committed to main, so the one-line /plugin install … --marketplace jandira-tech/jubarte installs (#312)|scripts/pin_marketplace.py (release.sh step 12, after verify)
 12|you|Read the v@V@ GitHub release page once, human eyes: seven CLI archives (each signed once keys/ holds a public key), seven engine wheels, one compatibility wheel, two sdists and one SHA256SUMS.txt attached; the notes lead with the github summary, carry the CHANGELOG section and the Full Changelog link — a binary that missed the workflow run cannot join this tag, the next patch ships it|gh release view v@V@ --web
 13|auto|The app's part, in its checkout: the download page and demo engine move to @V@, the app's version files go on release/v@V@ with a pull request; the App Store upload and the benchmark flow are printed, never run|jubarte-app/scripts/release-engine.sh @V@ --engine-dir "$PWD"
 13|auto|The site's own release ladder runs inside it: sync-release.ts moves the download page's Engine line, the archive and wheel tables and the release history off the GitHub release, the demo engine is repinned to jubarte-wasm@@V@, sync-bench.ts lands the sample figures proved against the results JSONs, and the built pages pass pnpm test, lint and typecheck before anything deploys|jubarte-app/jubarte-site/scripts/release.sh release @V@ --no-deploy (inside step 13's app script)
@@ -1959,6 +1960,27 @@ else
   echo "  ! GitHub     jubarte-$VER-linux-x86_64.tar.gz has no build provenance that verifies — release.yml's release job did not attest it" >&2
 fi
 [ "$ok" = 1 ] || die "verification failed — check the lines marked ✗"
+
+# The source marketplace is what `/plugin install NAME --marketplace
+# jandira-tech/jubarte` reads, and Claude Code refuses an archive whose
+# digest it does not match: pin it to the release just verified (#312).
+pin_dir=".scratch/jubarte-loop/release_$VER/marketplace"
+rm -rf "$pin_dir" && mkdir -p "$pin_dir"
+gh release download "$TAG" -R jandira-tech/jubarte --dir "$pin_dir" \
+    --pattern marketplace.json --pattern SHA256SUMS.txt </dev/null \
+  || die "the $TAG release has no marketplace.json or SHA256SUMS.txt to pin the source marketplace to"
+python3 scripts/pin_marketplace.py "$pin_dir" --version "$VER" \
+  || die "the $TAG marketplace was not pinned: its digests disagree with SHA256SUMS.txt or its shape with the template"
+if git diff --quiet -- .claude-plugin/marketplace.json; then
+  step "source marketplace already pinned to $TAG"
+else
+  git add .claude-plugin/marketplace.json
+  git commit -q -m "chore(release): pin the plugin marketplace to $TAG"
+  push_main "release/$TAG-marketplace" "chore(release): pin the plugin marketplace to $TAG" \
+    "The source plugin marketplace now names $TAG's archives with their digests, from scripts/release.sh step 12 (#312)." \
+    || die "main did not take the pinned marketplace — the commit is local; push it once main takes it"
+  step "source marketplace pinned to $TAG and on main"
+fi
 check_now 12
 
 # =============================================================================

@@ -18,7 +18,8 @@ import zipfile
 from check_skill_package import (
     Entry, FULL_ARCHIVE_BOUND, archive_content, archive_entries, check_entries, check_tree,
 )
-from gen_market_manifests import ROOT, TARGETS, VARIANTS, PLUGIN_ICON, encode, generate, manifests, row_names, record_name
+from gen_market_manifests import ROOT, TARGETS, VARIANTS, PLUGIN_ICON, encode, manifests, row_names, record_name
+from gen_market_manifests import marketplace as template_marketplace
 from package_skill import check_binary, package_files, user_readme, gemini_context
 
 
@@ -131,7 +132,7 @@ def artifacts(folder: Path, version: str) -> tuple[dict[str, Path], dict]:
 
 def metadata(paths: dict[str, Path], sizes: dict, version: str) -> dict[str, bytes]:
     outputs = {}
-    marketplace = json.loads(generate(version)['.claude-plugin/marketplace.json'])
+    marketplace = template_marketplace(version)
     hashes = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in sorted(paths.items())}
     for variant in VARIANTS:
         for target in TARGETS:

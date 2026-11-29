@@ -567,7 +567,7 @@ jobs:
           pytest -q scripts/test_check_skill_package.py scripts/test_check_skill_release.py
           scripts/test_gen_market_manifests.py scripts/test_package_skill.py
           scripts/test_skill_docs.py scripts/test_skill_release_workflow.py
-          scripts/test_sync_skill.py
+          scripts/test_sync_skill.py scripts/test_pin_marketplace.py
       - run: python3 scripts/test_docs_workflow.py
       - run: python3 scripts/test_codeql_config.py
       - run: python3 scripts/test_ci_runners.py

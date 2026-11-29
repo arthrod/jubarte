@@ -372,7 +372,8 @@ Use a tagged release containing the skill artifacts. `VERSION`, `TARGET`,
 bundled executable. Generated manifests do not prove directory acceptance.
 
 In Claude Code 2.1.275 or later, install the default slim plugin for macOS arm64
-in one step once the release is published:
+in one step. The command reads the repository's marketplace, which each
+release pins to its own archives and their digests:
 
 ```text
 /plugin install jubarte-slim-macos-aarch64 --marketplace jandira-tech/jubarte

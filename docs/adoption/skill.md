@@ -56,8 +56,10 @@ CLI archives use zipsign once release signing is configured. Skill ZIPs, plugin
 ZIPs and MCPBs use `gh attestation verify` as above; they are not zipsigned.
 See [signature verification](../SELF_UPDATE.md#skill-and-plugin-provenance).
 
-The source `server.json` and marketplace have placeholder hashes. Use the
-release's filled manifests, not raw manifests from the source branch.
+The source `server.json` has placeholder hashes; use the release's filled
+records, not the raw file from the source branch. The source marketplace
+(`.claude-plugin/marketplace.json`) is pinned after each release to that
+release's archives and their real digests, the ones `SHA256SUMS.txt` lists.
 Layer 7 measured macOS arm64 slim at **14,360,646 extracted bytes**,
 **14,264,672 executable bytes**, and **1,785,786 bytes of total headroom**.
 These are local measurements, not promises for every target or future tag;
@@ -66,7 +68,8 @@ see [packaging evidence](../../packaging/README.md) and release `sizes.json`.
 ## Claude Code plugin marketplace
 
 In Claude Code 2.1.275 or later, install the default slim plugin for macOS arm64
-in one step once the release is published:
+in one step. The command reads the repository's marketplace, which names the
+latest release and its archive digests:
 
 ```text
 /plugin install jubarte-slim-macos-aarch64 --marketplace jandira-tech/jubarte

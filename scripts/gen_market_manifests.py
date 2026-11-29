@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import json
 from pathlib import Path
+import re
 import sys
 import tomllib
 
@@ -34,6 +35,11 @@ VARIANTS = {
 DESCRIPTION = "Read, edit, compare, validate and render Word documents with a bundled native engine."
 REPO = "https://github.com/jandira-tech/jubarte"
 PLUGIN_ICON = ".claude-plugin/icon.svg"
+# The source marketplace describes the last published release, with its real
+# archive digests (#312): scripts/pin_marketplace.py writes it after a
+# release, so a version bump leaves it alone and --check validates its shape.
+MARKETPLACE = ".claude-plugin/marketplace.json"
+ZERO = "0" * 64
 
 
 def version_at(root: Path) -> str:
@@ -169,40 +175,64 @@ def manifests(version: str, target: str, variant: str, *, mcpb_sha256: str = "0"
     }
 
 
+def marketplace(version: str) -> dict:
+    """The plugin marketplace for `version`, its archive digests left zero."""
+    plugins = [
+        {
+            "name": slug(variant, target),
+            "version": version,
+            "description": DESCRIPTION,
+            "source": {
+                "source": "archive",
+                "url": f"{REPO}/releases/download/v{version}/{row_names(version, variant, target)[2]}",
+                "sha256": ZERO,
+            },
+        }
+        for variant in VARIANTS
+        for target in TARGETS
+    ]
+    return {
+        "name": "jubarte",
+        "owner": {"name": "Jandira Technologies, LLC"},
+        "metadata": {"description": DESCRIPTION, "version": version},
+        "plugins": plugins,
+    }
+
+
+def _without_digests(data: dict) -> dict:
+    copy = json.loads(json.dumps(data))
+    for plugin in copy.get("plugins", []):
+        if isinstance(plugin, dict) and isinstance(plugin.get("source"), dict):
+            plugin["source"].pop("sha256", None)
+    return copy
+
+
+def check_marketplace(data: dict) -> None:
+    """Refuse a marketplace that is not the template of the version it names
+    with a 64-hex digest per archive (zero until a release pins it)."""
+    version = data.get("metadata", {}).get("version") if isinstance(data, dict) else None
+    if not isinstance(version, str) or not re.fullmatch(r"\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?", version):
+        raise ValueError("marketplace names no version")
+    if _without_digests(data) != _without_digests(marketplace(version)):
+        raise ValueError(f"marketplace differs from the {version} template")
+    for plugin in data["plugins"]:
+        if not re.fullmatch(r"[0-9a-f]{64}", str(plugin["source"].get("sha256"))):
+            raise ValueError(f"{plugin['name']}: sha256 is not 64 lowercase hex")
+
+
 def generate(version: str) -> dict[str, bytes]:
     outputs = {}
-    plugins = []
     for variant in VARIANTS:
         for target in TARGETS:
             folder = f"packaging/generated/{variant}/{target}"
             outputs.update(
                 {f"{folder}/{path}": content for path, content in manifests(version, target, variant).items()}
             )
-            plugins.append(
-                {
-                    "name": slug(variant, target),
-                    "version": version,
-                    "description": DESCRIPTION,
-                    "source": {
-                        "source": "archive",
-                        "url": f"{REPO}/releases/download/v{version}/{row_names(version, variant, target)[2]}",
-                        "sha256": "0" * 64,
-                    },
-                }
-            )
     # Source-tree defaults describe the first table target. Ship a generated,
     # staged wrapper, never install this source checkout as a binary release.
     defaults = manifests(version, next(iter(TARGETS)), "full")
     for path in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json", "server.json"]:
         outputs[path] = defaults[path]
-    outputs[".claude-plugin/marketplace.json"] = encode(
-        {
-            "name": "jubarte",
-            "owner": {"name": "Jandira Technologies, LLC"},
-            "metadata": {"description": DESCRIPTION, "version": version},
-            "plugins": plugins,
-        }
-    )
     count = len(TARGETS) * len(VARIANTS)
     outputs['scripts/release_skill_checklist.txt'] = (
         '# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC\n'
@@ -226,6 +256,15 @@ def main(argv: list[str] | None = None) -> int:
     # Generation must not overwrite it; check mode refuses a dangling icon path.
     if args.check and not (args.root / PLUGIN_ICON).is_file():
         drift.append(PLUGIN_ICON)
+    source = args.root / MARKETPLACE
+    if args.check:
+        try:
+            check_marketplace(json.loads(source.read_text(encoding="utf-8")))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            drift.append(f"{MARKETPLACE} ({error})")
+    elif not source.is_file():
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_bytes(encode(marketplace(version_at(args.root))))
     for rel, data in outputs.items():
         path = args.root / rel
         if args.check:

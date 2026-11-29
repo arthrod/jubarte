@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import pytest
-from gen_market_manifests import generate
+from gen_market_manifests import encode, generate, marketplace
 
 
 TARGETS = ["macos-aarch64", "macos-x86_64", "linux-musl-x86_64", "linux-musl-aarch64", "windows-x86_64"]
@@ -53,9 +53,7 @@ def test_market_launches_are_native_and_target_specific(target, variant):
 
 
 def test_marketplace_lists_all_ten_qualified_artifacts():
-    outputs = generate("1.2.3")
-    assert ".claude-plugin/marketplace.json" in outputs
-    market = json.loads(outputs[".claude-plugin/marketplace.json"])
+    market = marketplace("1.2.3")
     assert len(market["plugins"]) == 10
     assert len({p["name"] for p in market["plugins"]}) == 10
 
@@ -63,8 +61,7 @@ def test_marketplace_lists_all_ten_qualified_artifacts():
 def test_marketplace_uses_installable_archives_and_kebab_names():
     import re
 
-    outputs = generate("1.2.3")
-    market = json.loads(outputs[".claude-plugin/marketplace.json"])
+    market = marketplace("1.2.3")
     for plugin in market["plugins"]:
         assert re.fullmatch(r"[a-z0-9-]+", plugin["name"])
         assert isinstance(plugin["source"], dict), "metadata-only directories are not installable plugins"
@@ -182,7 +179,7 @@ def test_integration_installed_validator_claude(tmp_path, target, variant):
 def test_integration_installed_validator_marketplace(tmp_path):
     path = tmp_path / ".claude-plugin/marketplace.json"
     path.parent.mkdir()
-    path.write_bytes(generate("1.2.3")[".claude-plugin/marketplace.json"])
+    path.write_bytes(encode(marketplace("1.2.3")))
     env = dict(
         os.environ,
         CLAUDE_CONFIG_DIR=str(tmp_path / "config"),
