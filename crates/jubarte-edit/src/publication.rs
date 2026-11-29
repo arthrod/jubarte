@@ -186,6 +186,13 @@ impl OutputRoot {
         })
     }
 
+    /// Remove abandoned private staging older than this server's startup.
+    /// Walk through held handles and refuse symlinks at every directory open.
+    /// Unknown contents and non-staging directories are never removed.
+    pub fn sweep_stale_staging(&self, before: std::time::SystemTime) -> io::Result<()> {
+        sweep_staging(&self.dir, before)
+    }
+
     /// Read a confined file without reopening the root by pathname.
     pub fn read(&self, relative: &Path) -> io::Result<Vec<u8>> {
         // Input names are literal local names. The directory capability itself
@@ -304,6 +311,74 @@ pub fn publish_paths(
         },
         files,
     )
+}
+
+/// The exact reserved staging namespace (not a broad `.jubarte-*` glob).
+pub fn is_staging_name(name: &str) -> bool {
+    name.strip_prefix(".jubarte-")
+        .and_then(|s| s.strip_suffix(".partial"))
+        .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+fn open_dir_nofollow(parent: &cap_std::fs::Dir, name: &Path) -> io::Result<cap_std::fs::Dir> {
+    let handle = parent.try_clone()?.into_std_file();
+    cap_primitives::fs::open_dir_nofollow(&handle, name).map(cap_std::fs::Dir::from_std_file)
+}
+
+fn remove_empty_owned(dir: cap_std::fs::Dir) -> io::Result<()> {
+    match dir.remove_open_dir() {
+        Ok(()) => Ok(()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound) => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::Result<()> {
+    // Inaccessible, vanished or virtual directories cannot contain staging we
+    // can safely inspect. Refuse to traverse them, rather than opening aliases.
+    let entries = match dir.entries() {
+        Ok(entries) => entries,
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotADirectory | io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let Ok(metadata) = entry.metadata() else { continue };
+        if !metadata.is_dir() || metadata.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Ok(child) = open_dir_nofollow(dir, Path::new(&name)) else { continue };
+        if name.to_str().is_some_and(is_staging_name) {
+            if child.dir_metadata()?.modified()?.into_std() >= before {
+                continue;
+            }
+            for item in child.entries()? {
+                let item = item?;
+                let metadata = item.metadata()?;
+                if metadata.is_symlink() || metadata.modified()?.into_std() >= before {
+                    continue;
+                }
+                if item.file_name() == "bytes" && metadata.is_file() {
+                    item.remove_file()?;
+                } else if item.file_name() == "names" && metadata.is_dir() {
+                    let names = open_dir_nofollow(&child, Path::new("names"))?;
+                    for claim in names.entries()? {
+                        let claim = claim?;
+                        let metadata = claim.metadata()?;
+                        if metadata.is_file() && !metadata.is_symlink() && metadata.modified()?.into_std() < before {
+                            claim.remove_file()?;
+                        }
+                    }
+                    remove_empty_owned(names)?;
+                }
+            }
+            remove_empty_owned(child)?;
+        } else {
+            sweep_staging(&child, before)?;
+        }
+    }
+    Ok(())
 }
 
 fn validate_relative(path: &Path) -> io::Result<()> {
@@ -682,15 +757,19 @@ impl Backend for FsBackend<'_> {
             fail_cleanup: self.fail_cleanup,
             _created: created,
         };
+        let mut options = OpenOptions::new();
+        options.read(true).write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
         staged.file = Some(
             staged
                 .scratch
                 .as_ref()
                 .expect("open staging directory")
-                .open_with(
-                    "bytes",
-                    OpenOptions::new().read(true).write(true).create_new(true),
-                )?,
+                .open_with("bytes", &options)?,
         );
         if let Some(permissions) = permissions {
             let file = staged.file.as_ref().expect("open staging file");

@@ -29,9 +29,12 @@ impl Root {
                 "MCP root must be absolute",
             ));
         }
+        let started = std::time::SystemTime::now();
         let canonical = path.canonicalize()?;
+        let output = OutputRoot::open(&canonical)?;
+        output.sweep_stale_staging(started)?;
         Ok(Self {
-            output: OutputRoot::open(&canonical)?,
+            output,
             jobs: JobGate::default(),
         })
     }
@@ -66,6 +69,9 @@ impl Root {
 }
 
 fn validate_path(path: &str) -> io::Result<()> {
+    if path.split('/').any(jubarte_edit::publication::is_staging_name) {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "private staging path"));
+    }
     OutputRoot::validate_path(Path::new(path))
 }
 

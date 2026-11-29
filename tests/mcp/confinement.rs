@@ -414,3 +414,54 @@ fn mcp_confinement_shared_root_gate_bounds_admission() {
     drop(active);
     assert_eq!(sandbox.digest(), before);
 }
+
+#[test]
+fn mcp_confinement_startup_sweeps_only_stale_private_staging() {
+    use std::time::{Duration, SystemTime};
+    let sandbox = Sandbox::new();
+    let stale = sandbox.root.join("nested/.jubarte-0123456789abcdef0123456789abcdef.partial");
+    fs::create_dir_all(&stale).unwrap();
+    fs::write(stale.join("bytes"), b"unpublished").unwrap();
+    let future = sandbox.root.join(".jubarte-ffffffffffffffffffffffffffffffff.partial");
+    fs::create_dir(&future).unwrap();
+    fs::write(future.join("bytes"), b"active").unwrap();
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x02000000); // FILE_FLAG_BACKUP_SEMANTICS
+    }
+    options.open(&future).unwrap().set_times(fs::FileTimes::new().set_modified(
+        SystemTime::now() + Duration::from_secs(86400))).unwrap();
+    let foreign = sandbox.root.join(".jubarte-not-our-staging.partial");
+    fs::create_dir(&foreign).unwrap();
+    let root = Root::open(&sandbox.root).unwrap();
+    assert!(!stale.exists(), "stale unpublished bytes survive startup");
+    assert_eq!(fs::read(future.join("bytes")).unwrap(), b"active");
+    assert!(foreign.is_dir());
+    assert!(root.read(".jubarte-ffffffffffffffffffffffffffffffff.partial/bytes").is_err());
+    assert!(root.prepare_new(".jubarte-ffffffffffffffffffffffffffffffff.partial/out", b"x").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_confinement_staging_is_private_and_sweep_never_follows_links() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let sandbox = Sandbox::new();
+    let name = ".jubarte-0123456789abcdef0123456789abcdef.partial";
+    let external = sandbox.outside.join(name);
+    fs::create_dir(&external).unwrap();
+    fs::write(external.join("bytes"), b"outside private bytes").unwrap();
+    symlink(&sandbox.outside, sandbox.root.join("link")).unwrap();
+    symlink(&external, sandbox.root.join(name)).unwrap();
+    let before = sandbox.digest();
+    let root = Root::open(&sandbox.root).unwrap();
+    assert_eq!(sandbox.digest(), before);
+    assert!(sandbox.root.join(name).symlink_metadata().unwrap().is_symlink());
+    let pending = root.prepare_new("new/out", b"private").unwrap();
+    let scratch = fs::read_dir(sandbox.root.join("new")).unwrap().next().unwrap().unwrap().path();
+    assert_eq!(fs::metadata(&scratch).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(fs::metadata(scratch.join("bytes")).unwrap().permissions().mode() & 0o777, 0o600);
+    drop(pending);
+}

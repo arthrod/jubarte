@@ -1794,6 +1794,7 @@ name = "jubarte-edit"
 version = "0.20.0"
 dependencies = [
  "base64 0.23.1",
+ "cap-primitives",
  "cap-std",
  "jubarte-doc",
  "jubarte-dom",
