@@ -1204,10 +1204,12 @@ Options:
           Compare like Microsoft Word or Open-Xml-PowerTools
 
           Possible values:
-          - word:       Microsoft Word Compare's layout: word-level detail, replaced
+          - word:         Microsoft Word Compare's layout: word-level detail, replaced
             paragraphs merged, Word's alignment passes
-          - powertools: Open-Xml-PowerTools: coarse paragraph fallback (threshold 0.15),
-            no Word alignment passes
+          - word-windows: Windows Word 2024 Compare's layout: word mode plus the places
+            where Windows Word's redline differs from Mac Word's
+          - powertools:   Open-Xml-PowerTools: coarse paragraph fallback (threshold
+            0.15), no Word alignment passes
 
           [default: word]
 

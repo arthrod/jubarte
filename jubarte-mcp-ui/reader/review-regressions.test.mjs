@@ -163,15 +163,17 @@ test("K17 parses compact reply bodies containing colons and dated replies", () =
   }
 });
 test("K18 second substitution author uses own fallback date", () => {
+  // The engine writes a revision note's date with its time (write.rs is_date),
+  // so the tag carries one; a bare day is not a tag the engine reads.
   const options = { agentView: true, date: "2026-11-01" };
-  const r = prepareCritic("{~~old~>new~~}{>>r1 @A 2026-10-01<<}{>>r2 @B<<}", options);
-  assert.equal(r.changes[0].date, "2026-10-01");
+  const r = prepareCritic("{~~old~>new~~}{>>r1 @A 2026-10-01T09:00Z<<}{>>r2 @B<<}", options);
+  assert.equal(r.changes[0].date, "2026-10-01T09:00Z");
   assert.equal(r.changes[1].date, "2026-11-01");
   assert.equal(r.changes[1].author, "B");
-  const shared = prepareCritic("{~~old~>new~~}{>>r1 @A 2026-10-01<<}", options);
+  const shared = prepareCritic("{~~old~>new~~}{>>r1 @A 2026-10-01T09:00Z<<}", options);
   assert.deepEqual(
     shared.changes.map((c) => c.date),
-    ["2026-10-01", "2026-10-01"],
+    ["2026-10-01T09:00Z", "2026-10-01T09:00Z"],
   );
 });
 test("K19 nested replies retain direct parents inside one discussion", () => {
@@ -193,4 +195,23 @@ test("K16 preserves accepted br whitespace variants", () => {
     );
     assert.equal(r.value[0].children[0].text, "\n");
   }
+});
+
+test('marks are found per segment, so many changes cost linear time', () => {
+  // Each character used to scan every change, highlight and comment: four
+  // times the changes took sixteen times as long (codeant on arthrod/jubarte#8).
+  const source = (n) => Array.from({ length: n }, (_, i) => `word${i} {++added${i}++} more text {--gone${i}--} tail`).join(' ') + '\n';
+  const time = (n) => { const t = performance.now(); parseJubarte(source(n)); return performance.now() - t; };
+  time(200);
+  const small = Math.min(time(600), time(600));
+  const large = Math.min(time(2400), time(2400));
+  assert.ok(large / small < 9, `4× the changes took ${(large / small).toFixed(1)}× the time`);
+});
+
+test('overlapping changes, highlights and comments still mark each character', () => {
+  const r = parseJubarte('a {==b {++c++} d==}{>>note<<} e\n');
+  const marked = [];
+  r.doc.descendants((node) => { if (node.isText) marked.push([node.text, node.marks.map((m) => m.type.name).sort().join('+')]); });
+  assert.deepEqual(marked.filter(([, m]) => m).map(([t]) => t).join(''), 'b c d');
+  assert.ok(marked.some(([t, m]) => t.includes('c') && m.includes('criticInsertion') && m.includes('commentAnchor')), JSON.stringify(marked));
 });

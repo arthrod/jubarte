@@ -742,9 +742,16 @@ fn compare_documents_impl(
         }
     }
     // #160: one revision-id space for the whole package, shared by the body
-    // comparison and every story comparison below.
-    let mut revision_ids = crate::revision_processor::RevisionIds::new(&pkg1);
-    revision_ids.reserve_package(&pkg2);
+    // comparison and every story comparison below. Only the Windows tail
+    // pass allocates from it, so the other modes skip seeding it (it scans
+    // the revision-bearing parts of both packages).
+    let mut revision_ids = (settings.merge_replaced_paragraphs
+        && settings.word_platform == WordPlatform::Windows)
+        .then(|| {
+            let mut ids = crate::revision_processor::RevisionIds::new(&pkg1);
+            ids.reserve_package(&pkg2);
+            ids
+        });
     let result_root = crate::comparer::try_compare_bodies_faithful_with_context(
         &mut dom,
         root1,
@@ -754,7 +761,7 @@ fn compare_documents_impl(
         settings,
         crate::comparer::ComparisonPipeline {
             notes: Some(&mut notes_ctx),
-            package_ids: Some(&mut revision_ids),
+            package_ids: revision_ids.as_mut(),
         },
     )
     .map_err(crate::opc::refused)?;
@@ -949,7 +956,7 @@ fn compare_documents_impl(
                         if settings.merge_replaced_paragraphs && !settings.preserve_untouched {
                             let a_ids = crate::comparer::footnotes::defined_style_ids(&sd, tr);
                             materialize_builtin_paragraph_defaults(&mut sd, tr);
-                            materialize_builtin_paragraph_defaults(&mut sd, fr);
+                            materialize_revised_paragraph_defaults(&mut sd, fr);
                             let b_to_out = copy_missing_styles_by_name(&mut sd, tr, fr);
                             let _ = adopt_missing_styles_structure(&mut sd, tr, fr);
                             style_renames = canonicalize_style_ids(&mut sd, tr);
@@ -1429,7 +1436,13 @@ fn compare_documents_impl(
                     let od = sd.parse_xdocument(&out_xml);
                     let bd = sd.parse_xdocument(&b_xml);
                     match (sd.root(od), sd.root(bd)) {
-                        (Some(or), Some(br)) => Some((sd, or, br)),
+                        (Some(or), Some(br)) => {
+                            // #173: the revised stylesheet the passes below
+                            // read takes Word's built-in paragraph defaults
+                            // here too, where it has no `w:pPrDefault`.
+                            materialize_revised_paragraph_defaults(&mut sd, br);
+                            Some((sd, or, br))
+                        }
                         _ => None,
                     }
                 }
@@ -1736,6 +1749,9 @@ fn compare_documents_impl(
     // keeps the original's, as every pass above wrote them.
     if settings.word_platform == WordPlatform::Windows {
         adopt_revised_package_defaults(&mut out, &pkg2, &main1, &revised_style_numbering, settings);
+        // #173: where the revised `w:docDefaults` carry no `w:pPrDefault`,
+        // the redline's get Word's built-in paragraph defaults.
+        materialize_output_paragraph_defaults(&mut out);
     }
 
     // Word-mode repair: Word synthesizes a default numbering definition when
@@ -2012,7 +2028,7 @@ fn compare_documents_impl(
                         ra,
                         rb,
                         settings,
-                        &mut revision_ids,
+                        revision_ids.as_mut(),
                     );
                     // compare_bodies_faithful always rebuilds into
                     // <w:document><w:body>…</w:body></w:document>, even when the
@@ -2077,6 +2093,13 @@ fn compare_documents_impl(
     // Every other part resolves its own r:* references too (B's comments, notes,
     // headers/footers and picture bullets arrive without B's per-part rels).
     crate::comparer::parts::reconcile_part_relationships(&mut out, &main1, &pkg1, &pkg2);
+    // #155: Windows Word 2024 marks a header/footer story only the revised
+    // document holds inserted. The adopt pass wraps the parts it copies;
+    // parts the main-document reconcile carried over live kept no marks, so
+    // wrap them here.
+    if settings.merge_replaced_paragraphs && settings.word_platform == WordPlatform::Windows {
+        mark_b_only_hf_content_as_inserted_for_windows(&mut out, &main1, &pkg1, settings);
+    }
     // …and every copied part keeps the content type its source declared (a B
     // header's `.wdp` HD Photo arrived without B's `wdp` Default).
     out.adopt_missing_content_types(&[&pkg2, &pkg1]);

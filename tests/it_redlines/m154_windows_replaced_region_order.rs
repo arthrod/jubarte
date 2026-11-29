@@ -280,10 +280,37 @@ fn paragraph_text(dom: &Dom, paragraph: NodeId) -> String {
     text
 }
 
-/// What the body of `docx` reads as, top to bottom.
+/// What the body of `docx` reads as, top to bottom. The body must be
+/// resolved: a revision left in it (a `w:del` whose `w:delText` would read
+/// as live text) fails the check (CodeRabbit on arthrod/jubarte#160).
 fn reads_as(docx: &[u8]) -> Vec<Block> {
     let (dom, root) = parse(&part(docx, "word/document.xml"));
     let body = dom.element(root, &W::body()).expect("a body");
+    let left: Vec<String> = dom
+        .descendants(body, None)
+        .into_iter()
+        .filter_map(|node| dom.name(node))
+        .filter(|name| {
+            name.namespace_name() == W::URI
+                && ([
+                    "ins",
+                    "del",
+                    "moveFrom",
+                    "moveTo",
+                    "delText",
+                    "delInstrText",
+                    "cellIns",
+                    "cellDel",
+                    "cellMerge",
+                    "tblGridChange",
+                    "tblPrExChange",
+                ]
+                .contains(&name.local_name())
+                    || name.local_name().ends_with("PrChange"))
+        })
+        .map(|name| name.local_name().to_string())
+        .collect();
+    assert!(left.is_empty(), "the body still holds revisions: {left:?}");
     dom.elements(body, None)
         .into_iter()
         .filter(|&child| dom.name_is(child, &W::p()) || dom.name_is(child, &W::tbl()))
@@ -1195,4 +1222,32 @@ fn mac_zero_pair_region_that_adds_a_paragraph_keeps_its_own_order() {
             "Outro line stays.¶ ",
         ]
     );
+}
+
+/// `reads_as` refuses a resolved body that still holds a cell or table
+/// revision: those names are tracked revisions too, and neither ends in
+/// `PrChange` (CodeRabbit on arthrod/jubarte#193).
+#[test]
+fn reads_as_refuses_cell_and_table_revisions() {
+    let cell = |inner: &str| {
+        format!(
+            "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"1000\"/></w:tblGrid><w:tr><w:tc><w:tcPr>{inner}</w:tcPr>{}</w:tc></w:tr></w:tbl>",
+            common::docx::para("Cell")
+        )
+    };
+    let grid = format!(
+        "<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w=\"1000\"/><w:tblGridChange w:id=\"8\"><w:tblGrid><w:gridCol w:w=\"900\"/></w:tblGrid></w:tblGridChange></w:tblGrid><w:tr><w:tc>{}</w:tc></w:tr></w:tbl>",
+        common::docx::para("Cell")
+    );
+    for (shape, body) in [
+        (
+            "a w:cellDel",
+            cell("<w:cellDel w:id=\"7\" w:author=\"A\"/>"),
+        ),
+        ("a w:tblGridChange", grid),
+    ] {
+        let package = common::docx::docx(&format!("{body}{}", common::docx::para("")));
+        let refused = std::panic::catch_unwind(|| reads_as(&package)).is_err();
+        assert!(refused, "reads_as accepts a body with {shape}");
+    }
 }

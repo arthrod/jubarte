@@ -149,7 +149,7 @@ pub fn compare_bodies_faithful_with_ids(
     body1: NodeId,
     body2: NodeId,
     settings: &WmlComparerSettings,
-    package_ids: &mut crate::revision_processor::RevisionIds,
+    package_ids: Option<&mut crate::revision_processor::RevisionIds>,
 ) -> NodeId {
     try_compare_bodies_faithful_with_context(
         dom,
@@ -160,7 +160,7 @@ pub fn compare_bodies_faithful_with_ids(
         settings,
         ComparisonPipeline {
             notes: None,
-            package_ids: Some(package_ids),
+            package_ids,
         },
     )
     .unwrap_or_else(|e| panic!("{e}"))
@@ -854,7 +854,13 @@ fn try_compare_bodies_faithful_pipeline(
         match lcs::detect_unrelated_sources_word_mode(dom, &cus1, &cus2, settings) {
             Some((seqs, paired)) => {
                 story_final_paired = paired;
-                seqs
+                // Windows Word 2024 writes a whole replacement's deletions
+                // before its insertions; Mac Word 16 the reverse.
+                if settings.word_platform == WordPlatform::Windows {
+                    whole_replacement_deletions_first(seqs)
+                } else {
+                    seqs
+                }
             }
             None => lcs::lcs(dom, cus1, cus2, settings),
         }
@@ -1160,6 +1166,11 @@ fn try_compare_bodies_faithful_pipeline(
     // region's first deleted paragraph.
     if settings.merge_replaced_paragraphs && settings.word_platform == WordPlatform::Windows {
         finalize::windows_replaced_region_tail(dom, root, &closing_attributes, package_ids);
+        // #171: the original's last paragraph, deleted in full behind a
+        // replaced tail, opens the revision's first inserted paragraph, as
+        // Windows Word writes it. Left at the end, the mid-stream splice
+        // below lifts it mid-document.
+        finalize::windows_deleted_final_paragraph_opens_replacement(dom, root);
     }
     // Match Word's replacement order. Mac Word writes the insertion (new)
     // before the deletion (old); Windows Word 2024 the deletion first
@@ -1915,6 +1926,57 @@ fn final_empty_paragraphs_paired(dom: &Dom, seqs: &[atoms::CorrelatedSequence]) 
     last.correlation_status == CorrelationStatus::Equal
         && empty_final(last.com_units_1.as_deref())
         && empty_final(last.com_units_2.as_deref())
+}
+
+/// Windows Word 2024's Compare writes a whole replacement's deletions
+/// before its insertions.
+///
+/// When base and next are unrelated, the word-mode shortcut
+/// ([`lcs::detect_unrelated_sources_word_mode`]) returns next's inserted
+/// sequence first and base's deleted sequence after it: Mac Word 16's
+/// order, which the `word` preset keeps. Windows Word writes base's deleted
+/// body first and next's inserted content after it, so on
+/// [`WordPlatform::Windows`] the sequences the shortcut returns are
+/// reordered here: from the first `Inserted` sequence onward, every
+/// `Deleted` sequence comes first, in its former order, and the other
+/// sequences of that stretch follow in theirs. What stands ahead of the
+/// first `Inserted` sequence, a kept opening or deletions that already
+/// lead, does not move.
+///
+/// Only these sequences move, and the passes after this one run as before:
+/// where the merge pass ([`finalize::merge_replaced_paragraphs_in`]) folds
+/// a replacement's last inserted paragraph into its first deleted one, Mac
+/// Word's order stands, because the Windows paragraph pass
+/// ([`finalize::reorder_deleted_paragraphs_before_inserted`]) trades only
+/// whole-deleted and whole-inserted paragraphs.
+///
+/// The reorder never moves a `Deleted` sequence past a kept one: it runs
+/// inside each stretch of `Inserted` and `Deleted` sequences that no
+/// `Equal` sequence splits. Where the shortcut pairs words inside a
+/// paragraph (two demos whose sentences share a few words), Windows Word
+/// keeps each paragraph's shared words in place, and only the changes
+/// between two kept words trade places. Accept All and Reject All read as
+/// the two documents, as they do in Mac Word's order.
+fn whole_replacement_deletions_first(
+    seqs: Vec<atoms::CorrelatedSequence>,
+) -> Vec<atoms::CorrelatedSequence> {
+    let mut out = Vec::with_capacity(seqs.len());
+    let mut deleted = Vec::new();
+    let mut inserted = Vec::new();
+    for seq in seqs {
+        match seq.correlation_status {
+            CorrelationStatus::Deleted => deleted.push(seq),
+            CorrelationStatus::Inserted => inserted.push(seq),
+            _ => {
+                out.append(&mut deleted);
+                out.append(&mut inserted);
+                out.push(seq);
+            }
+        }
+    }
+    out.append(&mut deleted);
+    out.append(&mut inserted);
+    out
 }
 
 #[cfg(test)]

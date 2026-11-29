@@ -626,8 +626,13 @@ fn words_older_table_styles_get_their_own_names() {
     // the second legend says them (`borders vary`) where the document's
     // bare definitions said nothing: the plural legend tells the truth
     // about the docx it describes (#549).
+    // Word's definitions give cell paragraphs no space after and single
+    // lines, which the bare ones did not, and the legend says so (#124).
     assert!(
-        second.contains("tables: MediumList2, borders vary, LightShading-Accent1, borders vary"),
+        second.contains(
+            "tables: MediumList2, borders vary, cell paragraphs after 0pt line 1, \
+             LightShading-Accent1, borders vary, cell paragraphs after 0pt line 1"
+        ),
         "{second}"
     );
 }
@@ -705,7 +710,19 @@ fn a_named_built_in_table_style_keeps_the_documents_name() {
         "{definition}"
     );
     assert!(!definition.contains("Grid Table 2"), "{definition}");
-    assert_eq!(second, first);
+    // Word's Grid Table 2 tightens its cell paragraphs, which the bare
+    // definition did not: the second legend says so, and nothing else
+    // changes (#124).
+    assert!(
+        second.contains(
+            "table: GridTable2, borders vary, named My Grid, cell paragraphs after 0pt line 1"
+        ),
+        "{second}"
+    );
+    assert_eq!(
+        second.replace(", cell paragraphs after 0pt line 1", ""),
+        first
+    );
 }
 
 /// A table style's name that holds the `named` separator or a comma
@@ -824,7 +841,16 @@ fn a_table_style_whose_borders_vary_names_each_side() {
         ),
         "{written}"
     );
-    assert_eq!(second, first);
+    // Only Word's Grid Table 2 tightens its cell paragraphs (#124); the
+    // document's own styles keep theirs.
+    assert!(
+        second.contains("GridTable2, borders vary, cell paragraphs after 0pt line 1, TableGrid"),
+        "{second}"
+    );
+    assert_eq!(
+        second.replace(", cell paragraphs after 0pt line 1", ""),
+        first
+    );
 }
 
 /// Harvested from `cell_border_groups_that_share_a_cell_all_reach_it`
@@ -912,4 +938,289 @@ fn border_shadow_and_frame_come_back() {
         Some("<w:bottom w:val=\"double\" w:sz=\"4\" w:space=\"0\" w:shadow=\"1\"/>")
     );
     assert_eq!(second, first);
+}
+
+/// A table style's `w:pPr` spacing reaches its cells' paragraphs above the
+/// document defaults and below Normal (ECMA-376 §17.7.2), so the legend
+/// says what Normal leaves to it (`cell paragraphs after 0pt line 1`) and
+/// the writer puts it back in the style (#124).
+#[test]
+fn a_table_style_carries_the_spacing_it_gives_cell_paragraphs() {
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="{}"><w:docDefaults><w:pPrDefault><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:before="60"/></w:pPr></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/></w:style><w:style w:type="table" w:styleId="Ledger"><w:name w:val="Ledger"/><w:basedOn w:val="TableNormal"/><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:tblPr><w:tblBorders><w:bottom w:val="double" w:sz="6" w:space="0" w:color="auto"/></w:tblBorders></w:tblPr></w:style><w:style w:type="table" w:styleId="Plain"><w:name w:val="Plain"/><w:basedOn w:val="TableNormal"/><w:pPr><w:spacing w:before="120"/></w:pPr></w:style></w:styles>"#,
+        jubarte::namespaces::W::URI
+    );
+    let parts = [common::docx::Part {
+        name: "word/styles.xml",
+        content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
+        xml: &styles,
+    }];
+    let body = format!(
+        "{}<w:p/>{}",
+        table(r#"<w:tblStyle w:val="Ledger"/>"#),
+        table(r#"<w:tblStyle w:val="Plain"/>"#)
+    );
+    let docx = common::docx::docx_with(&body, &parts);
+    let (first, again, second) = round_trip(&docx);
+    // Normal's own `before` wins over Ledger's, so the legend leaves it
+    // out; Plain gives nothing Normal does not override.
+    assert!(
+        first.contains(
+            "tables: Ledger, borders bottom double 0.75pt, cell paragraphs after 0pt line 1, Plain"
+        ),
+        "{first}"
+    );
+    let written = part(&again, "word/styles.xml");
+    let ledger = written
+        .split("<w:style ")
+        .find(|s| s.contains("w:styleId=\"Ledger\""))
+        .unwrap_or_else(|| panic!("no Ledger: {written}"));
+    assert!(
+        ledger.contains(
+            r#"<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:tblPr>"#
+        ),
+        "{ledger}"
+    );
+    assert_eq!(second, first);
+}
+
+/// Integration watchdog: a malformed style graph must not hang DOCX reading.
+#[test]
+fn review128_spacing_free_style_cycles_terminate() {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for (parent, extra) in [
+            ("Ledger", String::new()),
+            ("Parent", r#"<w:style w:type="table" w:styleId="Parent"><w:basedOn w:val="Ledger"/></w:style>"#.to_string()),
+            ("Parent", r#"<w:style w:type="table" w:styleId="Parent"><w:pPr><w:spacing w:after="120"/></w:pPr></w:style>"#.to_string()),
+        ] {
+            let styles = format!(
+                r#"<w:styles xmlns:w="{}"><w:style w:type="table" w:styleId="Ledger"><w:name w:val="Ledger"/><w:basedOn w:val="{parent}"/></w:style>{extra}</w:styles>"#,
+                jubarte::namespaces::W::URI
+            );
+            let parts = [common::docx::Part {
+                name: "word/styles.xml",
+                content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+                rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
+                xml: &styles,
+            }];
+            let output = view(&common::docx::docx_with(&table(r#"<w:tblStyle w:val="Ledger"/>"#), &parts));
+            assert!(output.contains("Ledger"), "{output}");
+            assert_eq!(output.contains("cell paragraphs after 6pt"), extra.contains("w:spacing"), "{output}");
+        }
+        send.send(()).unwrap();
+    });
+    assert!(
+        receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .is_ok(),
+        "table style traversal must finish, including spacing-free cycles"
+    );
+}
+
+/// Read custom table styles and spacing, checking every XML attribute.
+/// TableNormal is the built-in base style, independent of the input legend.
+fn review128_table_style_map(styles: &str) -> std::collections::BTreeMap<String, String> {
+    let mut result = std::collections::BTreeMap::new();
+    let mut current = None;
+    let mut reader = quick_xml::Reader::from_str(styles);
+    loop {
+        match reader.read_event().expect("well-formed styles XML") {
+            quick_xml::events::Event::Start(e) | quick_xml::events::Event::Empty(e) => {
+                let attrs: std::collections::BTreeMap<_, _> = e
+                    .attributes()
+                    .map(|attr| {
+                        let attr = attr.expect("unique, well-formed XML attribute");
+                        (
+                            attr.key.as_ref().to_string(),
+                            attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                .unwrap()
+                                .into_owned(),
+                        )
+                    })
+                    .collect();
+                if e.name().as_ref() == "w:style" {
+                    current = (attrs.get("w:type").map(String::as_str) == Some("table"))
+                        .then(|| attrs["w:styleId"].clone());
+                    if let Some(id) = &current {
+                        assert!(result.insert(id.clone(), String::new()).is_none());
+                    }
+                } else if e.name().as_ref() == "w:spacing"
+                    && let Some(id) = &current
+                {
+                    *result.get_mut(id).unwrap() = attrs
+                        .iter()
+                        .map(|(key, value)| format!(" {key}=\"{value}\""))
+                        .collect();
+                }
+            }
+            quick_xml::events::Event::End(e) if e.name().as_ref() == "w:style" => {
+                current = None;
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    result.remove("TableNormal");
+    result
+}
+
+#[test]
+fn review128_rejected_spacing_keeps_table_legend_entries() {
+    for (key, legend, body, expected) in [
+        (
+            "tables",
+            "Custom, cell paragraphs after 0pt after 6pt, Other, cell paragraphs after 0pt",
+            "<!-- t0 1x1, style Custom -->\n| A |\n|---|\n\n<!-- t1 1x1, style Other -->\n| B |\n|---|\n",
+            vec![("Custom", ""), ("Other", " w:after=\"0\"")],
+        ),
+        (
+            "table",
+            "Custom, cell paragraphs after 0pt after 6pt",
+            "| A |\n|---|\n",
+            vec![("Custom", "")],
+        ),
+    ] {
+        let markdown = format!("---\nview: tracked\nstyles:\n  {key}: {legend}\n---\n\n{body}");
+        let bytes = markdown_to_docx(&markdown, &DocxOptions::default())
+            .unwrap()
+            .docx;
+        let styles = review128_table_style_map(&part(&bytes, "word/styles.xml"));
+        assert!(styles.keys().all(|id| !id.starts_with("cell paragraphs")));
+        assert_eq!(
+            styles,
+            expected
+                .into_iter()
+                .map(|(id, spacing)| (id.to_string(), spacing.to_string()))
+                .collect(),
+            "{key}: {legend}"
+        );
+        review128_table_style_map(&part(&bytes, "word/document.xml"));
+    }
+}
+
+#[test]
+fn review128_duplicate_spacing_attributes_are_not_serialized() {
+    for clause in [
+        "after 0pt after 6pt",
+        "before auto before auto",
+        "after 1 lines after 2 lines",
+        "line 1 line 12pt exact",
+        "after 6pt after 1.5 lines",
+    ] {
+        let markdown = format!(
+            "---\nview: tracked\nstyles:\n  table: Custom, cell paragraphs {clause}\n---\n\n| A |\n|---|\n"
+        );
+        let bytes = markdown_to_docx(&markdown, &DocxOptions::default())
+            .expect("view writes")
+            .docx;
+        let styles = part(&bytes, "word/styles.xml");
+        let expected = if clause == "after 6pt after 1.5 lines" {
+            " w:after=\"120\" w:afterLines=\"150\""
+        } else {
+            ""
+        };
+        assert_eq!(
+            review128_table_style_map(&styles),
+            std::collections::BTreeMap::from([("Custom".to_string(), expected.to_string())]),
+            "{clause}"
+        );
+    }
+}
+
+#[test]
+fn round6_odd_eighth_border_sizes_round_trip() {
+    // `format!("{pt:.2}")` rounds an exact half to even. The writer and the
+    // parser must agree on the engine's own spelling of 1/8 and 5/8 pt.
+    for (input, eighths, printed) in [("0.12pt", "1", "0.12pt"), ("0.62pt", "5", "0.62pt")] {
+        let markdown = format!(
+            "---\ntitle: T\nview: tracked\nstyles:\n  table: TechSheet, borders bottom single {input} #999999\n---\n\n<!-- t0 2x2 -->\n|a|b|\n|-|-|\n|c|d|\n"
+        );
+        let docx = write(&markdown);
+        assert!(
+            part(&docx, "word/styles.xml").contains(&format!("w:sz=\"{eighths}\"")),
+            "the legend's {input} is written as {eighths} eighths"
+        );
+        let rendered = view(&docx);
+        assert!(
+            rendered.contains(&format!("borders bottom single {printed} #999999")),
+            "{input} round-trips as {printed}:\n{rendered}"
+        );
+        assert_eq!(view(&write(&rendered)), rendered);
+    }
+}
+
+/// ECMA-376 makes `paragraph` the default `w:style/@w:type`. A default style
+/// that omits it still wins over a table style's `w:pPr`, so the legend must
+/// not offer cell spacing Normal already overrides (round 9, CodeAnt 2).
+#[test]
+fn round9_default_style_without_type_wins_over_table_spacing() {
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="{}"><w:style w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:style><w:style w:type="table" w:styleId="Ledger"><w:name w:val="Ledger"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:tblPr><w:tblBorders><w:bottom w:val="double" w:sz="6" w:space="0" w:color="auto"/></w:tblBorders></w:tblPr></w:style></w:styles>"#,
+        jubarte::namespaces::W::URI
+    );
+    let parts = [common::docx::Part {
+        name: "word/styles.xml",
+        content_type: "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml",
+        rel_type: "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles",
+        xml: &styles,
+    }];
+    let shown = view(&common::docx::docx_with(
+        &table(r#"<w:tblStyle w:val="Ledger"/>"#),
+        &parts,
+    ));
+    assert!(shown.contains("Normal:"), "{shown}");
+    assert!(shown.contains("after 8pt"), "{shown}");
+    assert!(!shown.contains("cell paragraphs"), "{shown}");
+}
+
+/// `write.rs` drops Word's TableGrid template when the legend names a style,
+/// even when the name is Word's own: `name.is_none()` tests presence, not
+/// value. The custom style it writes instead carries no `w:pPr` (round 9,
+/// review finding 1).
+#[test]
+fn round9_a_named_table_grid_drops_words_default() {
+    for name in ["Table Grid", "My Grid", ""] {
+        let markdown = format!(
+            "---\nview: tracked\nstyles:\n  Normal: Aptos 11pt, after 8pt, line 1.08\n  table: TableGrid, all borders 0.5pt, named \"{name}\"\n---\n\n<!-- t0 1x1 -->\n| A |\n|---|\n"
+        );
+        let bytes = markdown_to_docx(&markdown, &DocxOptions::default())
+            .unwrap()
+            .docx;
+        let styles = part(&bytes, "word/styles.xml");
+        let style = styles
+            .split("<w:style ")
+            .find(|s| s.contains("w:styleId=\"TableGrid\""))
+            .unwrap_or_else(|| panic!("no TableGrid in {styles}"));
+        let style = &style[..style.find("</w:style>").unwrap()];
+        assert!(
+            style.contains(&format!(r#"<w:name w:val="{name}"/>"#)),
+            "{style}"
+        );
+        assert!(!style.contains("<w:pPr>"), "{style}");
+    }
+}
+
+/// The engine's own `cell paragraphs after 0pt line 1` is the tight spacing
+/// Word already puts in TableGrid; it keeps the built-in template (#124).
+#[test]
+fn round9_words_own_table_grid_spacing_keeps_the_builtin() {
+    let markdown = "---\nview: tracked\nstyles:\n  Normal: Aptos 11pt, after 8pt, line 1.08\n  table: TableGrid, cell paragraphs after 0pt line 1\n---\n\n| A |\n|---|\n";
+    let bytes = markdown_to_docx(markdown, &DocxOptions::default())
+        .unwrap()
+        .docx;
+    let styles = part(&bytes, "word/styles.xml");
+    let style = styles
+        .split("<w:style ")
+        .find(|s| s.contains("w:styleId=\"TableGrid\""))
+        .unwrap_or_else(|| panic!("no TableGrid in {styles}"));
+    let style = &style[..style.find("</w:style>").unwrap()];
+    assert!(style.contains(r#"<w:name w:val="Table Grid"/>"#), "{style}");
+    assert!(
+        style.contains(r#"<w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>"#),
+        "{style}"
+    );
 }

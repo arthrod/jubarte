@@ -9,7 +9,7 @@ import "../../../../../test-support/environment";
 import type { LayoutInput, MeasuredDocumentSnapshot, PremirrorOptions } from "@premirror/core";
 import { createLayoutInputFromOptions, defaultPremirrorOptions } from "@premirror/core";
 
-import { composeLayout } from "./index";
+import { breakBlockIntoLineDrafts, composeLayout } from "./index";
 
 function makeInput(overrides?: Partial<PremirrorOptions>): LayoutInput {
   return createLayoutInputFromOptions(defaultPremirrorOptions(overrides));
@@ -110,5 +110,72 @@ describe("@premirror/composer", () => {
     if (!point) return;
     const back = out.mapping.layoutToPmPos(point);
     assert.equal(back, 2);
+  });
+
+  it("keeps every line of a word wider than the line non-empty", () => {
+    // A word with no boundary is broken mid-word; the word-boundary fixer
+    // must not move the whole previous line onto the next and leave it blank.
+    const word = "x".repeat(50);
+    const snapshot = makeSnapshot(word);
+    const lines = breakBlockIntoLineDrafts(snapshot.blocks[0]!, snapshot, 100);
+    assert.ok(lines.length > 1, "the word should need several lines");
+    for (const line of lines) assert.ok(line.runs.length > 0, "no line may be left empty");
+    assert.equal(lines.map((l) => l.runs.map((r) => r.text).join("")).join(""), word);
+  });
+
+  it("still moves a split word's start to the next line", () => {
+    const snapshot = makeSnapshot("aa bbbbbbbbbbbb");
+    const lines = breakBlockIntoLineDrafts(snapshot.blocks[0]!, snapshot, 70);
+    const texts = lines.map((l) => l.runs.map((r) => r.text).join(""));
+    assert.ok(texts.every((t) => t.length > 0), JSON.stringify(texts));
+    assert.equal(texts.join(""), "aa bbbbbbbbbbbb");
+  });
+
+  /** A paragraph of `texts`, one run each, 8px a character. */
+  function runsSnapshot(texts: string[]): MeasuredDocumentSnapshot {
+    let from = 1;
+    const runs = texts.map((text, i) => {
+      const run = {
+        id: `r${i}`,
+        text,
+        font: "normal 400 16px Inter",
+        marks: {},
+        pmRange: { from, to: from + text.length },
+      };
+      from += text.length;
+      return run;
+    });
+    const measuredRuns = Object.fromEntries(
+      runs.map((r) => [
+        r.id,
+        { runId: r.id, prepared: {}, widthPx: Math.max(20, r.text.length * 8), textLength: r.text.length },
+      ]),
+    );
+    return {
+      blocks: [{ id: "b1", type: "paragraph", attrs: {}, pmRange: { from: 1, to: from + 1 }, runs }],
+      measuredRuns,
+    } as MeasuredDocumentSnapshot;
+  }
+  const lineTexts = (snapshot: MeasuredDocumentSnapshot, width: number) =>
+    breakBlockIntoLineDrafts(snapshot.blocks[0]!, snapshot, width).map((l) =>
+      l.runs.map((r) => r.text).join(""),
+    );
+
+  it("moves the start of a word split across two runs to the next line", () => {
+    // The word's start sits in the first run behind other text: the
+    // boundary fixer must move it, not leave "bbb" at the line's end
+    // (CodeRabbit on arthrod/jubarte#193).
+    assert.deepEqual(lineTexts(runsSnapshot(["aa bbb", "bbbbbbbbb"]), 70), [
+      "aa ",
+      "bbbbbbbbbbbb",
+    ]);
+  });
+
+  it("does not end a line on a one-letter piece of a hyphenated word", () => {
+    // "x-" alone at a line's end is an orphan: the word moves whole
+    // (gitar on arthrod/jubarte#140).
+    const lines = lineTexts(runsSnapshot(["lorem ipsum ", "x-ray", " ", "z".repeat(30)]), 100);
+    assert.equal(lines[0], "lorem ipsum ");
+    assert.ok(lines[1]!.startsWith("x-ray"), JSON.stringify(lines));
   });
 });

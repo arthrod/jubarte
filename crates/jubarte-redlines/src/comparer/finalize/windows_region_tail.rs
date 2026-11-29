@@ -13,7 +13,8 @@
 //! that inserted paragraph: the final mark still pairs over it, and Reject
 //! All still restores them.
 //!
-//! Public entry point: [`windows_replaced_region_tail`].
+//! Public entry points: [`windows_replaced_region_tail`] and
+//! [`windows_deleted_final_paragraph_opens_replacement`].
 
 use crate::namespaces::W;
 use crate::xmllinq::{Dom, NodeId, XName};
@@ -130,10 +131,27 @@ pub fn windows_replaced_region_tail(
         .unwrap_or_default();
     let mark_differs =
         formatting_signature(dom, &old_mark) != formatting_signature(dom, &live_mark);
+    // The carrier's own paragraph properties, live or recorded. Where the
+    // closing paragraph has none of its own, Reject All must still read
+    // that absence, so the record is written empty (CodeRabbit on
+    // arthrod/jubarte#160). A carrier holding only a history counts too:
+    // left alone, Reject All would read the carrier's old properties
+    // (CodeRabbit and CodeAnt on arthrod/jubarte#193).
+    let carrier_props = dom.element(last_run, &W::p_pr()).is_some_and(|ppr| {
+        dom.elements(ppr, None)
+            .into_iter()
+            .any(|c| !dom.name_is(c, &W::r_pr()) && !dom.name_is(c, &W::sect_pr()))
+    });
+    // A record of the closing mark's own: it moves with the mark, and its
+    // old properties are what Reject All reads.
+    let closing_mark_record = closing_ppr
+        .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+        .and_then(|rpr| dom.element(rpr, &W::r_pr_change()));
     // The carrier's insertion on its mark speaks for both records. Without
     // it the move cannot preserve the source, and nothing moves (the second
     // review of #160).
-    let attribution = if own.is_empty() && !mark_differs {
+    let needs_record = history.is_none() && (!own.is_empty() || carrier_props);
+    let attribution = if !needs_record && !mark_differs {
         None
     } else {
         let Some(attribution) = mark_insertion(dom, last_run) else {
@@ -206,7 +224,7 @@ pub fn windows_replaced_region_tail(
     }
     let record = if let Some(history) = history {
         Some(history)
-    } else if !own.is_empty() {
+    } else if needs_record {
         let (author, date) = attribution.clone().expect("a record has an attribution");
         let id = ids.as_mut().expect("a record has an allocator").allocate();
         let change = dom.new_element(W::p_pr_change());
@@ -248,7 +266,17 @@ pub fn windows_replaced_region_tail(
     // writes the difference as a `w:rPrChange` inside the carrier's mark
     // `w:rPr`, so Reject All reads the closing mark's own formatting and
     // Accept All the revision's.
-    if mark_differs && attribution.is_some() {
+    // A record the carrier's mark already holds describes the carrier's
+    // earlier formatting; once the mark closes the story, Reject All must
+    // read the closing mark's instead (CodeRabbit on arthrod/jubarte#160).
+    if let Some(stale) = dom
+        .element(last_run, &W::p_pr())
+        .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+        .and_then(|rpr| dom.element(rpr, &W::r_pr_change()))
+    {
+        dom.remove(stale);
+    }
+    if closing_mark_record.is_some() || (mark_differs && attribution.is_some()) {
         let ppr = match dom.element(last_run, &W::p_pr()) {
             Some(ppr) => ppr,
             None => {
@@ -257,10 +285,9 @@ pub fn windows_replaced_region_tail(
                 ppr
             }
         };
-        if let Some(mark) = dom.element(ppr, &W::r_pr())
-            && dom.element(mark, &W::r_pr_change()).is_some()
-        {
-            // A mark that already records a change keeps it.
+        let change = if let Some(record) = closing_mark_record {
+            dom.remove(record);
+            record
         } else {
             let (author, date) = attribution.clone().expect("a record has an attribution");
             let id = ids.as_mut().expect("a record has an allocator").allocate();
@@ -282,22 +309,23 @@ pub fn windows_replaced_region_tail(
                 dom.add(recorded, copy);
             }
             dom.add(change, recorded);
-            let mark = match dom.element(ppr, &W::r_pr()) {
-                Some(mark) => mark,
-                None => {
-                    let mark = dom.new_element(W::r_pr());
-                    match [W::sect_pr(), W::p_pr_change()]
-                        .iter()
-                        .find_map(|name| dom.element(ppr, name))
-                    {
-                        Some(next) => dom.add_before_self(next, mark),
-                        None => dom.add(ppr, mark),
-                    }
-                    mark
+            change
+        };
+        let mark = match dom.element(ppr, &W::r_pr()) {
+            Some(mark) => mark,
+            None => {
+                let mark = dom.new_element(W::r_pr());
+                match [W::sect_pr(), W::p_pr_change()]
+                    .iter()
+                    .find_map(|name| dom.element(ppr, name))
+                {
+                    Some(next) => dom.add_before_self(next, mark),
+                    None => dom.add(ppr, mark),
                 }
-            };
-            dom.add(mark, change);
-        }
+                mark
+            }
+        };
+        dom.add(mark, change);
     }
     if let Some(history) = record {
         // The paragraph's own history, if any, recorded one Reject All
@@ -315,6 +343,129 @@ pub fn windows_replaced_region_tail(
         }
         dom.add(ppr, history);
     }
+}
+/// #171 — Windows Word 2024 opens the first inserted paragraph of a
+/// replaced tail with the original's last paragraph. Behind a paragraph
+/// both documents keep, the original's final paragraph is deleted and the
+/// revision replaces it with a run of inserted blocks that closes on an
+/// empty paragraph. Word pairs the two final marks, so the deleted
+/// paragraph stands on that mark as the body's last block, which is where
+/// Mac Word 16 leaves it. Windows Word writes its deletion at the head of
+/// the revision's first inserted paragraph, before that paragraph's own
+/// insertion, and leaves the paired mark as the story's empty closing
+/// paragraph (file_77 × file_78: `¶+ [-Ouch.-]{+eigenpal/docx-editor+}` …
+/// `¶. `). The whole-replacement shortcut's Windows order
+/// (`whole_replacement_deletions_first`) writes the same atoms that way;
+/// the full LCS leaves the deleted paragraph at the end, where
+/// [`splice_trailing_short_pure_dels_midstream`] lifts it mid-stream, and
+/// with it the revision's closing paragraph once the redline is accepted.
+///
+/// Narrow: the body's last block is a paragraph deleted in full on an
+/// unrevised mark — no insertion or move in it, a `w:del` holding its
+/// every run — and the blocks before it end with a run of wholly inserted
+/// blocks that opens on a paragraph, with no deleted block ahead of it. A
+/// tail of several deleted paragraphs is left alone: #165 keeps that block
+/// together, and its test pins the Windows order there, although Windows
+/// Word's reference for file_145 × file_146 opens its first inserted
+/// paragraph with the original's last paragraph just as here. Windows Word
+/// 2024 only (`--mode word-windows`); the caller gates the platform.
+pub fn windows_deleted_final_paragraph_opens_replacement(dom: &mut Dom, root: NodeId) {
+    let Some(body) = dom.element(root, &W::body()) else {
+        return;
+    };
+    let kids: Vec<NodeId> = dom
+        .elements(body, None)
+        .into_iter()
+        .filter(|&k| !dom.name_is(k, &W::sect_pr()))
+        .collect();
+    let Some((&last, before)) = kids.split_last() else {
+        return;
+    };
+    if !deleted_in_full_on_unrevised_mark(dom, last) {
+        return;
+    }
+    // The revision's run, back to the last block that is not inserted.
+    let mut start = before.len();
+    while start > 0 && inserted_block(dom, before[start - 1]) {
+        start -= 1;
+    }
+    let Some(&head) = before.get(start) else {
+        return;
+    };
+    if !dom.name_is(head, &W::p()) {
+        return;
+    }
+    // A deleted block ahead of the run: a tail of several deleted
+    // paragraphs, which stays as #165 leaves it.
+    if start > 0 && deleted_block(dom, before[start - 1]) {
+        return;
+    }
+    let words: Vec<NodeId> = dom
+        .elements(last, None)
+        .into_iter()
+        .filter(|&c| !dom.name_is(c, &W::p_pr()))
+        .collect();
+    let anchor = dom.element(head, &W::p_pr());
+    for word in words.into_iter().rev() {
+        dom.remove(word);
+        match anchor {
+            Some(ppr) => dom.add_after_self(ppr, word),
+            None => dom.add_first(head, word),
+        }
+    }
+}
+
+/// A paragraph deleted in full on an unrevised mark: a `w:del` child holds
+/// its every run (a range or proofing marker aside, nothing else), it holds
+/// no insertion or move, and its mark carries no revision. A paragraph-level
+/// section break stays where it stands.
+fn deleted_in_full_on_unrevised_mark(dom: &Dom, p: NodeId) -> bool {
+    if !dom.name_is(p, &W::p()) {
+        return false;
+    }
+    if let Some(ppr) = dom.element(p, &W::p_pr()) {
+        if dom.element(ppr, &W::sect_pr()).is_some() {
+            return false;
+        }
+        let mark_revised = dom.element(ppr, &W::r_pr()).is_some_and(|rpr| {
+            [W::ins(), W::del(), W::move_from(), W::move_to()]
+                .iter()
+                .any(|rev| dom.element(rpr, rev).is_some())
+        });
+        if mark_revised {
+            return false;
+        }
+    }
+    if [W::ins(), W::move_from(), W::move_to()]
+        .iter()
+        .any(|rev| !dom.descendants(p, Some(rev)).is_empty())
+    {
+        return false;
+    }
+    let mut holds_runs = false;
+    let deleted = dom.elements(p, None).into_iter().all(|child| {
+        if dom.name_is(child, &W::p_pr())
+            || crate::comparer::final_marks::is_inert_body_marker(dom, child)
+        {
+            return true;
+        }
+        if !dom.name_is(child, &W::del()) {
+            return false;
+        }
+        holds_runs |= !dom.descendants(child, Some(&W::r())).is_empty();
+        true
+    });
+    deleted && holds_runs
+}
+
+/// A wholly inserted block: a paragraph [`whole_inserted`] accepts, or a
+/// table whose every row is inserted and that holds no deletion.
+fn inserted_block(dom: &Dom, block: NodeId) -> bool {
+    if dom.name_is(block, &W::tbl()) {
+        return super::table_is_inserted(dom, block)
+            && dom.descendants(block, Some(&W::del())).is_empty();
+    }
+    whole_inserted(dom, block)
 }
 
 /// A block of the deleted region: a table whose rows are all deleted, or a
@@ -397,9 +548,16 @@ fn pairs_the_final_marks(dom: &Dom, node: NodeId) -> bool {
     if mark.is_some_and(|m| dom.element(m, &W::del()).is_some()) {
         return false;
     }
+    // Live content outside any `w:r` — mathematics, a content control —
+    // is the original's own as much as a kept run is.
     dom.descendants(node, Some(&W::r()))
         .into_iter()
         .all(|run| first_wrapper_is(dom, run, node, &W::del()))
+        && dom
+            .elements(node, None)
+            .into_iter()
+            .filter(|&c| !dom.name_is(c, &W::p_pr()))
+            .all(|c| goes_with_the_deletion(dom, c))
 }
 
 /// The paragraph carries its section's properties: a section ends with its
@@ -814,7 +972,7 @@ mod tests {
             ("<w:br/>", "<BR>"),
             ("<w:delText>LTR text first.</w:delText>", "LTR text first."),
         ] {
-            let closing = format!("<w:p><w:del w:id=\"4\" {BY}\"><w:r>{run}</w:r></w:del></w:p>");
+            let closing = format!("<w:p><w:del w:id=\"4\" {BY}><w:r>{run}</w:r></w:del></w:p>");
             let before = format!(
                 "{}{}{}{closing}",
                 deleted("Gone"),
@@ -848,7 +1006,7 @@ mod tests {
         .collect();
         closings.extend([
             format!(
-                "<w:p><w:del w:id=\"4\" {BY}\"><w:r><w:delText>Gone</w:delText></w:r></w:del><w:ins w:id=\"6\" {BY}\"><w:r><w:t>New</w:t></w:r></w:ins></w:p>"
+                "<w:p><w:del w:id=\"4\" {BY}><w:r><w:delText>Gone</w:delText></w:r></w:del><w:ins w:id=\"6\" {BY}><w:r><w:t>New</w:t></w:r></w:ins></w:p>"
             ),
             format!("<w:p><w:pPr><w:rPr><w:del w:id=\"4\" {BY}/></w:rPr></w:pPr></w:p>"),
             format!("<w:p><w:pPr><w:rPr><w:ins w:id=\"6\" {BY}/></w:rPr></w:pPr></w:p>"),
@@ -1024,6 +1182,30 @@ mod tests {
         }
     }
 
+    /// A carrier whose only paragraph property is a history of its own
+    /// (`w:pPrChange`, centred) and a closing paragraph with no properties:
+    /// Reject All must read the closing paragraph's absence, not the
+    /// carrier's centring, so the empty record is written in its place
+    /// (CodeRabbit and CodeAnt on arthrod/jubarte#193).
+    #[test]
+    fn a_history_only_carrier_takes_the_absent_closing_properties() {
+        let own_history = format!(
+            r#"<w:p><w:pPr><w:rPr><w:ins w:id="1" {BY}/></w:rPr><w:pPrChange w:id="9" {BY}><w:pPr><w:jc w:val="center"/></w:pPr></w:pPrChange></w:pPr><w:ins w:id="2" {BY}><w:r><w:t>Tail</w:t></w:r></w:ins></w:p>"#
+        );
+        let before = format!("{}{own_history}{}<w:p/>", deleted("Gone"), table(true));
+        let after = serialized(&before, true);
+        assert_eq!(shapes(&after), ["Gone¶-", "T", "Tail¶."]);
+        let (dom, closing) = resolved_closing(&after, false);
+        let centred = dom
+            .element(closing, &W::p_pr())
+            .and_then(|ppr| dom.element(ppr, &W::name("jc")));
+        assert!(
+            centred.is_none(),
+            "Reject All reads the carrier's old centring: {}",
+            dom.serialize_element(closing)
+        );
+    }
+
     /// A closing paragraph that holds deletions of its own beside its
     /// history: Reject All restores both, the deletions ahead of the tail
     /// (#2550's order) and the spacing with the final mark.
@@ -1173,5 +1355,281 @@ mod tests {
                 "{tail}"
             );
         }
+    }
+
+    // ─── after the merge of #160 (CodeRabbit on arthrod/jubarte#160) ──────
+
+    /// A closing paragraph of live mathematics holds no `w:r`, but it is the
+    /// original's own paragraph, not an empty one: Accept All reads it after
+    /// the tail. Nothing moves.
+    #[test]
+    fn closing_paragraph_of_live_mathematics_keeps_everything() {
+        let closing = r#"<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x</m:t></m:r></m:oMath></w:p>"#;
+        let before = format!(
+            "{}{}{}{closing}",
+            deleted("Gone"),
+            inserted("Tail"),
+            table(true)
+        );
+        assert_eq!(serialized(&before, true), serialized(&before, false));
+    }
+
+    /// The original's closing paragraph has no properties; the carrier has
+    /// spacing. Once the carrier's mark closes the story, Reject All must
+    /// read the original's absence of spacing, so the carrier records it
+    /// in an empty `w:pPrChange`.
+    #[test]
+    fn bare_closing_paragraph_records_the_carriers_added_properties() {
+        let carrier = format!(
+            r#"<w:p><w:pPr><w:spacing w:after="240"/><w:rPr><w:ins w:id="1" {BY}/></w:rPr></w:pPr><w:ins w:id="2" {BY}><w:r><w:t>Tail</w:t></w:r></w:ins></w:p>"#
+        );
+        let before = format!("{}{carrier}{}<w:p/>", deleted("Gone"), table(true));
+        let after = serialized(&before, true);
+        assert_eq!(shapes(&after), ["Gone¶-", "T", "Tail¶."]);
+        let (dom, closing) = resolved_closing(&after, false);
+        assert_eq!(
+            spacing_after(&dom, closing),
+            None,
+            "Reject All: the original's"
+        );
+        let (dom, closing) = resolved_closing(&after, true);
+        assert_eq!(
+            spacing_after(&dom, closing).as_deref(),
+            Some("240"),
+            "Accept All: the revision's"
+        );
+    }
+
+    /// The carrier's mark already records a change of its own (italic
+    /// before). Once it closes the story, Reject All must read the closing
+    /// mark's formatting (Courier New), not the carrier's earlier italic.
+    #[test]
+    fn carriers_own_mark_record_gives_way_to_the_closing_marks() {
+        let carrier = format!(
+            r#"<w:p><w:pPr><w:rPr><w:ins w:id="1" {BY}/><w:b/><w:rPrChange w:id="8" {BY}><w:rPr><w:i/></w:rPr></w:rPrChange></w:rPr></w:pPr><w:ins w:id="2" {BY}><w:r><w:t>Tail</w:t></w:r></w:ins></w:p>"#
+        );
+        let closing = r#"<w:p><w:pPr><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:pPr></w:p>"#;
+        let before = format!("{}{carrier}{}{closing}", deleted("Gone"), table(true));
+        let after = serialized(&before, true);
+        let (dom, closing) = resolved_closing(&after, false);
+        let mark = dom
+            .element(closing, &W::p_pr())
+            .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+            .expect("Reject All keeps the closing mark's run properties");
+        let fonts = dom
+            .element(mark, &W::name("rFonts"))
+            .expect("Reject All restores the closing mark's fonts");
+        assert_eq!(dom.attribute(fonts, &W::name("ascii")), Some("Courier New"));
+        assert!(
+            dom.element(mark, &W::name("i")).is_none(),
+            "not the carrier's italic"
+        );
+        assert!(
+            dom.element(mark, &W::name("b")).is_none(),
+            "not the carrier's bold"
+        );
+    }
+
+    /// The closing mark records a change of its own: that record moves to
+    /// the carrier's mark, so Reject All reads the formatting it holds.
+    #[test]
+    fn closing_marks_own_record_moves_to_the_carrier() {
+        let closing = format!(
+            r#"<w:p><w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:rPrChange w:id="9" {BY}><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:rPrChange></w:rPr></w:pPr></w:p>"#
+        );
+        let before = format!(
+            "{}{}{}{closing}",
+            deleted("Gone"),
+            inserted("Tail"),
+            table(true)
+        );
+        let after = serialized(&before, true);
+        let (dom, last) = last_paragraph(&after);
+        let record = dom
+            .element(last, &W::p_pr())
+            .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+            .and_then(|rpr| dom.element(rpr, &W::r_pr_change()))
+            .expect("the carrier's mark holds the closing mark's record");
+        assert_eq!(dom.attribute(record, &W::id()), Some("9"));
+        let (dom, closing) = resolved_closing(&after, false);
+        let fonts = dom
+            .element(closing, &W::p_pr())
+            .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+            .and_then(|rpr| dom.element(rpr, &W::name("rFonts")))
+            .expect("Reject All reads the recorded fonts");
+        assert_eq!(dom.attribute(fonts, &W::name("ascii")), Some("Courier New"));
+    }
+
+    /// A paragraph both documents keep.
+    fn kept(text: &str) -> String {
+        format!(r#"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"#)
+    }
+
+    /// The original's last paragraph on the paired final mark: every word
+    /// deleted, the mark itself unrevised.
+    fn final_deleted(text: &str) -> String {
+        format!(
+            r#"<w:p><w:del w:id="6" {BY}><w:r><w:delText>{text}</w:delText></w:r></w:del></w:p>"#
+        )
+    }
+
+    /// A table the revision gained, its one row inserted.
+    fn inserted_table() -> String {
+        format!(
+            r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid><w:tr><w:trPr><w:ins w:id="7" {BY}/></w:trPr><w:tc>{}</w:tc></w:tr></w:tbl>"#,
+            inserted("Fee")
+        )
+    }
+
+    /// `body` serialized, after `pass` runs on it.
+    fn run(body: &str, pass: impl Fn(&mut Dom, NodeId)) -> String {
+        let xml = format!(
+            r#"<w:document xmlns:w="{}"><w:body>{body}<w:sectPr/></w:body></w:document>"#,
+            W::URI
+        );
+        let mut dom = Dom::new();
+        let doc = dom.parse_xdocument(&xml);
+        let root = dom.root(doc).unwrap();
+        pass(&mut dom, root);
+        dom.serialize_element(root)
+    }
+
+    /// Each block of the body as it reads, in order: a paragraph's
+    /// deletions `[-…-]`, insertions `{+…+}` and kept text, then `¶` and
+    /// its mark; `T` for a table.
+    fn readings(serialized: &str) -> Vec<String> {
+        let mut dom = Dom::new();
+        let doc = dom.parse_xdocument(serialized);
+        let root = dom.root(doc).unwrap();
+        let body = dom.element(root, &W::body()).unwrap();
+        dom.elements(body, None)
+            .into_iter()
+            .filter(|&k| !dom.name_is(k, &W::sect_pr()))
+            .map(|k| {
+                if dom.name_is(k, &W::tbl()) {
+                    return "T".to_string();
+                }
+                let mut line = String::new();
+                for child in dom.elements(k, None) {
+                    if dom.name_is(child, &W::p_pr()) {
+                        continue;
+                    }
+                    let (open, close) = match dom.name(child) {
+                        Some(n) if n == W::del() => ("[-", "-]"),
+                        Some(n) if n == W::ins() => ("{+", "+}"),
+                        _ => ("", ""),
+                    };
+                    line.push_str(open);
+                    for t in dom.descendants(child, None) {
+                        if dom.name_is(t, &W::t()) || dom.name_is(t, &W::del_text()) {
+                            line.push_str(&dom.value(t));
+                        }
+                    }
+                    line.push_str(close);
+                }
+                line.push('¶');
+                line.push_str(
+                    dom.element(k, &W::p_pr())
+                        .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+                        .map(|rpr| {
+                            if dom.element(rpr, &W::ins()).is_some() {
+                                "+"
+                            } else if dom.element(rpr, &W::del()).is_some() {
+                                "-"
+                            } else {
+                                "."
+                            }
+                        })
+                        .unwrap_or("."),
+                );
+                line
+            })
+            .collect()
+    }
+
+    /// The body reads the same whether `pass` runs or not.
+    fn unchanged(body: &str, pass: impl Fn(&mut Dom, NodeId)) {
+        assert_eq!(readings(&run(body, |_, _| {})), readings(&run(body, pass)));
+    }
+
+    /// #171: the original's last paragraph, deleted in full on the paired
+    /// final mark, opens the revision's first inserted paragraph, the
+    /// deletion before the insertion; the paired mark closes the story,
+    /// empty.
+    #[test]
+    fn the_originals_final_paragraph_opens_the_first_inserted_one() {
+        let body = format!(
+            "{}{}{}{}{}",
+            kept("Title"),
+            inserted("First"),
+            inserted("Second"),
+            inserted_table(),
+            final_deleted("Ouch.")
+        );
+        let after = run(&body, windows_deleted_final_paragraph_opens_replacement);
+        assert_eq!(
+            readings(&after),
+            ["Title¶.", "[-Ouch.-]{+First+}¶+", "{+Second+}¶+", "T", "¶."]
+        );
+    }
+
+    /// The revision's own last paragraph keeps words on the paired mark
+    /// (the two last paragraphs fused): there is no deleted final paragraph
+    /// to move.
+    #[test]
+    fn a_last_paragraph_with_the_revisions_words_stays() {
+        let body = format!(
+            r#"{}{}<w:p><w:del w:id="6" {BY}><w:r><w:delText>Ouch.</w:delText></w:r></w:del><w:ins w:id="8" {BY}><w:r><w:t>Last</w:t></w:r></w:ins></w:p>"#,
+            kept("Title"),
+            inserted("Tail")
+        );
+        unchanged(&body, windows_deleted_final_paragraph_opens_replacement);
+    }
+
+    /// An empty closing paragraph has nothing deleted in it: it is the
+    /// story's final pilcrow, already where it belongs.
+    #[test]
+    fn an_empty_final_paragraph_stays() {
+        let body = format!("{}{}<w:p/>", kept("Title"), inserted("Tail"));
+        unchanged(&body, windows_deleted_final_paragraph_opens_replacement);
+    }
+
+    /// A tail of several deleted paragraphs stays as it is (#165's shape),
+    /// whether the deleted paragraphs stand ahead of the insertion or
+    /// between it and the last one.
+    #[test]
+    fn deleted_paragraphs_beside_the_insertion_keep_the_tail() {
+        for body in [
+            format!(
+                "{}{}{}{}",
+                kept("Title"),
+                deleted("Gone"),
+                inserted("First"),
+                final_deleted("Ouch.")
+            ),
+            format!(
+                "{}{}{}{}",
+                kept("Title"),
+                inserted("First"),
+                deleted("Gone"),
+                final_deleted("Ouch.")
+            ),
+        ] {
+            unchanged(&body, windows_deleted_final_paragraph_opens_replacement);
+        }
+    }
+
+    /// A replacement that opens on a table gives the deleted paragraph no
+    /// first inserted paragraph to open.
+    #[test]
+    fn a_replacement_that_opens_on_a_table_keeps_the_tail() {
+        let body = format!(
+            "{}{}{}{}",
+            kept("Title"),
+            inserted_table(),
+            inserted("First"),
+            final_deleted("Ouch.")
+        );
+        unchanged(&body, windows_deleted_final_paragraph_opens_replacement);
     }
 }

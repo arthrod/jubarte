@@ -27,10 +27,16 @@ import { DEFAULT_LAYOUT_POLICIES } from "@premirror/core";
 const UNBOUNDED_WIDTH = 1_000_000_000;
 // FIFO bounds cap retained candidate strings across document lifetimes.
 const pretextWidthCache = new Map<string, number>();
-let cachedCodeUnits=0;
-const CACHE_ENTRIES=1024, CACHE_CODE_UNITS=1048576;
+let cachedCodeUnits = 0;
+const CACHE_ENTRIES = 1024,
+  CACHE_CODE_UNITS = 1048576;
 /** Measurement cache diagnostics; sizes exclude the measurement backend itself. */
-export function measurementCacheUsage() { return {entries:pretextWidthCache.size,codeUnits:[...pretextWidthCache.keys()].reduce((n,key)=>n+key.length,0)}; }
+export function measurementCacheUsage() {
+  return {
+    entries: pretextWidthCache.size,
+    codeUnits: [...pretextWidthCache.keys()].reduce((n, key) => n + key.length, 0),
+  };
+}
 
 function widthByPretext(text: string, font: string): number | null {
   const key = `${font}\n${text}`;
@@ -43,12 +49,17 @@ function widthByPretext(text: string, font: string): number | null {
       return null;
     }
     const width = Math.max(0, line?.width ?? 0);
-    if(key.length<=CACHE_CODE_UNITS){
-      while(pretextWidthCache.size>=CACHE_ENTRIES||cachedCodeUnits+key.length>CACHE_CODE_UNITS){
-        const oldest=pretextWidthCache.keys().next().value!;
-        cachedCodeUnits-=oldest.length;pretextWidthCache.delete(oldest);
+    if (key.length <= CACHE_CODE_UNITS) {
+      while (
+        pretextWidthCache.size >= CACHE_ENTRIES ||
+        cachedCodeUnits + key.length > CACHE_CODE_UNITS
+      ) {
+        const oldest = pretextWidthCache.keys().next().value!;
+        cachedCodeUnits -= oldest.length;
+        pretextWidthCache.delete(oldest);
       }
-      pretextWidthCache.set(key,width);cachedCodeUnits+=key.length;
+      pretextWidthCache.set(key, width);
+      cachedCodeUnits += key.length;
     }
     return width;
   } catch {
@@ -58,14 +69,17 @@ function widthByPretext(text: string, font: string): number | null {
 
 /** Measure a position within a placed run using the same font backend as layout. */
 export function placedRunXAt(run: PlacedRun, pos: number): number {
-  const fraction=Math.max(0,Math.min(1,(pos-run.pmRange.from)/Math.max(1,run.pmRange.to-run.pmRange.from)));
-  if(fraction===0)return run.x;
-  if(fraction===1)return run.x+run.width;
-  const offset=Math.round(fraction*run.text.length);
-  const whole=widthByPretext(run.text,run.font);
-  const prefix=widthByPretext(run.text.slice(0,offset),run.font);
-  const advance=whole!==null&&whole>0&&prefix!==null?prefix/whole:fraction;
-  return run.x+run.width*Math.max(0,Math.min(1,advance));
+  const fraction = Math.max(
+    0,
+    Math.min(1, (pos - run.pmRange.from) / Math.max(1, run.pmRange.to - run.pmRange.from)),
+  );
+  if (fraction === 0) return run.x;
+  if (fraction === 1) return run.x + run.width;
+  const offset = Math.round(fraction * run.text.length);
+  const whole = widthByPretext(run.text, run.font);
+  const prefix = widthByPretext(run.text.slice(0, offset), run.font);
+  const advance = whole !== null && whole > 0 && prefix !== null ? prefix / whole : fraction;
+  return run.x + run.width * Math.max(0, Math.min(1, advance));
 }
 
 function nowMs(): number {
@@ -91,7 +105,8 @@ function resolvePolicies(input: LayoutInput): ResolvedPolicies {
   return {
     widowLinesMin: p.widowLinesMin ?? DEFAULT_LAYOUT_POLICIES.widowLinesMin ?? 2,
     orphanLinesMin: p.orphanLinesMin ?? DEFAULT_LAYOUT_POLICIES.orphanLinesMin ?? 2,
-    keepWithNextEnabled: p.keepWithNextEnabled ?? DEFAULT_LAYOUT_POLICIES.keepWithNextEnabled ?? true,
+    keepWithNextEnabled:
+      p.keepWithNextEnabled ?? DEFAULT_LAYOUT_POLICIES.keepWithNextEnabled ?? true,
     minSlotWidthPx: p.minSlotWidthPx ?? DEFAULT_LAYOUT_POLICIES.minSlotWidthPx ?? 48,
     slotSelectionPolicy: p.slotSelectionPolicy ?? "single_slot_flow",
   };
@@ -138,7 +153,11 @@ function runWidthPx(run: StyledRun, measured: MeasuredDocumentSnapshot["measured
   return run.text.length * 7;
 }
 
-function pmPosAtRunOffset(run: StyledRun, charFrom: number, charTo: number): { from: number; to: number } {
+function pmPosAtRunOffset(
+  run: StyledRun,
+  charFrom: number,
+  charTo: number,
+): { from: number; to: number } {
   const len = run.text.length;
   const span = run.pmRange.to - run.pmRange.from;
   if (len === 0) return { from: run.pmRange.from, to: run.pmRange.to };
@@ -154,8 +173,24 @@ function pmPosAtRunOffset(run: StyledRun, charFrom: number, charTo: number): { f
   return { from, to };
 }
 
-function isWordChar(ch: string | undefined): boolean {
-  return ch !== undefined && /[A-Za-z0-9]/.test(ch);
+// Jubarte: letters, digits and combining marks of every script that puts
+// spaces between words; the upstream /[A-Za-z0-9]/ let a line end inside
+// "São". Scripts that may break between any two characters (Han, kana,
+// Thai and its neighbours) stay breakable. Classify whole code points;
+// grapheme boundaries, rather than surrogate halves, protect joined emoji.
+const LETTER = /[\p{L}\p{N}\p{M}]/u;
+const BREAKS_ANYWHERE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+// Kinsoku (Word's East Asian line breaking, #82): no line starts with the first set, none
+// ends with the second.
+export const NO_LINE_START =
+  /^[)\]}）〕］｝〉》」』】〙〗〟’”｠»、。，．・：；？！ヽヾーァィゥェォッャュョヮヵヶぁぃぅぇぉっゃゅょゎゕゖ々〻‐゠–〜～…‥]$/u;
+export const NO_LINE_END = /^[([{（〔［｛〈《「『【〘〖〝‘“｟«]$/u;
+
+export function isWordChar(ch: string | undefined): boolean {
+  if (ch === undefined || ch === "") return false;
+  return LETTER.test(ch) && !BREAKS_ANYWHERE.test(ch);
 }
 
 // -----------------------------------------------------------------------------
@@ -325,15 +360,23 @@ function splitPlacedRunAtWordBoundary(
   };
 }
 
+// Jubarte fork: no-break characters (no-break spaces, the non-breaking hyphen, the word
+// joiner) bind their neighbours as letters do, so no line ends or starts at one (#90).
+const NO_BREAK = /^[\u00a0\u202f\u2007\u2011\u2060\ufeff]$/u;
+const binds = (ch: string | undefined): boolean =>
+  isWordChar(ch) || (ch !== undefined && NO_BREAK.test(ch));
+
 function fixWordBoundarySplits(
   lines: LineDraft[],
   measured: MeasuredDocumentSnapshot["measuredRuns"],
 ): void {
   const lineText = (line: LineDraft): string => line.runs.map((r) => r.text).join("");
   const firstWordCharIndex = (text: string): number => {
-    for (let i = 0; i < text.length; i++) {
-      if (isWordChar(text[i])) return i;
-      if (text[i] === "\n") return -1;
+    let i = 0;
+    for (const ch of text) {
+      if (isWordChar(ch)) return i;
+      if (ch === "\n") return -1;
+      i += ch.length;
     }
     return -1;
   };
@@ -345,29 +388,49 @@ function fixWordBoundarySplits(
 
     const currentText = lineText(current);
     const nextText = lineText(next);
-    const tail = currentText.at(-1);
+    const tail = [...currentText].at(-1);
     const nextFirstWord = firstWordCharIndex(nextText);
     if (nextFirstWord < 0) continue;
-    const head = nextText[nextFirstWord];
-    if (!isWordChar(tail) || !isWordChar(head)) continue;
+    const head = String.fromCodePoint(nextText.codePointAt(nextFirstWord)!);
+    const glued =
+      (NO_BREAK.test(tail ?? "") && binds(nextText[0])) ||
+      (binds(tail) && NO_BREAK.test(nextText[0] ?? ""));
+    if (!glued && (!isWordChar(tail) || !isWordChar(head))) continue;
 
+    // Classify the whole line so a formatting boundary cannot detach a
+    // combining mark or variation selector from its base in another run.
+    // Without a segmenter, keep the original wrap rather than guess a cut.
+    if (typeof Intl.Segmenter !== "function") continue;
+    const segments = [
+      ...new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(currentText),
+    ];
+    let cut = currentText.length;
+    for (let k = segments.length - 1; k >= 0; k--) {
+      const segment = segments[k]!;
+      if (![...segment.segment].every(binds)) break;
+      cut = segment.index;
+    }
+    // A word longer than the line stays where it was broken; never empty it.
+    if (cut === 0 || cut === currentText.length) continue;
+    let remaining = currentText.length - cut;
     const moved: PlacedRun[] = [];
-    while (current.runs.length > 0) {
+    while (remaining > 0) {
       const last = current.runs[current.runs.length - 1]!;
-      let j = last.text.length;
-      while (j > 0 && isWordChar(last.text[j - 1])) j--;
-      if (j === last.text.length) break;
-      if (j === 0) {
+      if (last.text.length <= remaining) {
+        remaining -= last.text.length;
         moved.unshift(last);
         current.runs.pop();
-        continue;
+      } else {
+        const { left, right } = splitPlacedRunAtWordBoundary(
+          last,
+          last.text.length - remaining,
+          measured,
+        );
+        current.runs[current.runs.length - 1] = left;
+        moved.unshift(right);
+        remaining = 0;
       }
-      const { left, right } = splitPlacedRunAtWordBoundary(last, j, measured);
-      current.runs[current.runs.length - 1] = left;
-      moved.unshift(right);
-      break;
     }
-    if (moved.length === 0) continue;
     next.runs = [...moved, ...next.runs];
     recalcLineDraft(current, measured);
     recalcLineDraft(next, measured);
@@ -377,34 +440,41 @@ function fixWordBoundarySplits(
 export function breakBlockIntoLineDrafts(
   block: BlockSnapshot,
   snapshot: MeasuredDocumentSnapshot,
-  contentWidth: number | ((lineIndex: number) => number),
+  widthOfLine: number | ((lineIndex: number) => number),
 ): LineDraft[] {
   const lines: LineDraft[] = [];
+  // Jubarte fork: each line is broken at its own slot's width, so an obstacle that narrows
+  // only some lines (a first-line or hanging indent) wraps those lines and no others.
+  const widthAt = (index: number): number =>
+    typeof widthOfLine === "function" ? widthOfLine(index) : widthOfLine;
+  let contentWidth = widthAt(0);
   const measuredRuns = snapshot.measuredRuns;
-  const availableWidth=()=>typeof contentWidth==="function"?contentWidth(lines.length):contentWidth;
+  const availableWidth = () => contentWidth;
 
   let currentParts: PlacedRun[] = [];
   let lineWidthUsed = 0;
   let linePmFrom = Number.POSITIVE_INFINITY;
   let linePmTo = 0;
 
-  let endedWithBreak=false, blankAnchor=block.pmRange.from;
-  const flushCurrentLine = (hardBreak=false, anchor=blankAnchor) => {
+  let endedWithBreak = false,
+    blankAnchor = block.pmRange.from;
+  const flushCurrentLine = (hardBreak = false, anchor = blankAnchor) => {
     if (currentParts.length === 0 && !hardBreak) return;
     lines.push({
       runs: currentParts,
-      pmFrom: currentParts.length?linePmFrom:anchor,
-      pmTo: currentParts.length?linePmTo:anchor,
+      pmFrom: currentParts.length ? linePmFrom : anchor,
+      pmTo: currentParts.length ? linePmTo : anchor,
       hardBreak,
     });
     currentParts = [];
     lineWidthUsed = 0;
     linePmFrom = Number.POSITIVE_INFINITY;
     linePmTo = 0;
+    contentWidth = widthAt(lines.length);
   };
 
   const appendToLine = (pr: PlacedRun, pmFrom: number, pmTo: number) => {
-    endedWithBreak=false;
+    endedWithBreak = false;
     currentParts.push(pr);
     lineWidthUsed += pr.width;
     linePmFrom = Math.min(linePmFrom, pmFrom);
@@ -413,30 +483,48 @@ export function breakBlockIntoLineDrafts(
 
   for (const run of block.runs) {
     const pieces = run.text.split("\n");
-    let pieceOffset=0;
+    let pieceOffset = 0;
     for (let pi = 0; pi < pieces.length; pi++) {
-      if (pi > 0) {pieceOffset+=(pieces[pi-1]?.length??0)+1;flushCurrentLine(true,pmPosAtRunOffset(run,pieceOffset-1,pieceOffset-1).from);endedWithBreak=true;blankAnchor=pmPosAtRunOffset(run,pieceOffset,pieceOffset).from;}
+      if (pi > 0) {
+        pieceOffset += (pieces[pi - 1]?.length ?? 0) + 1;
+        flushCurrentLine(true, pmPosAtRunOffset(run, pieceOffset - 1, pieceOffset - 1).from);
+        endedWithBreak = true;
+        blankAnchor = pmPosAtRunOffset(run, pieceOffset, pieceOffset).from;
+      }
       const piece = pieces[pi] ?? "";
       // Jubarte fork: fit complete graphemes, not UTF-16 units or partial emoji.
       const graphemeEnds = new Map<number, number>();
       if (typeof Intl.Segmenter === "function") {
-        for (const segment of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(piece)) {
+        for (const segment of new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(
+          piece,
+        )) {
           graphemeEnds.set(segment.index, segment.index + segment.segment.length);
         }
       } else {
         let at = 0;
-        for (const character of piece) { graphemeEnds.set(at, at + character.length); at += character.length; }
+        for (const character of piece) {
+          graphemeEnds.set(at, at + character.length);
+          at += character.length;
+        }
       }
-      const boundaries=new Set([0,...graphemeEnds.values()]);
+      const boundaries = new Set([0, ...graphemeEnds.values()]);
       const nextBoundary = (at: number): number => graphemeEnds.get(at) ?? piece.length;
 
       if (run.atomic) {
         if (piece.length === 0) continue;
         const placed: PlacedRun[] = [];
-        const width = pushPlacedSegment(run, measuredRuns, piece, pieceOffset, pieceOffset+piece.length, 0, placed);
+        const width = pushPlacedSegment(
+          run,
+          measuredRuns,
+          piece,
+          pieceOffset,
+          pieceOffset + piece.length,
+          0,
+          placed,
+        );
         const pr = placed[0]!;
         if (lineWidthUsed > 0 && lineWidthUsed + width > availableWidth()) flushCurrentLine();
-        pr.x=lineWidthUsed;
+        pr.x = lineWidthUsed;
         appendToLine(pr, pr.pmRange.from, pr.pmRange.to);
         continue;
       }
@@ -455,12 +543,39 @@ export function breakBlockIntoLineDrafts(
         const bestBeforeWhitespaceAdjust = best;
 
         // Prefer breaking at the most recent whitespace when we need a soft wrap.
+        // Jubarte fork: a soft hyphen is a break opportunity too, taken only when the
+        // hyphen Word draws there still fits the line (#89).
         if (best > offset && best < piece.length) {
           for (let i = best - 1; i > offset; i--) {
             const ch = piece[i];
-            if ((ch === " " || ch === "\t") && boundaries.has(i+1)) {
+            if ((ch === " " || ch === "\t") && boundaries.has(i + 1)) {
               // Include the whitespace with the previous line so the next line
               // doesn't start with an undecorated/unstyled position.
+              best = i + 1;
+              break;
+            }
+            if (
+              ch === "\u00ad" &&
+              lineWidthUsed +
+                runWidthPx({ ...run, text: piece.slice(offset, i) + "-" }, measuredRuns) <=
+                contentWidth
+            ) {
+              best = i + 1;
+              break;
+            }
+            // Jubarte fork: Word breaks after a hyphen between letters (Санкт-|Петербурга), the
+            // hyphen ending the line; never before a number (UAX #14 HY × NU) (#137).
+            // A line that holds text already never ends on one letter and the
+            // hyphen ("x-|ray"): the word moves whole (gitar on arthrod/jubarte#140).
+            let letters = 0;
+            while (i - letters - 1 >= offset && isWordChar(piece[i - letters - 1])) letters++;
+            if (
+              ch === "-" &&
+              isWordChar(piece[i - 1]) &&
+              isWordChar(piece[i + 1]) &&
+              !/\d/u.test(piece[i + 1] ?? "") &&
+              (letters >= 2 || (lineWidthUsed === 0 && i - letters === offset))
+            ) {
               best = i + 1;
               break;
             }
@@ -484,6 +599,25 @@ export function breakBlockIntoLineDrafts(
           }
         }
 
+        // Jubarte fork: kinsoku, as Word wraps East Asian text. Closing punctuation never
+        // starts a line and an opening bracket never ends one; the break moves back a
+        // grapheme while the line keeps at least one (#82).
+        if (best > offset && best < piece.length) {
+          const previousStart = (at: number): number => {
+            let back = at - 1;
+            while (back > offset && !graphemeEnds.has(back)) back--;
+            return back;
+          };
+          while (
+            best > offset &&
+            (NO_LINE_START.test(piece[best]!) || NO_LINE_END.test(piece[best - 1]!))
+          ) {
+            const back = previousStart(best);
+            if (back <= offset) break;
+            best = back;
+          }
+        }
+
         if (best === offset) {
           const nextOffset = nextBoundary(offset);
           const sub = piece.slice(offset, nextOffset);
@@ -492,7 +626,15 @@ export function breakBlockIntoLineDrafts(
             flushCurrentLine();
           }
           const placed: PlacedRun[] = [];
-          pushPlacedSegment(run, measuredRuns, sub, pieceOffset+offset, pieceOffset+nextOffset, lineWidthUsed, placed);
+          pushPlacedSegment(
+            run,
+            measuredRuns,
+            sub,
+            pieceOffset + offset,
+            pieceOffset + nextOffset,
+            lineWidthUsed,
+            placed,
+          );
           const pr = placed[0]!;
           appendToLine(pr, pr.pmRange.from, pr.pmRange.to);
           offset = nextOffset;
@@ -510,7 +652,14 @@ export function breakBlockIntoLineDrafts(
             best < piece.length &&
             /^[ \t]*[A-Za-z0-9]$/.test(candidate) &&
             isWordChar(piece[best]);
-          if (splittingWordAfterOneChar) {
+          // A run's first letter and its hyphen ("x-|ray") behind text the line
+          // holds already: the word moves whole (gitar on arthrod/jubarte#140).
+          const splittingHyphenAfterOneChar =
+            lineWidthUsed > 0 &&
+            best < piece.length &&
+            /^[ \t]*[\p{L}\p{N}]-$/u.test(candidate) &&
+            isWordChar(piece[best]);
+          if (splittingWordAfterOneChar || splittingHyphenAfterOneChar) {
             // Avoid "single-character + rest-of-word" breaks (e.g. "c an").
             // Reflow this token on the next line; if it still can't fit there,
             // normal single-character fallback below will handle it.
@@ -527,7 +676,15 @@ export function breakBlockIntoLineDrafts(
           const sub = candidate;
           const placed: PlacedRun[] = [];
           const x = lineWidthUsed;
-          pushPlacedSegment(run, measuredRuns, sub, pieceOffset+offset, pieceOffset+best, x, placed);
+          pushPlacedSegment(
+            run,
+            measuredRuns,
+            sub,
+            pieceOffset + offset,
+            pieceOffset + best,
+            x,
+            placed,
+          );
           const pr = placed[0]!;
           appendToLine(pr, pr.pmRange.from, pr.pmRange.to);
           offset = best;
@@ -547,7 +704,7 @@ export function breakBlockIntoLineDrafts(
       pmTo: anchor,
     });
   }
-  flushCurrentLine(endedWithBreak,blankAnchor);
+  flushCurrentLine(endedWithBreak, blankAnchor);
   fixWordBoundarySplits(lines, measuredRuns);
   return lines;
 }
@@ -697,16 +854,26 @@ export function composeLayout(
 
   const blocks = snapshot.blocks;
 
+  // The width of each of a block's lines, from the slot at that line's band.
+  const lineWidths =
+    (yInFrame: number) =>
+    (lineIndex: number): number =>
+      contentWidthForBlockStart(yInFrame + lineIndex * lineHeight);
   const contentWidthForBlockStart = (yInFrame: number): number => {
     const bandTop = frame.y + yInFrame;
     const bandBottom = bandTop + lineHeight;
-    const slot = usableSlotForBand(frame.width, bandTop, bandBottom, obstacles, policies.minSlotWidthPx);
+    const slot = usableSlotForBand(
+      frame.width,
+      bandTop,
+      bandBottom,
+      obstacles,
+      policies.minSlotWidthPx,
+    );
     return slot.width;
   };
 
   const estimateBlockHeight = (b: BlockSnapshot, yInFrame: number): number => {
-    const w = contentWidthForBlockStart(yInFrame);
-    const d = breakBlockIntoLineDrafts(b, snapshot, w);
+    const d = breakBlockIntoLineDrafts(b, snapshot, lineWidths(yInFrame));
     return d.length * lineHeight;
   };
 
@@ -733,11 +900,14 @@ export function composeLayout(
       }
     }
 
-    let remainingBlock=block;
-    const widthAtLine=(lineIndex:number)=>{
-      const firstCapacity=Math.max(0,Math.floor((frame.height-currentY)/lineHeight));
-      const fullCapacity=Math.max(1,Math.floor(frame.height/lineHeight));
-      const y=lineIndex<firstCapacity?currentY+lineIndex*lineHeight:((lineIndex-firstCapacity)%fullCapacity)*lineHeight;
+    let remainingBlock = block;
+    const widthAtLine = (lineIndex: number) => {
+      const firstCapacity = Math.max(0, Math.floor((frame.height - currentY) / lineHeight));
+      const fullCapacity = Math.max(1, Math.floor(frame.height / lineHeight));
+      const y =
+        lineIndex < firstCapacity
+          ? currentY + lineIndex * lineHeight
+          : ((lineIndex - firstCapacity) % fullCapacity) * lineHeight;
       return contentWidthForBlockStart(y);
     };
     let drafts = breakBlockIntoLineDrafts(remainingBlock, snapshot, widthAtLine);
@@ -745,14 +915,30 @@ export function composeLayout(
 
     let lineCursor = 0;
     let fragmentIndex = 0;
-    const rebuildDrafts=()=>{
-      if(!obstacles?.length)return;
-      const from=drafts[lineCursor]!.pmFrom;
-      remainingBlock={...block,runs:block.runs.filter(r=>r.pmRange.to>from).map(r=>{
-        const offset=Math.max(0,Math.round((from-r.pmRange.from)*r.text.length/Math.max(1,r.pmRange.to-r.pmRange.from)));
-        return {...r,text:r.text.slice(offset),pmRange:{from:Math.max(from,r.pmRange.from),to:r.pmRange.to}};
-      })};
-      drafts=breakBlockIntoLineDrafts(remainingBlock,snapshot,widthAtLine);lineCursor=0;
+    const rebuildDrafts = () => {
+      if (!obstacles?.length) return;
+      const from = drafts[lineCursor]!.pmFrom;
+      remainingBlock = {
+        ...block,
+        runs: block.runs
+          .filter((r) => r.pmRange.to > from)
+          .map((r) => {
+            const offset = Math.max(
+              0,
+              Math.round(
+                ((from - r.pmRange.from) * r.text.length) /
+                  Math.max(1, r.pmRange.to - r.pmRange.from),
+              ),
+            );
+            return {
+              ...r,
+              text: r.text.slice(offset),
+              pmRange: { from: Math.max(from, r.pmRange.from), to: r.pmRange.to },
+            };
+          }),
+      };
+      drafts = breakBlockIntoLineDrafts(remainingBlock, snapshot, widthAtLine);
+      lineCursor = 0;
     };
 
     while (lineCursor < drafts.length) {
