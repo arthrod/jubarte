@@ -60,6 +60,11 @@ choices!(Tracking {
 });
 input!(Empty {});
 input!(File { pub file: String });
+input!(Changes {
+    pub file: String,
+    /// Exact author names, matching repeatable CLI --author; empty means all.
+    #[serde(default)] pub author: Option<Vec<String>>,
+});
 input!(Read {
     pub file: String,
     #[serde(default)] pub view: View,

@@ -1136,3 +1136,63 @@ fn mcp_tools_invalid_options_write_nothing() {
     }
     server.eof();
 }
+
+#[test]
+fn mcp_tools_changes_author_cli_parity() {
+    let mut server = fixture();
+    for (input, output, author, find, replacement) in [
+        ("a.docx", "ann.docx", "Ann", "30", "45"),
+        ("ann.docx", "both.docx", "Bob", "Payment", "Invoice"),
+    ] {
+        let p = json!({"schema_version":1,"source_sha256":jubarte::inspect::source_sha256(&bytes(&server,input)),"author":author,"date":DATE,"existing_revisions":"keep","operations":[{"kind":"replace","paragraph":"p0","find":find,"replacement":replacement}]});
+        std::fs::write(server._root.path().join("authors.json"), p.to_string()).unwrap();
+        cli(
+            &server,
+            &["edit", input, "--plan", "authors.json", "-o", output],
+        );
+    }
+    let all = jsonl(&cli(&server, &["changes", "both.docx", "--json"]));
+    for author in ["Ann", "Bob"] {
+        assert!(
+            all.as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["author"] == author)
+        );
+    }
+    for authors in [
+        vec!["Ann"],
+        vec!["Bob"],
+        vec!["Ann", "Bob"],
+        vec!["Missing"],
+        vec!["ann"],
+        vec![],
+    ] {
+        let mut args = vec!["changes", "both.docx", "--json"];
+        for author in &authors {
+            args.extend(["--author", author]);
+        }
+        let expected = jsonl(&cli(&server, &args));
+        let got = ok(
+            &mut server,
+            "docx_changes",
+            json!({"file":"both.docx","author":authors}),
+        );
+        assert_eq!(got, expected, "{authors:?}");
+    }
+    assert_eq!(
+        ok(&mut server, "docx_changes", json!({"file":"both.docx"})),
+        all
+    );
+    let list = server.request(&modern("tools/list", "2026-07-28"));
+    let tool = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "docx_changes")
+        .unwrap();
+    let validator = jsonschema::validator_for(&tool["inputSchema"]).unwrap();
+    assert!(validator.is_valid(&json!({"file":"both.docx","author":["Ann","Bob"]})));
+    assert!(!validator.is_valid(&json!({"file":"both.docx","author":"Ann"})));
+    server.eof();
+}

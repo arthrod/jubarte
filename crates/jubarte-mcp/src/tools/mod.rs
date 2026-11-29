@@ -48,9 +48,9 @@ pub(crate) fn catalog() -> Vec<Tool> {
             "Reject selected change ids or all changes into a new DOCX.",
             false,
         ),
-        tool::<File>(
+        tool::<Changes>(
             "docx_changes",
-            "List logical tracked changes as structured records.",
+            "List logical tracked changes; optional author is an array of exact names, like repeatable CLI --author. Empty selects all.",
             true,
         ),
         tool::<Comments>(
@@ -482,10 +482,11 @@ fn compute(root: &Root, permit: &JobPermit, name: &str, args: Value) -> Result<W
             Ok(Work::file(p.out, result.document))
         }
         "docx_changes" => {
-            let p: File = decode(args)?;
-            Ok(Work::data(json!(
-                changes::list_logical_changes(&read(&p.file)?).map_err(engine)?
-            )))
+            let p: Changes = decode(args)?;
+            Ok(Work::data(json!(changes::by_authors(
+                changes::list_logical_changes(&read(&p.file)?).map_err(engine)?,
+                p.author.as_deref().unwrap_or(&[])
+            ))))
         }
         "docx_comments" => comments(&read, &decode(args)?),
         "docx_validate" => {
