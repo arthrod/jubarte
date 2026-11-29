@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "test": "vitest run --coverage && node --import tsx --experimental-test-coverage --test-coverage-include='reader/*' --test-coverage-exclude='**/*.test.*' --test-coverage-exclude='**/vendor/**' --test reader/*.test.mjs",
+    "test": "vitest run --coverage && node --import tsx --test-concurrency=4 --experimental-test-coverage --test-coverage-include='reader/*' --test-coverage-exclude='**/*.test.*' --test-coverage-exclude='**/vendor/**' --test reader/*.test.mjs",
     "dev": "vite --host 127.0.0.1",
     "e2e": "node --test --experimental-test-coverage e2e/*.e2e.mjs",
     "e2e:line-box": "node --test --experimental-test-coverage e2e/line-box.e2e.mjs"

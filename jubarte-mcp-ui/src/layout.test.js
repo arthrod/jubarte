@@ -6,6 +6,7 @@
 // How read_view's tables, endnotes and sections reach the pages (#45, #46,
 // #47). The bodies follow read_view's own output for codex's documents.
 import { beforeAll, describe, expect, it } from "vitest";
+import { act } from "react";
 import { parseJubarte } from "../reader/jubarte.mjs";
 
 let mountPagination, buildSnapshot, applyListGeometry;
@@ -1905,6 +1906,24 @@ describe("pictures take their extent on the page (#95)", () => {
     expect(lineOf(inText.composed, "PICALT").advance).toBeCloseTo(NORMAL, 2);
     expect(inText.container.querySelector(".paged-picture")).toBeNull();
     inText.done();
+  });
+  it("each mounted document owns its picture loader (#273)", async () => {
+    const a = document.createElement("div"), b = document.createElement("div");
+    document.body.append(a, b);
+    const seen = [];
+    let left, right;
+    await act(async () => {
+    left = mountPagination(a, parseJubarte(PICTURE(300, 200)), {
+      pictureLoader: async p => { seen.push(`left:${p.id}`); return "data:image/png;base64,TEVGVA=="; },
+    });
+    right = mountPagination(b, parseJubarte(PICTURE(300, 200)), {
+      pictureLoader: async p => { seen.push(`right:${p.id}`); return "data:image/png;base64,UklHSFQ="; },
+    });
+    });
+    expect(seen).toEqual(["left:image1", "right:image1"]);
+    expect(a.querySelector("img").getAttribute("src")).toContain("TEVGVA==");
+    expect(b.querySelector("img").getAttribute("src")).toContain("UklHSFQ=");
+    left.destroy(); right.destroy(); a.remove(); b.remove();
   });
   it("draws the box at its size before the bytes arrive, then the picture the loader returns", async () => {
     const { setPictureLoader } = await import("../reader/pagination.js");
