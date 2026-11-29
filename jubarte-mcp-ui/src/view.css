@@ -312,7 +312,9 @@ body.fixed {
 .column-controls { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 20px; }
 .column-controls [aria-pressed="true"] { background: var(--primary); color: var(--bg); }
 .column-controls button:disabled { opacity: .45; cursor: default; }
-#document-columns { display: grid; grid-template-columns: repeat(var(--columns, 1), minmax(0, 1fr)); }
+/* A column narrower than 360px scales its pages past reading: columns that
+   do not fit side by side wrap onto the next row instead. */
+#document-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
 [data-document-column] { min-width: 0; }
 [data-document-column][hidden] { display: none; }
 [data-document-column] + [data-document-column] { border-left: 1px solid var(--line); }

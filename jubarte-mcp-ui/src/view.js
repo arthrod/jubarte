@@ -159,6 +159,8 @@ function createColumn(column, prefix = "") {
 
   function showThreads(id) {
     if (!result) return;
+    // Every drawer sits at the card's right edge: one open at a time.
+    for (const pane of columns) if (pane.column !== column) pane.closeThreads();
     $("embed-discussions").hidden = false;
     $("show-discussions").setAttribute("aria-expanded", "true");
     const threads = discussions(result);
@@ -428,7 +430,6 @@ function updateLayout() {
   const besides = swapped ? columns.slice(0, -1).reverse() : columns.slice(0, -1);
   const shown = [...besides.slice(0, count - 1), main];
   const container = $("document-columns");
-  container.style.setProperty("--columns", String(shown.length));
   for (const pane of columns) {
     pane.column.hidden = !shown.includes(pane);
     if (pane.column.hidden) pane.closeThreads();

@@ -86,3 +86,39 @@ it('#286 hiding a column closes its discussion drawer when the column returns', 
   expect(drawer.hidden).toBe(true);
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
 });
+
+// Review of #293 (CodeRabbit): every drawer is fixed at the card's right
+// edge, so opening one column's drawer closes the others'.
+it('one discussion drawer is open at a time across columns', async () => {
+  vi.resetModules();
+  const { App } = await import('@modelcontextprotocol/ext-apps');
+  document.documentElement.innerHTML = markup;
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('requestAnimationFrame', () => 0);
+  vi.stubGlobal('OffscreenCanvas', class {
+    getContext() { return { font: '', measureText: text => ({ width: text.length * 7 }) }; }
+  });
+  const [client, host] = InMemoryTransport.createLinkedPair();
+  bridge = new AppBridge(null, { name: 'test-host', version: '1' }, { serverTools: {} });
+  bridge.oncalltool = async ({ arguments: { path } }) => ({
+    content: [], structuredContent: { path, markdown: '---\nview: tracked\n---\n\n<!-- p0 -->\nReview {==word==}{>>c1 @Ann: Please check this.<<}\n' },
+  });
+  await bridge.connect(host);
+  const connect = App.prototype.connect;
+  vi.spyOn(App.prototype, 'connect').mockImplementation(function () {
+    app = this;
+    return connect.call(this, client);
+  });
+  await import('./view.js');
+  const calls = vi.spyOn(app, 'callServerTool');
+  await bridge.sendToolResult({ content: [], structuredContent: { paths: ['a.docx', 'b.docx'] } });
+  await Promise.all(calls.mock.results.map(call => call.value));
+  await Promise.resolve();
+  const part = (path, id) => document.querySelector(`[data-path="${path}"]`).querySelector(`[id$="${id}"]`);
+  part('a.docx', 'show-discussions').click();
+  expect(part('a.docx', 'embed-discussions').hidden).toBe(false);
+  part('b.docx', 'show-discussions').click();
+  expect(part('b.docx', 'embed-discussions').hidden).toBe(false);
+  expect(part('a.docx', 'embed-discussions').hidden).toBe(true);
+  expect(part('a.docx', 'show-discussions').getAttribute('aria-expanded')).toBe('false');
+});
