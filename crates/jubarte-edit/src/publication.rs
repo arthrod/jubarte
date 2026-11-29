@@ -466,6 +466,7 @@ pub struct StagedFile {
     parent: cap_std::fs::Dir,
     scratch: Option<cap_std::fs::Dir>,
     scratch_name: Option<String>,
+    names: std::sync::OnceLock<cap_std::fs::Dir>,
     file: Option<cap_std::fs::File>,
     target: std::ffi::OsString,
     overwrite: bool,
@@ -551,17 +552,12 @@ impl StagedFile {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                 Err(error) => return Err(error),
             }
-            match scratch.open_dir("names") {
-                Ok(names) => {
-                    for entry in names.entries()? {
-                        names.remove_file(entry?.file_name())?;
-                    }
-                    drop(names);
-                    scratch.remove_dir("names")?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                Err(error) => return Err(error),
+        }
+        if let Some(names) = self.names.take() {
+            for entry in names.entries()? {
+                names.remove_file(entry?.file_name())?;
             }
+            names.remove_open_dir()?;
         }
         // cap-std removes the held directory, locating its identity on Unix and
         // its handle-derived path on Windows, never a replacement at the old name.
@@ -756,6 +752,7 @@ impl Backend for FsBackend<'_> {
             parent,
             scratch: Some(scratch),
             scratch_name: Some(name),
+            names: std::sync::OnceLock::new(),
             file: None,
             target,
             overwrite: self.overwrite,
@@ -807,15 +804,24 @@ impl Backend for FsBackend<'_> {
     fn claim_name(&mut self, holder: &StagedFile, staged: &StagedFile) -> io::Result<bool> {
         // The names live in a private directory inside `holder`'s staging, on
         // the destination's volume, so the volume itself decides equality.
-        // The handle is closed before return: staging cleanup removes it.
+        // Retain the owned handle until cleanup so a replacement is never removed.
         const NAMES: &str = "names";
         let scratch = holder.scratch.as_ref().expect("open staging directory");
-        match scratch.create_dir(NAMES) {
-            Ok(()) => (),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(error) => return Err(error),
+        if holder.names.get().is_none() {
+            let builder = cap_std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            let builder = {
+                use cap_std::fs::DirBuilderExt;
+                let mut builder = builder;
+                builder.mode(0o700);
+                builder
+            };
+            // Even an empty foreign directory is not ours to clean up.
+            scratch.create_dir_with(NAMES, &builder)?;
+            let names = open_dir_nofollow(scratch, Path::new(NAMES))?;
+            holder.names.set(names).map_err(|_| io::Error::other("name registry already initialized"))?;
         }
-        let names = scratch.open_dir(NAMES)?;
+        let names = holder.names.get().expect("owned name registry");
         match names.symlink_metadata(&staged.target) {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),

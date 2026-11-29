@@ -553,3 +553,15 @@ fn mcp_confinement_dependencies_use_workspace_versions() {
 #[cfg(windows)]
 #[path = "confinement_windows.rs"]
 mod windows;
+
+#[test]
+fn mcp_confinement_cleanup_preserves_unowned_names_directory() {
+    let sandbox = Sandbox::new();
+    let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
+    let pending = root.prepare_new(&permit, "out", b"bytes").unwrap();
+    let scratch = fs::read_dir(&sandbox.root).unwrap().next().unwrap().unwrap().path();
+    fs::create_dir(scratch.join("names")).unwrap();
+    drop(pending);
+    assert!(scratch.join("names").is_dir(), "cleanup removed an unowned directory inside staging");
+}
