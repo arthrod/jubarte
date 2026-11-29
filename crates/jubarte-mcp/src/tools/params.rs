@@ -117,8 +117,8 @@ input!(CommentsList {
 input!(Comments {
     pub file: String,
     pub action: Action,
-    pub out: Option<String>,
-    pub author: Option<String>,
+    pub out: String,
+    pub author: String,
     pub datetime: Option<String>,
     pub paragraph: Option<String>,
     pub find: Option<String>,
@@ -161,7 +161,8 @@ choices!(UiView {
     Original
 });
 input!(UiOpen {
-    /// One root-relative document. Omit both path and paths to list documents.
+    /// One root-relative document. Omit both path and paths, or pass an empty
+    /// path, to list documents (pages then needs a nonempty path).
     pub path: Option<String>,
     /// One to three documents, in display order. Mutually exclusive with path.
     #[schemars(length(min = 1, max = 3))]

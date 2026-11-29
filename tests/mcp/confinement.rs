@@ -619,6 +619,15 @@ fn mcp_confinement_staging_is_private_and_sweep_never_follows_links() {
     fs::write(external.join("bytes"), b"outside private bytes").unwrap();
     symlink(&sandbox.outside, sandbox.root.join("link")).unwrap();
     symlink(&external, sandbox.root.join(name)).unwrap();
+    // Review of #292 (CodeRabbit): recovery scans .jubarte-staging, so a
+    // staging-named link inside it must be left alone too, target and all.
+    let container = sandbox.root.join(".jubarte-staging");
+    fs::create_dir(&container).unwrap();
+    fs::set_permissions(&container, fs::Permissions::from_mode(0o700)).unwrap();
+    let inner = sandbox.outside.join("inner");
+    fs::create_dir(&inner).unwrap();
+    fs::write(inner.join("bytes"), b"outside inner bytes").unwrap();
+    symlink(&inner, container.join(name)).unwrap();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
@@ -646,6 +655,17 @@ fn mcp_confinement_staging_is_private_and_sweep_never_follows_links() {
         0o600
     );
     drop(pending);
+    assert!(
+        container
+            .join(name)
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read(inner.join("bytes")).unwrap(),
+        b"outside inner bytes"
+    );
 }
 
 #[test]

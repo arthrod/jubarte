@@ -386,7 +386,14 @@ fn mcp_tools_resolution_and_lists_cli_parity() {
 #[test]
 fn mcp_tools_convert_cli_parity() {
     let mut server = fixture();
-    for to in ["pdf", "png", "md", "docx"] {
+    // The harness turns the system fonts off: without the embedded faces a
+    // render has no source, so only a build with them compares PDF and PNG.
+    let formats: &[&str] = if cfg!(feature = "embedded-fonts") {
+        &["pdf", "png", "md", "docx"]
+    } else {
+        &["md", "docx"]
+    };
+    for &to in formats {
         let out = format!("out.{to}");
         let oracle = format!("cli.{to}");
         let file = if to == "docx" { "a.md" } else { "a.docx" };
@@ -1425,4 +1432,74 @@ fn mcp_tools_comments_list_is_read_only_cli_parity() {
     }
     assert!(!server._root.path().join("no.docx").exists());
     server.eof();
+}
+
+// Review of #291 (CodeAnt): MCP reads a file as Markdown by the CLI's
+// extension set, case-insensitively, so `Draft.MD` and `.mkd` are text.
+#[test]
+fn mcp_tools_markdown_extensions_match_the_cli() {
+    let mut server = fixture();
+    std::fs::write(
+        server._root.path().join("Draft.MD"),
+        "Payment in 30 days.\n",
+    )
+    .unwrap();
+    std::fs::write(
+        server._root.path().join("next.mkd"),
+        "Payment in 45 days.\n",
+    )
+    .unwrap();
+    let got = ok(
+        &mut server,
+        "docx_diff",
+        json!({"old":"Draft.MD","new":"next.mkd","datetime":DATE}),
+    );
+    assert_eq!(
+        got["diff"].as_str().unwrap().as_bytes(),
+        cli(
+            &server,
+            &["diff", "Draft.MD", "next.mkd", "--datetime", DATE]
+        )
+    );
+}
+
+// Review of #291 (CodeAnt): docx_comments checks its datetime up front,
+// as docx_convert and docx_settings do.
+#[test]
+fn mcp_tools_comments_refuse_a_malformed_datetime() {
+    let mut server = fixture();
+    refused(
+        &mut server,
+        "docx_comments",
+        json!({"file":"a.docx","out":"c.docx","action":"add","author":"Legal","paragraph":"p0","text":"Review","datetime":"yesterday"}),
+        "INVALID_ARGUMENT",
+    );
+    assert!(!server._root.path().join("c.docx").exists());
+}
+
+// Review of #291 (CodeAnt): every docx_comments action needs out and
+// author, so the schema says so.
+#[test]
+fn mcp_tools_comments_schema_requires_out_and_author() {
+    let mut server = Server::start();
+    let tools = server.request(&modern("tools/list", "2026-07-28"));
+    let tool = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "docx_comments")
+        .expect("docx_comments is listed")
+        .clone();
+    let required: Vec<&str> = tool["inputSchema"]["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    for field in ["file", "action", "out", "author"] {
+        assert!(
+            required.contains(&field),
+            "{field} is required: {required:?}"
+        );
+    }
 }

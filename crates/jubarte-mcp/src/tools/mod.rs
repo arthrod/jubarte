@@ -387,10 +387,11 @@ fn settings(author: Option<&str>, date: Option<&str>, mode: Mode) -> Result<WmlC
     .with_date(date))
 }
 fn source<'a>(file: &str, bytes: &'a [u8]) -> Result<markdown::Source<'a>> {
-    if matches!(
-        Path::new(file).extension().and_then(|s| s.to_str()),
-        Some("md" | "markdown")
-    ) {
+    if Path::new(file)
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(markdown::is_markdown_extension)
+    {
         Ok(markdown::Source::Markdown(
             std::str::from_utf8(bytes).map_err(invalid)?,
         ))
@@ -603,9 +604,12 @@ fn compute(root: &Root, permit: &JobPermit, name: &str, args: Value) -> Result<W
 }
 
 fn comments(read: &impl Fn(&str) -> Result<Vec<u8>>, p: &Comments) -> Result<Work> {
+    if let Some(date) = &p.datetime {
+        jubarte_edit::util::datetime::parse_datetime(date).map_err(invalid)?;
+    }
     let bytes = read(&p.file)?;
-    let out = required(p.out.as_deref(), "out")?;
-    let author = required(p.author.as_deref(), "author")?;
+    let out = required(Some(&p.out), "out")?;
+    let author = required(Some(&p.author), "author")?;
     let comment_id = p.comment_id.as_ref().map(CommentId::normalized);
     let operation = match p.action {
         Action::Add => {

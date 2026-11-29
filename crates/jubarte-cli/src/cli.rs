@@ -2125,9 +2125,11 @@ impl Format {
 
     /// The format an extension names, in any case.
     pub fn of_name(extension: &str) -> Option<Self> {
+        if crate::markdown::is_markdown_extension(extension) {
+            return Some(Self::Md);
+        }
         match extension.to_ascii_lowercase().as_str() {
             "docx" | "docm" | "dotx" | "dotm" => Some(Self::Docx),
-            "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "txt" => Some(Self::Md),
             "pdf" => Some(Self::Pdf),
             "png" => Some(Self::Png),
             "json" => Some(Self::Json),

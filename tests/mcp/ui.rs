@@ -996,3 +996,35 @@ fn mcp_ui_view_renders_five_pages_at_the_boundary() {
     );
     server.eof();
 }
+
+// Review of #291 (CodeAnt): a root the server cannot list is an error,
+// not an empty, untruncated list.
+#[cfg(unix)]
+fn unlistable_root_is_an_error(legacy: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut server = start(legacy);
+    letter(&server);
+    // The server has opened its root once it has answered.
+    let listed = call(&mut server, legacy, "docx_view", json!({}));
+    assert_eq!(
+        listed["structuredContent"]["files"][0]["path"],
+        "letter.docx"
+    );
+    let root = server._root.path().to_path_buf();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let result = call(&mut server, legacy, "docx_view", json!({}));
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(result["isError"], true, "{result}");
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_ui_modern_unlistable_root_is_an_error() {
+    unlistable_root_is_an_error(false);
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_ui_legacy_unlistable_root_is_an_error() {
+    unlistable_root_is_an_error(true);
+}

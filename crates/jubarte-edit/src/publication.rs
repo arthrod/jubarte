@@ -440,15 +440,14 @@ pub fn publish_paths(
 
 /// The exact reserved staging namespace (not a broad `.jubarte-*` glob).
 pub fn is_staging_name(name: &str) -> bool {
-    name.eq_ignore_ascii_case(STAGING_CONTAINER)
+    // Case-folding volumes (Windows, default macOS) treat any case as the
+    // same file, so the reserved form is matched case-insensitively.
+    let name = name.to_ascii_lowercase();
+    name == STAGING_CONTAINER.to_ascii_lowercase()
         || name
             .strip_prefix(".jubarte-")
             .and_then(|s| s.strip_suffix(".partial"))
-            .is_some_and(|s| {
-                s.len() == 32
-                    && s.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            })
+            .is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 fn open_dir_nofollow(parent: &cap_std::fs::Dir, name: &Path) -> io::Result<cap_std::fs::Dir> {
@@ -1166,6 +1165,13 @@ impl Backend for FsBackend<'_> {
                 .open_with(STAGING_MARKER, &options)?
                 .write_all(STAGING_MAGIC)?;
         }
+        // The staged inode becomes the output: private staging (the MCP
+        // server) keeps it 0o600, an ordinary publish gets the umask's mode.
+        #[cfg(unix)]
+        if self.staging.is_none() {
+            use cap_std::fs::OpenOptionsExt;
+            options.mode(0o666);
+        }
         staged.file = Some(
             staged
                 .scratch
@@ -1310,6 +1316,40 @@ fn staging_suffix() -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    // Review of #289 (CodeAnt): a new file the CLI publishes gets the
+    // ordinary mode (0o666 less the umask), not the private 0o600.
+    #[cfg(unix)]
+    #[test]
+    fn a_new_cli_output_gets_the_ordinary_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let reference = temp.path().join("reference");
+        std::fs::File::create(&reference).unwrap();
+        let ordinary = std::fs::metadata(&reference).unwrap().permissions().mode() & 0o777;
+        let output = temp.path().join("out.docx");
+        publish_paths(&[(output.clone(), b"new")], false).unwrap();
+        let mode = std::fs::metadata(&output).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, ordinary, "{mode:o} against {ordinary:o}");
+    }
+
+    // Review of #289 (CodeAnt): Windows and default macOS volumes fold
+    // case, so an uppercase staging name is the same reserved file.
+    #[test]
+    fn staging_names_match_whatever_their_case() {
+        let hex = "0123456789abcdef0123456789abcdef";
+        assert!(is_staging_name(&format!(".jubarte-{hex}.partial")));
+        assert!(is_staging_name(&format!(
+            ".JUBARTE-{}.PARTIAL",
+            hex.to_uppercase()
+        )));
+        assert!(is_staging_name(&format!(".Jubarte-{hex}.Partial")));
+        assert!(!is_staging_name(".jubarte-0123.partial"));
+        assert!(!is_staging_name(&format!(
+            ".jubarte-{}g.partial",
+            &hex[1..]
+        )));
+    }
 
     std::thread_local! {
         static OWNER_INIT_COLLISION: std::cell::Cell<Option<&'static str>> = const {

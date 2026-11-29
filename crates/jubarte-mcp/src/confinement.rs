@@ -93,11 +93,14 @@ impl Root {
         let mut remaining = 5_000;
         let mut truncated = false;
         while let Some((relative, depth)) = pending.pop_front() {
-            let Ok((mut entries, visits, spent)) =
-                self.output.list_directory(Path::new(&relative), remaining)
-            else {
-                continue;
-            };
+            // The root failing to list is an error, not an empty answer; a
+            // nested folder that cannot be listed is skipped.
+            let (mut entries, visits, spent) =
+                match self.output.list_directory(Path::new(&relative), remaining) {
+                    Ok(listed) => listed,
+                    Err(error) if relative.is_empty() => return Err(Error::Io(error)),
+                    Err(_) => continue,
+                };
             remaining -= visits;
             entries.sort_by(|a, b| a.name.cmp(&b.name));
             let mut children = Vec::new();
