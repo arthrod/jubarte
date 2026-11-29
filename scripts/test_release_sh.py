@@ -1366,6 +1366,21 @@ class Checklist(unittest.TestCase):
             capture_output=True, text=True, timeout=60,
         )
 
+    def test_step_12_lists_all_skill_asset_classes_from_packaging_table(self):
+        from gen_market_manifests import TARGETS, VARIANTS, generate
+        from check_skill_release import artifact_names
+        result = subprocess.run(['bash', str(RELEASE_SH), '--checklist', '1.2.3'],
+                                capture_output=True, text=True, check=True)
+        step = result.stdout.split('step 12 ', 1)[1].split('step 13 ', 1)[0]
+        count = len(TARGETS) * len(VARIANTS)
+        assert len(artifact_names('1.2.3')) == 3 * count
+        for label in ['skill ZIPs', 'plugin ZIPs', 'MCPBs', 'Registry records']:
+            assert f'{count} {label}' in step, step
+        for name in ['server.json', 'marketplace.json', 'sizes.json', 'skill-artifact-digests.json']:
+            assert f'1 {name}' in step
+        assert 'seven CLI archives' in step and 'SHA256SUMS.txt' in step
+        assert (HERE / 'release_skill_checklist.txt').read_bytes() == generate('1.2.3')['scripts/release_skill_checklist.txt']
+
     def test_exits_zero(self) -> None:
         self.assertEqual(self.out.returncode, 0, self.out.stderr)
 
@@ -1402,6 +1417,7 @@ class Checklist(unittest.TestCase):
         try:
             (tmp / "scripts").mkdir()
             shutil.copy(RELEASE_SH, tmp / "scripts" / "release.sh")
+            shutil.copy(HERE / "release_skill_checklist.txt", tmp / "scripts")
             subprocess.run(
                 ["git", "-C", str(tmp), "init", "-q", "-b", "not-main"], check=True
             )

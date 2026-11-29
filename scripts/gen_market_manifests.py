@@ -199,6 +199,15 @@ def generate(version: str) -> dict[str, bytes]:
             "plugins": plugins,
         }
     )
+    count = len(TARGETS) * len(VARIANTS)
+    outputs['scripts/release_skill_checklist.txt'] = (
+        '# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC\n'
+        '# SPDX-License-Identifier: Apache-2.0\n'
+        f'12|you|Check the skill release assets: {count} skill ZIPs, {count} plugin ZIPs, '
+        f'{count} MCPBs, {count} Registry records, 1 server.json default, '
+        '1 marketplace.json, 1 sizes.json, 1 skill-artifact-digests.json; '
+        'all named in SHA256SUMS.txt|gh release view v@V@ --web\n'
+    ).encode()
     return outputs
 
 
