@@ -106,7 +106,7 @@ use walk::*;
 use wrap::*;
 
 pub use diff_render::{DiffOptions, PageDiff, RenderDiff, diff_render};
-pub use font::{FontReportEntry, FontStep, font_report_json};
+pub use font::{EMBEDDED_FONTS, FontReportEntry, FontStep, font_report_json};
 
 /// The bundled catalogue faces alone (metric twins of Word's: Carlito for
 /// Calibri, Liberation for Arial and Times). Chrome parts load before the
@@ -949,3 +949,8 @@ mod layout_scenario_branch_tests;
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/layout_object_branch_tests.rs"]
 mod layout_object_branch_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/font_source_tests.rs"]
+mod font_source_tests;

@@ -31,6 +31,10 @@ default = []
 # Layout needs the renderer (plan A4): audit's word_layout, the fields
 # update API, the debug render check.
 render = ["dep:jubarte-render"]
+# The renderer's 16 embedded font programs (#196), forwarded down: the
+# `render` feature alone lays out with whatever faces the machine has,
+# and refuses a document it cannot draw with `FONT_UNAVAILABLE`.
+embedded-fonts = ["jubarte-render/embedded-fonts"]
 # The changes types' JSON Schema derives, which the edit layer's plan
 # schema needs (as on the floors).
 schema = ["dep:schemars", "jubarte-dom/schema", "jubarte-opc/schema"]

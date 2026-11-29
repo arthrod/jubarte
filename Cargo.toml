@@ -165,7 +165,7 @@ needless_pass_by_value = "warn"
 workspace = true
 
 [features]
-default = ["cli", "fast-alloc", "self-update"]
+default = ["cli", "fast-alloc", "self-update", "embedded-fonts"]
 # The `jubarte` binary's CLI (clap). Library consumers can opt out with
 # `default-features = false` to keep the dependency tree minimal.
 cli = ["dep:jubarte-cli", "dep:clap", "dep:same-file", "jubarte-cli/render"]
@@ -191,6 +191,19 @@ perf-profile = [
 # Default-on for the binary; library consumers use `default-features = false`
 # and get no network code.
 self-update = ["cli", "jubarte-cli/self-update"]
+# The renderer's 16 embedded font programs (Carlito, Liberation Sans, Serif
+# and Mono, #196), forwarded down every layer that carries the renderer.
+# `cli` alone does not turn them on: `--no-default-features --features
+# cli` is the slim build, whose renders take their faces from the machine
+# (`jubarte doctor` says which it found) and refuse a document it cannot
+# draw with `FONT_UNAVAILABLE`.
+embedded-fonts = [
+    "jubarte-render/embedded-fonts",
+    "jubarte-cli?/embedded-fonts",
+    "jubarte-doc/embedded-fonts",
+    "jubarte-markdown/embedded-fonts",
+    "jubarte-edit/embedded-fonts",
+]
 
 [workspace.dependencies]
 # The workspace's own crates: exact pins, because the layers expose

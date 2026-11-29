@@ -10,8 +10,18 @@
 //! [`FontStep`] a face was reached from, one [`FontReportEntry`] per
 //! distinct family + style the run used, and a JSON dump
 //! ([`font_report_json`]). The bundled catalogue itself is internal.
+//!
+//! A catalogue slot's face comes from the first source that has one: the
+//! file Word draws on this machine, the embedded program (`embedded-fonts`,
+//! [`EMBEDDED_FONTS`]), then a face installed here (#196). A slot no
+//! source fills hands out an absent face, never a panic, and the
+//! conversion refuses it with `FONT_UNAVAILABLE` before it writes a page.
 
-use std::cell::RefCell;
+/// Whether this build carries the 16 embedded font programs (the
+/// `embedded-fonts` feature). `jubarte doctor` reports it.
+pub const EMBEDDED_FONTS: bool = cfg!(feature = "embedded-fonts");
+
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
@@ -675,23 +685,45 @@ impl FaceId {
 /// The 16 embedded font programs, one static each: every alias of a
 /// face (Aptos, Verdana, Cambria, ...) shares its bytes and its one
 /// read-only data entry instead of re-including the file per arm.
-static CARLITO_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Carlito-Regular.ttf");
-static CARLITO_BOLD: &[u8] = include_bytes!("../../assets/fonts/Carlito-Bold.ttf");
-static CARLITO_ITALIC: &[u8] = include_bytes!("../../assets/fonts/Carlito-Italic.ttf");
-static CARLITO_BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/Carlito-BoldItalic.ttf");
-static SANS_REGULAR: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf");
-static SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Bold.ttf");
-static SANS_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Italic.ttf");
-static SANS_BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-BoldItalic.ttf");
-static SERIF_REGULAR: &[u8] = include_bytes!("../../assets/fonts/LiberationSerif-Regular.ttf");
-static SERIF_BOLD: &[u8] = include_bytes!("../../assets/fonts/LiberationSerif-Bold.ttf");
-static SERIF_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationSerif-Italic.ttf");
-static SERIF_BOLD_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/LiberationSerif-BoldItalic.ttf");
-static MONO_REGULAR: &[u8] = include_bytes!("../../assets/fonts/LiberationMono-Regular.ttf");
-static MONO_BOLD: &[u8] = include_bytes!("../../assets/fonts/LiberationMono-Bold.ttf");
-static MONO_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationMono-Italic.ttf");
-static MONO_BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationMono-BoldItalic.ttf");
+///
+/// The `embedded-fonts` feature puts them in a library build; a build
+/// without it (the Agent Skills slim binary) takes the faces from the
+/// machine instead. A test build always carries them: the unit tests
+/// measure against these bytes, whatever the machine has installed.
+#[cfg(any(feature = "embedded-fonts", test))]
+mod embedded_fonts {
+    pub(super) static CARLITO_REGULAR: &[u8] =
+        include_bytes!("../../assets/fonts/Carlito-Regular.ttf");
+    pub(super) static CARLITO_BOLD: &[u8] = include_bytes!("../../assets/fonts/Carlito-Bold.ttf");
+    pub(super) static CARLITO_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/Carlito-Italic.ttf");
+    pub(super) static CARLITO_BOLD_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/Carlito-BoldItalic.ttf");
+    pub(super) static SANS_REGULAR: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf");
+    pub(super) static SANS_BOLD: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSans-Bold.ttf");
+    pub(super) static SANS_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSans-Italic.ttf");
+    pub(super) static SANS_BOLD_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSans-BoldItalic.ttf");
+    pub(super) static SERIF_REGULAR: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSerif-Regular.ttf");
+    pub(super) static SERIF_BOLD: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSerif-Bold.ttf");
+    pub(super) static SERIF_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSerif-Italic.ttf");
+    pub(super) static SERIF_BOLD_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSerif-BoldItalic.ttf");
+    pub(super) static MONO_REGULAR: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationMono-Regular.ttf");
+    pub(super) static MONO_BOLD: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationMono-Bold.ttf");
+    pub(super) static MONO_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationMono-Italic.ttf");
+    pub(super) static MONO_BOLD_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationMono-BoldItalic.ttf");
+}
 
 impl FaceId {
     pub(crate) fn all() -> [Self; 47] {
@@ -746,69 +778,72 @@ impl FaceId {
         ]
     }
 
+    /// The slot's embedded program: with `embedded-fonts`, and in a
+    /// test build (the fixtures the unit tests measure).
+    #[cfg(any(feature = "embedded-fonts", test))]
     pub(crate) fn bytes(self) -> &'static [u8] {
         match self {
-            Self::CarlitoRegular => CARLITO_REGULAR,
-            Self::CarlitoBold => CARLITO_BOLD,
-            Self::CarlitoItalic => CARLITO_ITALIC,
-            Self::CarlitoBoldItalic => CARLITO_BOLD_ITALIC,
-            Self::SansRegular => SANS_REGULAR,
-            Self::SansBold => SANS_BOLD,
-            Self::SansItalic => SANS_ITALIC,
-            Self::SansBoldItalic => SANS_BOLD_ITALIC,
-            Self::SerifRegular => SERIF_REGULAR,
-            Self::SerifBold => SERIF_BOLD,
-            Self::SerifItalic => SERIF_ITALIC,
-            Self::SerifBoldItalic => SERIF_BOLD_ITALIC,
-            Self::MonoRegular => MONO_REGULAR,
-            Self::MonoBold => MONO_BOLD,
-            Self::MonoItalic => MONO_ITALIC,
-            Self::MonoBoldItalic => MONO_BOLD_ITALIC,
-            Self::AptosRegular => CARLITO_REGULAR,
-            Self::AptosBold => CARLITO_BOLD,
-            Self::AptosItalic => CARLITO_ITALIC,
-            Self::AptosBoldItalic => CARLITO_BOLD_ITALIC,
+            Self::CarlitoRegular => embedded_fonts::CARLITO_REGULAR,
+            Self::CarlitoBold => embedded_fonts::CARLITO_BOLD,
+            Self::CarlitoItalic => embedded_fonts::CARLITO_ITALIC,
+            Self::CarlitoBoldItalic => embedded_fonts::CARLITO_BOLD_ITALIC,
+            Self::SansRegular => embedded_fonts::SANS_REGULAR,
+            Self::SansBold => embedded_fonts::SANS_BOLD,
+            Self::SansItalic => embedded_fonts::SANS_ITALIC,
+            Self::SansBoldItalic => embedded_fonts::SANS_BOLD_ITALIC,
+            Self::SerifRegular => embedded_fonts::SERIF_REGULAR,
+            Self::SerifBold => embedded_fonts::SERIF_BOLD,
+            Self::SerifItalic => embedded_fonts::SERIF_ITALIC,
+            Self::SerifBoldItalic => embedded_fonts::SERIF_BOLD_ITALIC,
+            Self::MonoRegular => embedded_fonts::MONO_REGULAR,
+            Self::MonoBold => embedded_fonts::MONO_BOLD,
+            Self::MonoItalic => embedded_fonts::MONO_ITALIC,
+            Self::MonoBoldItalic => embedded_fonts::MONO_BOLD_ITALIC,
+            Self::AptosRegular => embedded_fonts::CARLITO_REGULAR,
+            Self::AptosBold => embedded_fonts::CARLITO_BOLD,
+            Self::AptosItalic => embedded_fonts::CARLITO_ITALIC,
+            Self::AptosBoldItalic => embedded_fonts::CARLITO_BOLD_ITALIC,
             // System/Word CloudFonts Aptos Display overlays these.
-            Self::AptosDisplayRegular => CARLITO_REGULAR,
-            Self::AptosDisplayBold => CARLITO_BOLD,
-            Self::AptosDisplayItalic => CARLITO_ITALIC,
-            Self::AptosDisplayBoldItalic => CARLITO_BOLD_ITALIC,
+            Self::AptosDisplayRegular => embedded_fonts::CARLITO_REGULAR,
+            Self::AptosDisplayBold => embedded_fonts::CARLITO_BOLD,
+            Self::AptosDisplayItalic => embedded_fonts::CARLITO_ITALIC,
+            Self::AptosDisplayBoldItalic => embedded_fonts::CARLITO_BOLD_ITALIC,
             // System calibril.ttf overlays these.
-            Self::CalibriLightRegular => CARLITO_REGULAR,
-            Self::CalibriLightItalic => CARLITO_ITALIC,
+            Self::CalibriLightRegular => embedded_fonts::CARLITO_REGULAR,
+            Self::CalibriLightItalic => embedded_fonts::CARLITO_ITALIC,
             // System Verdana overlays these; Liberation Sans is the
             // Arial-metric fallback when Word DFonts are absent.
-            Self::VerdanaRegular => SANS_REGULAR,
-            Self::VerdanaBold => SANS_BOLD,
-            Self::VerdanaItalic => SANS_ITALIC,
-            Self::VerdanaBoldItalic => SANS_BOLD_ITALIC,
+            Self::VerdanaRegular => embedded_fonts::SANS_REGULAR,
+            Self::VerdanaBold => embedded_fonts::SANS_BOLD,
+            Self::VerdanaItalic => embedded_fonts::SANS_ITALIC,
+            Self::VerdanaBoldItalic => embedded_fonts::SANS_BOLD_ITALIC,
             // System Cambria overlays these; Liberation Serif is the
             // fallback when Word DFonts are absent.
-            Self::CambriaRegular => SERIF_REGULAR,
-            Self::CambriaBold => SERIF_BOLD,
-            Self::CambriaItalic => SERIF_ITALIC,
-            Self::CambriaBoldItalic => SERIF_BOLD_ITALIC,
+            Self::CambriaRegular => embedded_fonts::SERIF_REGULAR,
+            Self::CambriaBold => embedded_fonts::SERIF_BOLD,
+            Self::CambriaItalic => embedded_fonts::SERIF_ITALIC,
+            Self::CambriaBoldItalic => embedded_fonts::SERIF_BOLD_ITALIC,
             // System Consolas overlays these; Liberation Mono is the
             // fallback when Word DFonts are absent.
-            Self::ConsolasRegular => MONO_REGULAR,
-            Self::ConsolasBold => MONO_BOLD,
-            Self::ConsolasItalic => MONO_ITALIC,
-            Self::ConsolasBoldItalic => MONO_BOLD_ITALIC,
+            Self::ConsolasRegular => embedded_fonts::MONO_REGULAR,
+            Self::ConsolasBold => embedded_fonts::MONO_BOLD,
+            Self::ConsolasItalic => embedded_fonts::MONO_ITALIC,
+            Self::ConsolasBoldItalic => embedded_fonts::MONO_BOLD_ITALIC,
             // System Georgia overlays these; Liberation Serif is the
             // fallback when Georgia.ttf is absent.
-            Self::GeorgiaRegular => SERIF_REGULAR,
-            Self::GeorgiaBold => SERIF_BOLD,
-            Self::GeorgiaItalic => SERIF_ITALIC,
-            Self::GeorgiaBoldItalic => SERIF_BOLD_ITALIC,
+            Self::GeorgiaRegular => embedded_fonts::SERIF_REGULAR,
+            Self::GeorgiaBold => embedded_fonts::SERIF_BOLD,
+            Self::GeorgiaItalic => embedded_fonts::SERIF_ITALIC,
+            Self::GeorgiaBoldItalic => embedded_fonts::SERIF_BOLD_ITALIC,
             // Word DFonts Book Antiqua / Palatino Linotype overlay these;
             // Liberation Serif is the fallback when those faces are absent.
-            Self::BookAntiquaRegular => SERIF_REGULAR,
-            Self::BookAntiquaBold => SERIF_BOLD,
-            Self::BookAntiquaItalic => SERIF_ITALIC,
-            Self::BookAntiquaBoldItalic => SERIF_BOLD_ITALIC,
+            Self::BookAntiquaRegular => embedded_fonts::SERIF_REGULAR,
+            Self::BookAntiquaBold => embedded_fonts::SERIF_BOLD,
+            Self::BookAntiquaItalic => embedded_fonts::SERIF_ITALIC,
+            Self::BookAntiquaBoldItalic => embedded_fonts::SERIF_BOLD_ITALIC,
             // System Symbol overlays this; Liberation Sans U+2022 is the
             // fallback when Symbol.ttf is absent.
-            Self::Symbol => SANS_REGULAR,
+            Self::Symbol => embedded_fonts::SANS_REGULAR,
         }
     }
 
@@ -940,15 +975,62 @@ impl<'a> Face<'a> {
         &self.pdf_name
     }
 
-    fn load(id: FaceId) -> Self {
-        Self::from_bytes(id, id.bytes(), id.postscript().to_string()).expect("bundled TTF is valid")
+    /// The slot's embedded program, parsed. A build without
+    /// `embedded-fonts` has none (a test build always carries them).
+    #[cfg(any(feature = "embedded-fonts", test))]
+    fn embedded(id: FaceId) -> Option<Self> {
+        Self::from_bytes(id, id.bytes(), id.postscript().to_string())
     }
 
-    /// The slot's bundled face, whatever this machine has installed.
+    #[cfg(not(any(feature = "embedded-fonts", test)))]
+    fn embedded(_: FaceId) -> Option<Self> {
+        None
+    }
+
+    /// The slot's embedded face, whatever this machine has installed.
     #[cfg(test)]
     #[cfg_attr(all(coverage_nightly, test), coverage(off))]
     pub(crate) fn bundled(id: FaceId) -> Self {
-        Self::load(id)
+        Self::embedded(id).expect("the embedded TTF is valid")
+    }
+
+    /// The face a slot hands out when no source fills it (#196): no
+    /// program, no glyph, no name, and the measures of a plain regular
+    /// text face. A layout that reaches it divides by nothing zero and
+    /// indexes nothing empty; the conversion then refuses the document
+    /// with `FONT_UNAVAILABLE` instead of writing what it measured.
+    fn absent() -> Self {
+        Self {
+            bytes: &[],
+            buzz: None,
+            pdf_name: String::new(),
+            upem: 2048.0,
+            descent: -434.0,
+            line_height: 2355.0,
+            line_descent: 434.0,
+            paint_ascent: 1854.0,
+            strike_pos: 1434.0,
+            strike_size: 102.0,
+            east_asian: false,
+            serif: false,
+            avg_char_width: 0.5,
+            bbox: [0, -434, 2048, 1854],
+            // Glyph 0 (.notdef) moves half an em, as in most text faces.
+            widths: vec![1024],
+            cmap: Vec::new(),
+            symbol_slot: false,
+            plans: Mutex::new(HashMap::new()),
+            shaped: Mutex::new(BoundedCache::new(
+                MAX_SHAPED_CACHE_BYTES,
+                shaped_payload_bytes,
+            )),
+        }
+    }
+
+    /// This face stands for a slot no source fills ([`Self::absent`]).
+    #[cfg(test)]
+    pub(crate) fn is_absent(&self) -> bool {
+        self.bytes.is_empty()
     }
 
     fn from_path(id: FaceId, path: &Path) -> Option<Self> {
@@ -1407,38 +1489,111 @@ impl<'a> Face<'a> {
     }
 }
 
-/// Process-lifetime catalogue (one slot per `FaceId::all()` member).
-/// Faces load on first `get` so a conversion that uses three families
-/// does not parse the other forty-four (plan Step 2e).
-///
-/// `OnceLock<Box<Face>>` so the array is pointer-sized. `[OnceLock<Face>; 47]`
-/// overflowed the Windows CLI stack (`jubarte convert` in convert_docx_to_pdf).
-struct Catalogue {
-    faces: [OnceLock<Box<Face<'static>>>; 47],
+/// How a catalogue slot's face is found: a source that answers for `id`,
+/// or `None` when it has no face for the slot.
+pub(crate) type SlotLoader = fn(FaceId) -> Option<Face<'static>>;
+
+/// One catalogue slot: its face, or that no source provides one (a build
+/// without `embedded-fonts` on a machine without the face).
+enum Slot {
+    Face(Box<Face<'static>>),
+    Missing,
 }
 
-fn catalogue() -> &'static Catalogue {
-    static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| {
-        debug_assert_eq!(FaceId::all().len(), 47);
-        Catalogue {
-            faces: std::array::from_fn(|_| OnceLock::new()),
-        }
-    });
-    &CATALOGUE
+/// Process-lifetime catalogue (one slot per `FaceId::all()` member).
+/// Faces load on first `get` so a conversion that uses three families
+/// does not parse the other forty-four (plan Step 2e). A slot no source
+/// fills is remembered as missing: the sources are read once, like a
+/// found face.
+///
+/// `OnceLock<Slot>` so the array is pointer-sized. `[OnceLock<Face>; 47]`
+/// overflowed the Windows CLI stack (`jubarte convert` in convert_docx_to_pdf).
+pub(crate) struct Catalogue {
+    faces: [OnceLock<Slot>; 47],
+    loader: SlotLoader,
 }
 
 impl Catalogue {
-    fn get(&self, id: FaceId) -> &Face<'static> {
-        self.faces[id.index()]
-            .get_or_init(|| {
-                Box::new(
-                    system_override(id)
-                        .and_then(|path| Face::from_path(id, &path))
-                        .unwrap_or_else(|| Face::load(id)),
-                )
-            })
-            .as_ref()
+    pub(crate) fn new(loader: SlotLoader) -> Self {
+        debug_assert_eq!(FaceId::all().len(), 47);
+        Self {
+            faces: std::array::from_fn(|_| OnceLock::new()),
+            loader,
+        }
     }
+
+    /// The slot's face; `None` when no source provides one.
+    pub(crate) fn get(&self, id: FaceId) -> Option<&Face<'static>> {
+        match self.faces[id.index()].get_or_init(|| {
+            (self.loader)(id).map_or(Slot::Missing, |face| Slot::Face(Box::new(face)))
+        }) {
+            Slot::Face(face) => Some(face.as_ref()),
+            Slot::Missing => None,
+        }
+    }
+}
+
+/// The process's catalogue: every source, in [`load_slot`]'s order.
+fn catalogue() -> &'static Catalogue {
+    static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue::new(load_slot));
+    &CATALOGUE
+}
+
+thread_local! {
+    /// The catalogue a test injects for a scope ([`with_slot_loader`]).
+    static CATALOGUE_OVERRIDE: Cell<Option<&'static Catalogue>> = const { Cell::new(None) };
+}
+
+/// The catalogue in force: the one a test injected, else the process's.
+fn active_catalogue() -> &'static Catalogue {
+    CATALOGUE_OVERRIDE
+        .with(|slot| slot.get())
+        .unwrap_or_else(catalogue)
+}
+
+/// The face in force for `id`, or `None` when no source provides one.
+/// Asking loads the slot; a missing answer is remembered, not a failure
+/// of its own ([`Fonts::get`] reports one).
+pub(crate) fn catalogue_face(id: FaceId) -> Option<&'static Face<'static>> {
+    active_catalogue().get(id)
+}
+
+/// The absent face every empty slot hands out.
+fn absent_face() -> &'static Face<'static> {
+    static ABSENT: LazyLock<Face<'static>> = LazyLock::new(Face::absent);
+    &ABSENT
+}
+
+/// The face in force for `id`, else the absent face: a layout that asks
+/// for a slot no source fills measures with it and goes on.
+fn face_or_absent(id: FaceId) -> &'static Face<'static> {
+    catalogue_face(id).unwrap_or_else(absent_face)
+}
+
+/// Where a catalogue slot's face comes from; the first source that has
+/// one wins. `None` when none does.
+fn load_slot(id: FaceId) -> Option<Face<'static>> {
+    system_override(id)
+        .and_then(|path| Face::from_path(id, &path))
+        .or_else(|| Face::embedded(id))
+}
+
+/// Run `f` with every catalogue slot loaded by `loader` instead of the
+/// process's sources, whatever this build embeds and whatever this
+/// machine has installed. The catalogue is kept for the process (the
+/// faces borrow it), and in force for `f` only, on this thread.
+#[cfg(test)]
+pub(crate) fn with_slot_loader<T>(loader: SlotLoader, f: impl FnOnce() -> T) -> T {
+    let injected: &'static Catalogue = Box::leak(Box::new(Catalogue::new(loader)));
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CATALOGUE_OVERRIDE.with(|slot| slot.set(None));
+        }
+    }
+    let _reset = Reset;
+    CATALOGUE_OVERRIDE.with(|slot| slot.set(Some(injected)));
+    f()
 }
 
 /// A document's decoded embedded fonts (`.odttf`), keyed by
@@ -1658,16 +1813,16 @@ impl<'a> Fonts<'a> {
     pub(crate) fn get(&self, id: impl Into<FaceRef>) -> &Face<'a> {
         match id.into() {
             FaceRef::Catalogue(id) => match self.catalogue_slot(id) {
-                FaceRef::Catalogue(id) => catalogue().get(id),
+                FaceRef::Catalogue(id) => face_or_absent(id),
                 FaceRef::Embedded(i) => self
                     .extra
                     .get(usize::from(i))
-                    .unwrap_or_else(|| catalogue().get(FaceId::CarlitoRegular)),
+                    .unwrap_or_else(|| face_or_absent(FaceId::CarlitoRegular)),
             },
             FaceRef::Embedded(i) => self
                 .extra
                 .get(usize::from(i))
-                .unwrap_or_else(|| catalogue().get(FaceId::CarlitoRegular)),
+                .unwrap_or_else(|| face_or_absent(FaceId::CarlitoRegular)),
         }
     }
 
@@ -1700,9 +1855,9 @@ impl<'a> Fonts<'a> {
             return self
                 .extra
                 .get(usize::from(idx))
-                .unwrap_or_else(|| catalogue().get(FaceId::CarlitoRegular));
+                .unwrap_or_else(|| face_or_absent(FaceId::CarlitoRegular));
         }
-        catalogue().get(Self::id_from_key(key))
+        face_or_absent(Self::id_from_key(key))
     }
 
     /// Unknown families fall back to the Cambria face of the same style,
@@ -3709,11 +3864,11 @@ pub(crate) fn catalogue_paints_family(family: &str) -> bool {
         bold: false,
         italic: false,
     };
-    let face = catalogue().get(Fonts::id_from_key(&key));
-    // A name with no ASCII letters ("ＭＳ 明朝") folds to "", which every
-    // catalogue name starts with; no catalogue slot is that family.
+    // An empty slot (no embedded face, none installed) paints no family.
     let want = norm(family);
-    !want.is_empty() && norm(face.pdf_name()).starts_with(&want)
+    !want.is_empty()
+        && catalogue_face(Fonts::id_from_key(&key))
+            .is_some_and(|face| norm(face.pdf_name()).starts_with(&want))
 }
 
 /// (bold, italic) when the font's own family name is `family`.
@@ -3960,7 +4115,7 @@ mod tests {
         // wraps "J漢字漢字漢字" + "Q漢字漢字漢字" in Word fitted both on
         // one line. Every face Word falls back to draws them one em wide;
         // half-width katakana stay narrow.
-        let mut face = Face::load(FaceId::SansRegular);
+        let mut face = Face::bundled(FaceId::SansRegular);
         let em = 11.0 + word_device_track(11.0);
         for text in ["漢字", "かな", "，。", "한글", "ＡＢ"] {
             assert!(
@@ -3979,7 +4134,7 @@ mod tests {
     fn a_non_breaking_hyphen_reads_as_a_hyphen_with_or_without_shaping() {
         // Word's PDFs carry 0x2D for w:noBreakHyphen; the /ToUnicode text
         // says so too, whether or not the face shapes through rustybuzz.
-        let mut face = Face::load(FaceId::CarlitoRegular);
+        let mut face = Face::bundled(FaceId::CarlitoRegular);
         let text = format!("a{NO_BREAK_HYPHEN}b");
         assert_eq!(face.glyph_texts(&text, false).concat(), "a-b");
         face.buzz = None;
@@ -4338,7 +4493,7 @@ mod tests {
     /// pairs). The stand-in face paints, measures and reads back "•".
     #[test]
     fn a_text_face_in_the_symbol_slot_paints_symbol_codes_as_unicode() {
-        let face = Face::load(FaceId::Symbol);
+        let face = Face::bundled(FaceId::Symbol);
         assert_eq!(face.cmap_glyph('\u{F0B7}'), 0, "Liberation has no U+F0B7");
         let bullet = face.cmap_glyph('•');
         assert_ne!(bullet, 0);
@@ -4362,7 +4517,7 @@ mod tests {
     /// nearest shape the face has stands for each.
     #[test]
     fn a_text_face_paints_wingdings_bullets_with_its_nearest_shape() {
-        let face = Face::load(FaceId::SansRegular);
+        let face = Face::bundled(FaceId::SansRegular);
         assert_eq!(face.glyph('\u{F0A7}'), face.cmap_glyph('▪'));
         assert_eq!(face.glyph('\u{F06C}'), face.cmap_glyph('●'));
         assert_eq!(face.glyph('\u{F06E}'), face.cmap_glyph('■'));
