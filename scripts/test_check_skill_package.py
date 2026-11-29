@@ -488,3 +488,34 @@ def test_integration_oversized_text_is_refused_before_it_is_read(tmp_path, monke
     monkeypatch.setattr(Path, "read_bytes", refuse)
     with pytest.raises(ValueError, match="too large"):
         tree_entries(tmp_path)
+
+
+def test_tree_refuses_a_text_file_over_the_read_bound(tmp_path, monkeypatch):
+    import check_skill_package
+
+    monkeypatch.setattr(check_skill_package, "TEXT_READ_BOUND", 8)
+    (tmp_path / "SKILL.md").write_bytes(b"x" * 9)
+    with pytest.raises(ValueError, match="too large to check"):
+        check_skill_package.tree_entries(tmp_path)
+
+
+def test_tree_refuses_a_text_file_that_grows_after_its_size_is_read(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    import check_skill_package
+
+    monkeypatch.setattr(check_skill_package, "TEXT_READ_BOUND", 8)
+    skill = tmp_path / "SKILL.md"
+    skill.write_bytes(b"x" * 64)
+    real_stat = Path.stat
+
+    def small_stat(self, *args, **kwargs):
+        result = real_stat(self, *args, **kwargs)
+        if self == skill:
+            return os.stat_result((result.st_mode, 0, 0, 0, 0, 0, 4, 0, 0, 0))
+        return result
+
+    monkeypatch.setattr(Path, "stat", small_stat)
+    with pytest.raises(ValueError, match="grew past"):
+        check_skill_package.tree_entries(tmp_path)

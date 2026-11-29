@@ -44,11 +44,14 @@ Use `tools/list` for the complete input and output schemas.
 | `docx_preview` | `path`, optional `view` | Card Markdown, counts and source hash |
 | `docx_image` | `path`, `id`, optional `view`, `sha256` | A card image, optionally source-hash guarded |
 
-Read-only tools carry `readOnlyHint`. Except for `docx_view` and `docx_preview`,
-whose successful `structuredContent` is the card data itself, results contain
-`ok`, `code`, `message`, `data`, `outputs`, `warnings` and
-`durability_uncertain`; clients must check
-these fields rather than infer success from the presence of text. An edit
+Read-only tools carry `readOnlyHint`. Results contain `ok`, `code`,
+`message`, `data`, `outputs`, `warnings` and `durability_uncertain`; clients
+must check these fields rather than infer success from the presence of text.
+Three card tools differ on success only: their `structuredContent` is the bare
+data object. `docx_view` returns the card data, or `files` and `truncated`
+when it lists documents; `docx_preview` returns the card Markdown, counts and
+source hash; `docx_image` returns `path` and `id` beside the image. A failure
+of any tool, these three included, is the `ok: false` envelope. An edit
 plan with a stale source hash publishes nothing.
 
 ## Root and publication boundary

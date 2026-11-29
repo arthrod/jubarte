@@ -162,7 +162,15 @@ def tree_entries(root: Path) -> list[Entry]:
                 # refuse it before reading it into memory.
                 if read and size > TEXT_READ_BOUND:
                     raise ValueError(f"{name} too large to check: {size} > {TEXT_READ_BOUND}")
-                entries.append(Entry(name, size, content=path.read_bytes() if read else b""))
+                content = b""
+                if read:
+                    # Read at most one byte past the bound: a file that grew
+                    # after the stat above is refused, not read whole.
+                    with path.open("rb") as handle:
+                        content = handle.read(TEXT_READ_BOUND + 1)
+                    if len(content) > TEXT_READ_BOUND:
+                        raise ValueError(f"{name} too large to check: grew past {TEXT_READ_BOUND}")
+                entries.append(Entry(name, size, content=content))
             else:
                 raise ValueError(f"special file refused: {name}")
 

@@ -32,7 +32,7 @@ Use this when you have `original.docx` and `revised.docx` in one folder.
 3. Ask: “Use the jubarte skill. Compare `original.docx` with `revised.docx`, list the tracked changes, then accept only the fee changes and write `reviewed.docx`.”
 4. Ask: “Validate `reviewed.docx` and show the text diff between `revised.docx` and `reviewed.docx`.” The diff lists the non-fee changes that `reviewed.docx` does not take.
 
-The result is a DOCX with tracked changes and a clean copy under the names you gave. The example workflow in the repository uses a short consulting letter: the compare records 9 revisions, accepting all of them leaves no tracked changes, and rejecting all of them restores the original text. [S13]
+The result is `reviewed.docx`, which takes the fee changes and keeps every other change tracked for review. Ask for `accept` on it once the rest is agreed to get a clean copy under a name you give. The example workflow in the repository uses a short consulting letter: the compare records 9 revisions, accepting all of them leaves no tracked changes, and rejecting all of them restores the original text. [S13]
 
 You do not need Python, Node, LibreOffice, pandoc, or a Word process running behind the server. The engine is a single binary. [S1] [S2] [S5]
 

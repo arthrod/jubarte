@@ -37,6 +37,7 @@ PLATFORM=$(printf %s "$TARGET" | tr '-' '.') # asset names avoid updater tokens
 REPO=jandira-tech/jubarte
 SUFFIX=
 if [ "$VARIANT" = slim ]; then SUFFIX=-slim; fi
+set -eu # stop at the first failed download, check or extraction
 mkdir -p jubarte-download
 cd jubarte-download
 gh release download "v$VERSION" --repo "$REPO" \
