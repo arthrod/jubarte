@@ -492,9 +492,13 @@ jobs:
           fi
           out=.scratch/bot111/word-metrics-ci
           mkdir -p "$out"
-          COVERAGE_FILE="$out/.coverage" uv run --python 3.11 --with pytest --with pytest-cov pytest -q jubarte-mcp-ui/word-metrics/test_summary.py --cov=summary --cov-branch --cov-report=term-missing --cov-report="json:$out/coverage.json"
-          uv run --python 3.11 python -c 'import json, sys; t=json.load(open(sys.argv[1]))["totals"]; print("Coverage: {:.2f}% lines, {:.2f}% branches".format(100*t["covered_lines"]/t["num_statements"], 100*t["covered_branches"]/t["num_branches"]))' "$out/coverage.json"
-          uv run --python 3.11 python jubarte-mcp-ui/word-metrics/summary.py jubarte-mcp-ui/word-metrics/word/*_byword.pdf > "$out/summary.txt"
+          # Hashed wheels only, in a venv of the step's own (SonarCloud S8541, S8544).
+          uv venv -q --python 3.11 "$out/venv"
+          uv pip install -q --python "$out/venv" --no-build --require-hashes -r jubarte-mcp-ui/word-metrics/ci-requirements.txt
+          py="$out/venv/bin/python"
+          COVERAGE_FILE="$out/.coverage" "$py" -m pytest -q jubarte-mcp-ui/word-metrics/test_summary.py --cov=summary --cov-branch --cov-report=term-missing --cov-report="json:$out/coverage.json"
+          "$py" -c 'import json, sys; t=json.load(open(sys.argv[1]))["totals"]; print("Coverage: {:.2f}% lines, {:.2f}% branches".format(100*t["covered_lines"]/t["num_statements"], 100*t["covered_branches"]/t["num_branches"]))' "$out/coverage.json"
+          "$py" jubarte-mcp-ui/word-metrics/summary.py jubarte-mcp-ui/word-metrics/word/*_byword.pdf > "$out/summary.txt"
           diff -u jubarte-mcp-ui/word-metrics/word/summary.txt "$out/summary.txt"
       # Each feature layer of the binding compiles alone (plan T5.3).
       - name: check every feature layer alone
