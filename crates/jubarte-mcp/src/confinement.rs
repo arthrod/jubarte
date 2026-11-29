@@ -60,7 +60,17 @@ impl Root {
             ));
         }
         let canonical = path.canonicalize()?;
-        let output = OutputRoot::open_confined(&canonical)?;
+        // The identity of what the lookup resolved, so the open below can
+        // refuse a directory swapped in between (review of #291).
+        #[cfg(unix)]
+        let expected = {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = std::fs::metadata(&canonical)?;
+            Some((metadata.dev(), metadata.ino()))
+        };
+        #[cfg(not(unix))]
+        let expected = None;
+        let output = OutputRoot::open_confined_as(&canonical, expected)?;
         Ok(Self {
             output,
             jobs: JobGate::default(),

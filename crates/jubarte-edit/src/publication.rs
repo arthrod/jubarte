@@ -215,7 +215,28 @@ impl OutputRoot {
 
     /// Open a server root and recover staging before accepting requests.
     pub fn open_confined(root: &Path) -> io::Result<Self> {
+        Self::open_confined_as(root, None)
+    }
+
+    /// [`Self::open_confined`], refusing the directory it opened unless it
+    /// is the one `expected` names (Unix device and inode, taken when the
+    /// path was resolved): a writable parent cannot swap the root between
+    /// that lookup and this open. The check comes before staging writes.
+    pub fn open_confined_as(root: &Path, expected: Option<(u64, u64)>) -> io::Result<Self> {
         let mut output = Self::open(root)?;
+        #[cfg(unix)]
+        if let Some(expected) = expected {
+            use cap_std::fs::MetadataExt;
+            let opened = output.dir.dir_metadata()?;
+            if (opened.dev(), opened.ino()) != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "root changed while it was opened",
+                ));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = expected;
         output.server = true;
         match PrivateStaging::open(&output.dir) {
             Ok(staging) => output.staging = Some(std::sync::Arc::new(staging)),
@@ -1345,6 +1366,24 @@ fn staging_suffix() -> String {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    // Review of #291 (CodeAnt): a root whose identity changed between the
+    // lookup and the open is refused before staging touches it.
+    #[cfg(unix)]
+    #[test]
+    fn a_swapped_root_is_refused_before_staging() {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let metadata = std::fs::metadata(temp.path()).unwrap();
+        let wrong = (metadata.dev(), metadata.ino() + 1);
+        let error = OutputRoot::open_confined_as(temp.path(), Some(wrong))
+            .err()
+            .expect("a mismatched root is refused");
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!temp.path().join(STAGING_CONTAINER).exists());
+        let right = (metadata.dev(), metadata.ino());
+        assert!(OutputRoot::open_confined_as(temp.path(), Some(right)).is_ok());
+    }
 
     // Review of #289 (CodeAnt): a new file the CLI publishes gets the
     // ordinary mode (0o666 less the umask), not the private 0o600.
