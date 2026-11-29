@@ -96,3 +96,16 @@ def test_claude_root_is_required_user_config_not_conditional_project_variable():
             assert root["type"] == "directory"
             assert root["required"] is True
             assert root["title"] and root["description"]
+
+
+@pytest.mark.parametrize("name", ["README.md", ".claude-plugin/icon.png", "nested/extra.txt"])
+def test_integration_generator_refuses_unexpected_non_json_files(tmp_path, name):
+    from gen_market_manifests import main
+
+    (tmp_path / "Cargo.toml").write_text('[workspace.package]\nversion="1.2.3"\n')
+    args = ["--root", str(tmp_path)]
+    assert main(args) == 0
+    extra = tmp_path / "packaging/generated/slim/macos-aarch64" / name
+    extra.parent.mkdir(parents=True, exist_ok=True)
+    extra.write_bytes(b"unexpected")
+    assert main([*args, "--check"]) == 1

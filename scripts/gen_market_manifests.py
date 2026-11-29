@@ -199,8 +199,8 @@ def main(argv: list[str] | None = None) -> int:
     if generated.exists():
         drift.extend(
             p.relative_to(args.root).as_posix()
-            for p in generated.rglob("*.json")
-            if p.relative_to(args.root).as_posix() not in outputs
+            for p in generated.rglob("*")
+            if (p.is_file() or p.is_symlink()) and p.relative_to(args.root).as_posix() not in outputs
         )
     if drift:
         print("Manifest drift:\n" + "\n".join(drift), file=sys.stderr)
