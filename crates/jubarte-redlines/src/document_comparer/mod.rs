@@ -742,9 +742,16 @@ fn compare_documents_impl(
         }
     }
     // #160: one revision-id space for the whole package, shared by the body
-    // comparison and every story comparison below.
-    let mut revision_ids = crate::revision_processor::RevisionIds::new(&pkg1);
-    revision_ids.reserve_package(&pkg2);
+    // comparison and every story comparison below. Only the Windows tail
+    // pass allocates from it, so the other modes skip seeding it (it scans
+    // the revision-bearing parts of both packages).
+    let mut revision_ids = (settings.merge_replaced_paragraphs
+        && settings.word_platform == WordPlatform::Windows)
+        .then(|| {
+            let mut ids = crate::revision_processor::RevisionIds::new(&pkg1);
+            ids.reserve_package(&pkg2);
+            ids
+        });
     let result_root = crate::comparer::try_compare_bodies_faithful_with_context(
         &mut dom,
         root1,
@@ -754,7 +761,7 @@ fn compare_documents_impl(
         settings,
         crate::comparer::ComparisonPipeline {
             notes: Some(&mut notes_ctx),
-            package_ids: Some(&mut revision_ids),
+            package_ids: revision_ids.as_mut(),
         },
     )
     .map_err(crate::opc::refused)?;
@@ -2012,7 +2019,7 @@ fn compare_documents_impl(
                         ra,
                         rb,
                         settings,
-                        &mut revision_ids,
+                        revision_ids.as_mut(),
                     );
                     // compare_bodies_faithful always rebuilds into
                     // <w:document><w:body>…</w:body></w:document>, even when the

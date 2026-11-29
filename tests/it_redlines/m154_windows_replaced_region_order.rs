@@ -280,10 +280,32 @@ fn paragraph_text(dom: &Dom, paragraph: NodeId) -> String {
     text
 }
 
-/// What the body of `docx` reads as, top to bottom.
+/// What the body of `docx` reads as, top to bottom. The body must be
+/// resolved: a revision left in it (a `w:del` whose `w:delText` would read
+/// as live text) fails the check (CodeRabbit on arthrod/jubarte#160).
 fn reads_as(docx: &[u8]) -> Vec<Block> {
     let (dom, root) = parse(&part(docx, "word/document.xml"));
     let body = dom.element(root, &W::body()).expect("a body");
+    let left: Vec<String> = dom
+        .descendants(body, None)
+        .into_iter()
+        .filter_map(|node| dom.name(node))
+        .filter(|name| {
+            name.namespace_name() == W::URI
+                && ([
+                    "ins",
+                    "del",
+                    "moveFrom",
+                    "moveTo",
+                    "delText",
+                    "delInstrText",
+                ]
+                .contains(&name.local_name())
+                    || name.local_name().ends_with("PrChange"))
+        })
+        .map(|name| name.local_name().to_string())
+        .collect();
+    assert!(left.is_empty(), "the body still holds revisions: {left:?}");
     dom.elements(body, None)
         .into_iter()
         .filter(|&child| dom.name_is(child, &W::p()) || dom.name_is(child, &W::tbl()))
