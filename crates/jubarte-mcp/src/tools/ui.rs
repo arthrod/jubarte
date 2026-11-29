@@ -190,6 +190,7 @@ pub(super) fn compute(
     permit: &JobPermit,
     name: &str,
     args: Value,
+    cancel: &CancellationToken,
 ) -> Result<CallToolResult> {
     match name {
         "docx_view" => {
@@ -248,75 +249,14 @@ pub(super) fn compute(
                     "at most five rendered pages in total across all documents",
                 ));
             }
-            let mut documents = Vec::new();
-            let mut content = Vec::new();
-            let mut markup_bytes = 0;
-            for path in &paths {
-                let bytes = root.read(permit, path)?;
-                let changes = changes::list_logical_changes(&bytes).map_err(engine)?;
-                let (counts, _) = counts_and_kinds(&changes);
-                let view = read_view(&bytes, path, markdown::TrackChanges::All, None, false)?;
-                markup_bytes += view.markdown.len();
-                if markup_bytes > PREVIEW_LIMIT {
-                    return Err(Failure::new(
-                        "TOO_LARGE",
-                        "shown markup exceeds 2 MiB; use docx_read with a range",
-                    ));
-                }
-                content.push(ContentBlock::text(format!(
-                    "Showing {path}: {}.\n\n{}",
-                    summary(&counts),
-                    view.markdown
-                )));
-                let mut document = json!({"path":path,"counts":counts,"warnings":view.warnings});
-                if let Some(pages) = &p.pages {
-                    match render_pages(&bytes, pages, dpi) {
-                        Ok(rendered) => {
-                            document["rendered_pages"] = json!(
-                                rendered
-                                    .report
-                                    .pages
-                                    .iter()
-                                    .map(|page| page.number)
-                                    .collect::<Vec<_>>()
-                            );
-                            for (page, png) in rendered.report.pages.iter().zip(rendered.pngs) {
-                                // A text label makes images attributable even in clients ignoring metadata.
-                                content.push(ContentBlock::text(format!(
-                                    "{path}, page {} ({dpi} DPI, Word revisions)",
-                                    page.number
-                                )));
-                                content.push(ContentBlock::image(
-                                    base64::engine::general_purpose::STANDARD.encode(png),
-                                    "image/png",
-                                ));
-                            }
-                        }
-                        Err(error) if error.code == "FONT_UNAVAILABLE" => {
-                            document["rendered_pages"] = json!([]);
-                            document["render_error"] =
-                                json!({"code":error.code,"message":error.message});
-                            content.push(ContentBlock::text(format!("{path}: {}", error.message)));
-                        }
-                        Err(error) => return Err(error),
-                    }
-                }
-                documents.push(document);
-            }
-            let data = if multiple {
-                json!({"paths":paths,"documents":documents})
-            } else {
-                documents.remove(0)
-            };
-            let mut result = CallToolResult::structured(data);
-            result.content = content;
-            if serde_json::to_vec(&result).map_err(engine)?.len() > IMAGE_LIMIT {
-                return Err(Failure::new(
-                    "TOO_LARGE",
-                    "shown result exceeds 8 MiB; request fewer pages or a lower dpi",
-                ));
-            }
-            Ok(result)
+            compute_view(
+                &mut ViewReader { root, permit },
+                &paths,
+                multiple,
+                p.pages.as_deref(),
+                dpi,
+                cancel,
+            )
         }
         "docx_preview" => {
             let p: UiPreview = decode(args)?;
@@ -372,6 +312,134 @@ pub(super) fn compute(
         }
         _ => Err(Failure::new("INTERNAL", "unknown app tool")),
     }
+}
+
+fn check_cancelled(cancel: &CancellationToken) -> Result<()> {
+    if cancel.is_cancelled() {
+        Err(confinement::Error::Cancelled.into())
+    } else {
+        Ok(())
+    }
+}
+
+struct ViewDocument {
+    bytes: Vec<u8>,
+    counts: Value,
+    view: markdown::ReadView,
+}
+
+// Keep document IO and rendering at the boundary so the bounded view loop can
+// also run against a deterministic in-memory source.
+trait ViewSource {
+    fn document(&mut self, path: &str) -> Result<ViewDocument>;
+    fn render(&mut self, bytes: &[u8], pages: &[usize], dpi: u32) -> Result<convert::Rendered>;
+}
+
+struct ViewReader<'a> {
+    root: &'a Root,
+    permit: &'a JobPermit,
+}
+
+impl ViewSource for ViewReader<'_> {
+    fn document(&mut self, path: &str) -> Result<ViewDocument> {
+        let bytes = self.root.read(self.permit, path)?;
+        let changes = changes::list_logical_changes(&bytes).map_err(engine)?;
+        let (counts, _) = counts_and_kinds(&changes);
+        let view = read_view(&bytes, path, markdown::TrackChanges::All, None, false)?;
+        Ok(ViewDocument {
+            bytes,
+            counts,
+            view,
+        })
+    }
+
+    fn render(&mut self, bytes: &[u8], pages: &[usize], dpi: u32) -> Result<convert::Rendered> {
+        render_pages(bytes, pages, dpi)
+    }
+}
+
+fn compute_view(
+    source: &mut impl ViewSource,
+    paths: &[String],
+    multiple: bool,
+    pages: Option<&[usize]>,
+    dpi: u32,
+    cancel: &CancellationToken,
+) -> Result<CallToolResult> {
+    let mut documents = Vec::new();
+    let mut content = Vec::new();
+    let mut markup_bytes = 0;
+    for path in paths {
+        check_cancelled(cancel)?;
+        let ViewDocument {
+            bytes,
+            counts,
+            view,
+        } = source.document(path)?;
+        check_cancelled(cancel)?;
+        markup_bytes += view.markdown.len();
+        if markup_bytes > PREVIEW_LIMIT {
+            return Err(Failure::new(
+                "TOO_LARGE",
+                "shown markup exceeds 2 MiB; use docx_read with a range",
+            ));
+        }
+        content.push(ContentBlock::text(format!(
+            "Showing {path}: {}.\n\n{}",
+            summary(&counts),
+            view.markdown
+        )));
+        let mut document = json!({"path":path,"counts":counts,"warnings":view.warnings});
+        if let Some(pages) = pages {
+            // Preserve the renderer's ascending, deduplicated selection semantics.
+            let mut rendered_pages = Vec::new();
+            for page in pages.iter().copied().collect::<BTreeSet<_>>() {
+                check_cancelled(cancel)?;
+                match source.render(&bytes, &[page], dpi) {
+                    Ok(rendered) => {
+                        check_cancelled(cancel)?;
+                        rendered_pages.extend(rendered.report.pages.iter().map(|page| page.number));
+                        document["rendered_pages"] = json!(rendered_pages);
+                        for (page, png) in rendered.report.pages.iter().zip(rendered.pngs) {
+                            // A text label makes images attributable even in clients ignoring metadata.
+                            content.push(ContentBlock::text(format!(
+                                "{path}, page {} ({dpi} DPI, Word revisions)",
+                                page.number
+                            )));
+                            content.push(ContentBlock::image(
+                                base64::engine::general_purpose::STANDARD.encode(png),
+                                "image/png",
+                            ));
+                        }
+                    }
+                    Err(error) if error.code == "FONT_UNAVAILABLE" => {
+                        document["rendered_pages"] = json!([]);
+                        document["render_error"] =
+                            json!({"code":error.code,"message":error.message});
+                        content.push(ContentBlock::text(format!("{path}: {}", error.message)));
+                        break;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        documents.push(document);
+    }
+    check_cancelled(cancel)?;
+    let data = if multiple {
+        json!({"paths":paths,"documents":documents})
+    } else {
+        documents.remove(0)
+    };
+    let mut result = CallToolResult::structured(data);
+    result.content = content;
+    if serde_json::to_vec(&result).map_err(engine)?.len() > IMAGE_LIMIT {
+        return Err(Failure::new(
+            "TOO_LARGE",
+            "shown result exceeds 8 MiB; request fewer pages or a lower dpi",
+        ));
+    }
+    Ok(result)
 }
 
 struct Definition<'a> {
@@ -523,6 +591,110 @@ fn raster_size(mime: &str, payload: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[derive(Default)]
+    struct MemorySource {
+        reads: Vec<String>,
+        renders: Vec<Vec<usize>>,
+        cancel_document: Option<CancellationToken>,
+        cancel_page: Option<CancellationToken>,
+    }
+
+    impl ViewSource for MemorySource {
+        fn document(&mut self, path: &str) -> Result<ViewDocument> {
+            self.reads.push(path.into());
+            if let Some(token) = &self.cancel_document {
+                token.cancel();
+            }
+            Ok(ViewDocument {
+                bytes: vec![],
+                counts: json!({"inserted":0,"deleted":0,"moved":0,"formatted":0}),
+                view: markdown::ReadView {
+                    markdown: "hello".into(),
+                    ..Default::default()
+                },
+            })
+        }
+
+        fn render(
+            &mut self,
+            _bytes: &[u8],
+            pages: &[usize],
+            _dpi: u32,
+        ) -> Result<convert::Rendered> {
+            self.renders.push(pages.to_vec());
+            if let Some(token) = &self.cancel_page {
+                token.cancel();
+            }
+            Ok(convert::Rendered {
+                pdf: None,
+                pngs: pages.iter().map(|_| vec![0]).collect(),
+                report: convert::RenderReport {
+                    page_count: pages.len(),
+                    document_pages: 5,
+                    pages: pages
+                        .iter()
+                        .map(|&number| convert::PageText {
+                            index: number - 1,
+                            number,
+                            text: String::new(),
+                        })
+                        .collect(),
+                    fonts: vec![],
+                },
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_ui_cancel_after_document_stops_reads_and_releases_permit() {
+        let gate = confinement::JobGate::default();
+        let token = CancellationToken::new();
+        let permit = gate.acquire(&token).await.unwrap();
+        let mut source = MemorySource {
+            cancel_document: Some(token.clone()),
+            ..Default::default()
+        };
+        let paths = ["a.docx".into(), "b.docx".into(), "c.docx".into()];
+        let result = {
+            let _worker_permit = permit;
+            compute_view(&mut source, &paths, true, Some(&[1]), 96, &token)
+        };
+        assert_eq!(source.reads, ["a.docx"]);
+        assert!(source.renders.is_empty());
+        assert_eq!(result.unwrap_err().code, "CANCELLED");
+        let next = CancellationToken::new();
+        // Poll once: a leaked permit must fail instead of hanging the test.
+        use std::{
+            future::Future,
+            task::{Context, Poll, Waker},
+        };
+        assert!(matches!(
+            Box::pin(gate.acquire(&next))
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(_))
+        ));
+    }
+
+    #[test]
+    fn mcp_ui_cancel_after_page_stops_rendering_without_result() {
+        let token = CancellationToken::new();
+        let mut source = MemorySource {
+            cancel_page: Some(token.clone()),
+            ..Default::default()
+        };
+        let result = compute_view(
+            &mut source,
+            &["a.docx".into()],
+            false,
+            Some(&[1, 2, 3]),
+            96,
+            &token,
+        );
+        assert_eq!(source.renders, [vec![1]]);
+        assert_eq!(result.unwrap_err().code, "CANCELLED");
+    }
+
     #[test]
     fn mcp_ui_unicode_and_fenced_image_text() {
         let markdown = "Éclair\n```\n[fake]: <data:image/png;base64,eA==>\n```\n[real]: <data:image/png;base64,eA==> title\n";

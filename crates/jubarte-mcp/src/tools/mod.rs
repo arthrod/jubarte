@@ -299,7 +299,7 @@ fn execute(
         return Err(confinement::Error::Cancelled.into());
     }
     if matches!(name, "docx_view" | "docx_preview" | "docx_image") {
-        let result = ui::compute(root, permit, name, args)?;
+        let result = ui::compute(root, permit, name, args, cancel)?;
         if cancel.is_cancelled() {
             return Err(confinement::Error::Cancelled.into());
         }
