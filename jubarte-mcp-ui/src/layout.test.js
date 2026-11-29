@@ -265,6 +265,25 @@ describe("an empty paragraph's page break (#48)", () => {
     }
   }
 
+  // The break-only paragraph p1 carries its break onto p2; when the view hides
+  // p2, the break still survives and lands on the next visible paragraph.
+  for (const [change, inner, mode] of [
+    ["ins", "{--GONE--}", "accepted"],
+    ["del", "{++NEW++}", "original"],
+  ])
+    it(`a page-break-${change} carried onto a paragraph ${mode} hides still breaks the page (CodeRabbit on #134)`, () => {
+      const { composed, container, done } = compose(
+        `${header()}<!-- p0 -->\nFIRST\n\n<!-- p1 page-break-${change} r1 @A -->\n\n<!-- p2 -->\n${inner}\n\n<!-- p3 -->\nLAST\n`,
+        { mode },
+      );
+      try {
+        expect(composed.layout.pages.length).toBe(2);
+        expect(container.textContent).toContain("LAST");
+      } finally {
+        done();
+      }
+    });
+
   it("retains the full page-break attribution when the label is truncated (#134 K141)", () => {
     const tags = Array.from({ length: 20 }, (_, i) => `r${i + 1} @LongAuthorName`).join("; ");
     const { container, done } = compose(

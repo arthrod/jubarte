@@ -170,13 +170,29 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
       });
     }
   }
+  // A break another paragraph carried onto one this view hides still breaks the page:
+  // it lands on the next visible paragraph (CodeRabbit on #134).
+  let carriedBreak = false;
   const make = (node, pos, context = {}) => {
     if (
       node.type.name === "footnote"
         ? allRefs.has(node.attrs.data.identifier) && !visibleRefs.has(node.attrs.data.identifier)
         : nodeHidden(node, mode)
-    )
+    ) {
+      const hidden = node.attrs.data || {};
+      if (
+        node.isTextblock &&
+        (hidden.directives || []).some(
+          (d) =>
+            d.type === "paragraph" &&
+            d.id !== hidden.agentId &&
+            d.properties?.pageBreak &&
+            breakVisible(d.properties, mode),
+        )
+      )
+        carriedBreak = true;
       return;
+    }
     const type = node.type.name,
       data = node.attrs.data || {};
     if (type === "footnote") {
@@ -238,6 +254,8 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
       let current = [];
       let anchor = pos + 1;
       const pageBreaks = paragraphPageBreaks(data);
+      const carried = carriedBreak;
+      carriedBreak = false;
       const markerStyle = data.documentStyle || {},
         markerFont = `${markerStyle.italic ? "italic" : "normal"} ${level || markerStyle.bold ? 700 : 400} ${fontSize}px ${family}`;
       const push = () => {
@@ -249,6 +267,7 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
             manualPageBreakBefore:
               line === 1 &&
               !!(
+                carried ||
                 pageBreaks.some((p) => breakVisible(p, mode)) ||
                 data.pageBreakBefore ||
                 data.documentStyle?.pageBreakBefore
