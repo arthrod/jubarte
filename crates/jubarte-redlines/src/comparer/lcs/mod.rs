@@ -19,7 +19,7 @@
 //! 3. [`process_correlated_hashes`] / `process_correlated_hashes_in_story`
 //!    — pair runs of groups by `pt:CorrelatedSHA1Hash`;
 //! 4. [`find_common_at_beginning_and_end`] — front / back common runs;
-//! 5. [`find_common_end_by_text`] — under Windows Word, whole blocks
+//! 5. `find_common_end_by_text` — under Windows Word, whole blocks
 //!    that end the region and read the same (arthrod/jubarte#156);
 //! 6. [`do_lcs_algorithm`] — paragraph-text LCS with all the C-step guards.
 //!
@@ -277,7 +277,7 @@ pub fn set_after_unids(dom: &mut Dom, unknown: &CorrelatedSequence) {
 /// 3. `process_correlated_hashes_in_story` — pre-correlate runs of
 ///    groups by `pt:CorrelatedSHA1Hash`;
 /// 4. [`find_common_at_beginning_and_end`] — front / back common runs;
-/// 5. [`find_common_end_by_text`] — under Windows Word, the whole blocks
+/// 5. `find_common_end_by_text` — under Windows Word, the whole blocks
 ///    that end the region and read the same (arthrod/jubarte#156);
 /// 6. [`do_lcs_algorithm`] — paragraph-text LCS.
 ///
