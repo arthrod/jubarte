@@ -4,12 +4,21 @@
 
 //! Filesystem integration tests: actual kernel handles, no filesystem mocks.
 
-use jubarte_mcp::confinement::{CancellationToken, Root};
+use jubarte_mcp::confinement::{CancellationToken, JobPermit, Root};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
     path::{Path, PathBuf},
 };
+
+fn permit(root: &Root) -> JobPermit {
+    use std::{future::Future, task::{Context, Poll, Waker}};
+    let token = CancellationToken::new();
+    match Box::pin(root.jobs().acquire(&token)).as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+        Poll::Ready(Ok(permit)) => permit,
+        _ => panic!("test job was not admitted"),
+    }
+}
 
 struct Sandbox {
     _temp: tempfile::TempDir,
@@ -62,14 +71,15 @@ fn mcp_confinement_symlink_swap_after_root_open() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     fs::write(sandbox.root.join("input"), b"safe input").unwrap();
-    assert_eq!(root.read("input").unwrap(), b"safe input");
+    assert_eq!(root.read(&permit, "input").unwrap(), b"safe input");
     // Replace the root pathname after opening the capability. Operations must
     // keep using the original directory, not join/canonicalize the old name.
     let held = sandbox.root.with_file_name("held");
     fs::rename(&sandbox.root, &held).unwrap();
     symlink(&sandbox.outside, &sandbox.root).unwrap();
-    root.publish_new("result", b"new output", &CancellationToken::new())
+    root.publish_new(&permit, "result", b"new output", &CancellationToken::new())
         .unwrap();
     assert_eq!(fs::read(held.join("result")).unwrap(), b"new output");
     assert_eq!(sandbox.digest(), before);
@@ -85,6 +95,7 @@ fn mcp_confinement_traversal_absolute_windows_and_nul() {
     );
     assert_eq!(sandbox.digest(), before);
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     let absolute = sandbox.outside.join("sentinel");
     for path in [
         "../outside/sentinel",
@@ -98,8 +109,8 @@ fn mcp_confinement_traversal_absolute_windows_and_nul() {
         "NUL",
         "file:stream",
     ] {
-        let read = root.read(path);
-        let write = root.publish_new(path, b"attack", &CancellationToken::new());
+        let read = root.read(&permit, path);
+        let write = root.publish_new(&permit, path, b"attack", &CancellationToken::new());
         assert_eq!(sandbox.digest(), before, "outside changed for {path:?}");
         assert!(read.is_err(), "read accepted {path:?}");
         assert!(write.is_err(), "write accepted {path:?}");
@@ -111,22 +122,23 @@ fn mcp_confinement_existing_output_and_input_aliases() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     fs::write(sandbox.root.join("input"), b"input bytes").unwrap();
     fs::create_dir(sandbox.root.join("sub")).unwrap();
     for name in ["input", "./input", "sub/../input", "sub//../input"] {
-        let result = root.publish_new(name, b"replace", &CancellationToken::new());
+        let result = root.publish_new(&permit, name, b"replace", &CancellationToken::new());
         assert_eq!(sandbox.digest(), before);
         assert!(result.is_err(), "overwrote {name}");
-        assert_eq!(root.read("input").unwrap(), b"input bytes");
+        assert_eq!(root.read(&permit, "input").unwrap(), b"input bytes");
     }
-    root.publish_new("sub/new", b"new bytes", &CancellationToken::new())
+    root.publish_new(&permit, "sub/new", b"new bytes", &CancellationToken::new())
         .unwrap();
-    assert_eq!(root.read("sub/new").unwrap(), b"new bytes");
+    assert_eq!(root.read(&permit, "sub/new").unwrap(), b"new bytes");
     assert!(
-        root.publish_new("sub/new", b"replace", &CancellationToken::new())
+        root.publish_new(&permit, "sub/new", b"replace", &CancellationToken::new())
             .is_err()
     );
-    assert_eq!(root.read("sub/new").unwrap(), b"new bytes");
+    assert_eq!(root.read(&permit, "sub/new").unwrap(), b"new bytes");
     assert_eq!(sandbox.digest(), before);
 }
 
@@ -137,17 +149,18 @@ fn mcp_confinement_escaping_file_and_directory_symlinks() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     symlink(sandbox.outside.join("sentinel"), sandbox.root.join("file")).unwrap();
     symlink(&sandbox.outside, sandbox.root.join("dir")).unwrap();
     for path in ["file", "dir/sentinel", "dir/nested/second"] {
-        let read = root.read(path);
-        let write = root.publish_new(path, b"attack", &CancellationToken::new());
+        let read = root.read(&permit, path);
+        let write = root.publish_new(&permit, path, b"attack", &CancellationToken::new());
         assert_eq!(sandbox.digest(), before);
         assert!(read.is_err());
         assert!(write.is_err());
     }
     assert!(
-        root.publish_new("dir/new", b"attack", &CancellationToken::new())
+        root.publish_new(&permit, "dir/new", b"attack", &CancellationToken::new())
             .is_err()
     );
     assert_eq!(sandbox.digest(), before);
@@ -164,13 +177,14 @@ fn mcp_confinement_hard_links_and_symlink_aliases() {
     symlink("input", sandbox.root.join("link")).unwrap();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     assert!(fs::metadata(sandbox.root.join("hard")).unwrap().nlink() > 1);
     for path in ["hard", "alias", "link"] {
-        let result = root.publish_new(path, b"replace", &CancellationToken::new());
+        let result = root.publish_new(&permit, path, b"replace", &CancellationToken::new());
         assert_eq!(sandbox.digest(), before);
         assert!(result.is_err());
     }
-    assert_eq!(root.read("input").unwrap(), b"input bytes");
+    assert_eq!(root.read(&permit, "input").unwrap(), b"input bytes");
 }
 
 #[cfg(unix)]
@@ -179,6 +193,7 @@ fn mcp_confinement_fifo_device_and_directory_are_not_inputs() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     assert!(
         std::process::Command::new("mkfifo")
             .arg(sandbox.root.join("pipe"))
@@ -188,8 +203,8 @@ fn mcp_confinement_fifo_device_and_directory_are_not_inputs() {
     );
     fs::create_dir(sandbox.root.join("directory")).unwrap();
     for path in ["pipe", "directory"] {
-        let read = root.read(path);
-        let write = root.publish_new(path, b"attack", &CancellationToken::new());
+        let read = root.read(&permit, path);
+        let write = root.publish_new(&permit, path, b"attack", &CancellationToken::new());
         assert_eq!(sandbox.digest(), before);
         assert!(read.is_err());
         assert!(write.is_err());
@@ -197,10 +212,11 @@ fn mcp_confinement_fifo_device_and_directory_are_not_inputs() {
     // A real character device, not merely a symlink which could be rejected
     // for a different reason. Never read device bytes.
     let devices = Root::open(Path::new("/dev")).unwrap();
-    assert!(devices.read("null").is_err());
+    let device_permit = self::permit(&devices);
+    assert!(devices.read(&device_permit, "null").is_err());
     assert!(
         devices
-            .publish_new("null", b"attack", &CancellationToken::new())
+            .publish_new(&device_permit, "null", b"attack", &CancellationToken::new())
             .is_err()
     );
     assert_eq!(sandbox.digest(), before);
@@ -212,7 +228,8 @@ fn mcp_confinement_cancelled_edit_publishes_nothing() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
-    let pending = root.prepare_new("cancelled.docx", b"edited bytes").unwrap();
+    let permit = permit(&root);
+    let pending = root.prepare_new(&permit, "cancelled.docx", b"edited bytes").unwrap();
     assert!(!sandbox.root.join("cancelled.docx").exists());
     let token = CancellationToken::new();
     token.cancel();
@@ -224,11 +241,11 @@ fn mcp_confinement_cancelled_edit_publishes_nothing() {
         0,
         "no output or staging remains"
     );
-    root.prepare_new("saved.docx", b"edited bytes")
+    root.prepare_new(&permit, "saved.docx", b"edited bytes")
         .unwrap()
         .commit(&CancellationToken::new())
         .unwrap();
-    assert_eq!(root.read("saved.docx").unwrap(), b"edited bytes");
+    assert_eq!(root.read(&permit, "saved.docx").unwrap(), b"edited bytes");
     assert_eq!(sandbox.digest(), before);
 }
 
@@ -236,17 +253,18 @@ fn mcp_confinement_cancelled_edit_publishes_nothing() {
 fn mcp_confinement_cancelled_nested_output_removes_only_created_parents() {
     let sandbox = Sandbox::new();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     let token = CancellationToken::new();
     token.cancel();
-    let pending = root.prepare_new("cancelled/a/b/out.docx", b"bytes").unwrap();
+    let pending = root.prepare_new(&permit, "cancelled/a/b/out.docx", b"bytes").unwrap();
     assert!(pending.commit(&token).is_err());
     assert_eq!(fs::read_dir(&sandbox.root).unwrap().count(), 0);
     fs::create_dir(sandbox.root.join("existing")).unwrap();
-    drop(root.prepare_new("existing/a/b/out.docx", b"bytes").unwrap());
+    drop(root.prepare_new(&permit, "existing/a/b/out.docx", b"bytes").unwrap());
     assert!(sandbox.root.join("existing").is_dir());
     assert_eq!(fs::read_dir(sandbox.root.join("existing")).unwrap().count(), 0);
-    root.publish_new("existing/a/b/saved", b"bytes", &CancellationToken::new()).unwrap();
-    assert_eq!(root.read("existing/a/b/saved").unwrap(), b"bytes");
+    root.publish_new(&permit, "existing/a/b/saved", b"bytes", &CancellationToken::new()).unwrap();
+    assert_eq!(root.read(&permit, "existing/a/b/saved").unwrap(), b"bytes");
 }
 
 #[cfg(unix)]
@@ -254,7 +272,8 @@ fn mcp_confinement_cancelled_nested_output_removes_only_created_parents() {
 fn mcp_confinement_cancelled_parent_replacement_is_preserved() {
     let sandbox = Sandbox::new();
     let root = Root::open(&sandbox.root).unwrap();
-    let pending = root.prepare_new("new/a/out", b"bytes").unwrap();
+    let permit = permit(&root);
+    let pending = root.prepare_new(&permit, "new/a/out", b"bytes").unwrap();
     fs::rename(sandbox.root.join("new"), sandbox.root.join("owned")).unwrap();
     fs::create_dir(sandbox.root.join("new")).unwrap();
     drop(pending);
@@ -270,7 +289,8 @@ fn mcp_confinement_symlink_swap_between_check_and_commit() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
-    let pending = root.prepare_new("new", b"safe bytes").unwrap();
+    let permit = permit(&root);
+    let pending = root.prepare_new(&permit, "new", b"safe bytes").unwrap();
     symlink(sandbox.outside.join("sentinel"), sandbox.root.join("new")).unwrap();
     let result = pending.commit(&CancellationToken::new());
     assert_eq!(sandbox.digest(), before);
@@ -294,12 +314,13 @@ fn mcp_confinement_parent_swap_after_staging_uses_held_handle() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
-    let pending = root.prepare_new("sub/new", b"safe bytes").unwrap();
+    let permit = permit(&root);
+    let pending = root.prepare_new(&permit, "sub/new", b"safe bytes").unwrap();
     fs::rename(sandbox.root.join("sub"), sandbox.root.join("held")).unwrap();
     symlink(&sandbox.outside, sandbox.root.join("sub")).unwrap();
     pending.commit(&CancellationToken::new()).unwrap();
     assert_eq!(sandbox.digest(), before);
-    assert_eq!(root.read("held/new").unwrap(), b"safe bytes");
+    assert_eq!(root.read(&permit, "held/new").unwrap(), b"safe bytes");
     assert_eq!(fs::read_dir(sandbox.root.join("held")).unwrap().count(), 1);
 }
 
@@ -309,9 +330,10 @@ fn mcp_confinement_cancelled_before_staging_creates_nothing() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     let token = CancellationToken::new();
     token.cancel();
-    let result = root.publish_new("new_dir/cancelled.docx", b"edited bytes", &token);
+    let result = root.publish_new(&permit, "new_dir/cancelled.docx", b"edited bytes", &token);
     assert_eq!(sandbox.digest(), before);
     assert!(matches!(result, Err(Error::Cancelled)));
     assert_eq!(fs::read_dir(&sandbox.root).unwrap().count(), 0);
@@ -323,7 +345,8 @@ fn mcp_confinement_cleanup_never_deletes_a_substituted_directory() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
-    let pending = root.prepare_new("new", b"bytes").unwrap();
+    let permit = permit(&root);
+    let pending = root.prepare_new(&permit, "new", b"bytes").unwrap();
     let scratch = fs::read_dir(&sandbox.root)
         .unwrap()
         .map(Result::unwrap)
@@ -344,7 +367,8 @@ fn mcp_confinement_cleanup_never_deletes_a_substituted_directory() {
 fn mcp_confinement_cleanup_preserves_foreign_empty_directory() {
     let sandbox = Sandbox::new();
     let root = Root::open(&sandbox.root).unwrap();
-    let pending = root.prepare_new("new", b"bytes").unwrap();
+    let permit = permit(&root);
+    let pending = root.prepare_new(&permit, "new", b"bytes").unwrap();
     let scratch = fs::read_dir(&sandbox.root).unwrap().next().unwrap().unwrap().path();
     fs::rename(&scratch, sandbox.root.join("owned-staging")).unwrap();
     fs::create_dir(&scratch).unwrap();
@@ -359,6 +383,7 @@ fn mcp_confinement_input_symlink_swap_never_reads_outside_bytes() {
     let sandbox = Sandbox::new();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     fs::write(sandbox.root.join("input"), b"safe").unwrap();
     let barrier = Barrier::new(2);
     let reads = std::thread::scope(|scope| {
@@ -373,17 +398,17 @@ fn mcp_confinement_input_symlink_swap_never_reads_outside_bytes() {
             }
         });
         barrier.wait();
-        (0..256).map(|_| root.read("input")).collect::<Vec<_>>()
+        (0..256).map(|_| root.read(&permit, "input")).collect::<Vec<_>>()
     });
     assert_eq!(sandbox.digest(), before);
     for bytes in reads.into_iter().flatten() {
         assert_eq!(bytes, b"safe");
     }
     // Deterministic check/open schedule at the public boundary as well.
-    assert_eq!(root.read("input").unwrap(), b"safe");
+    assert_eq!(root.read(&permit, "input").unwrap(), b"safe");
     fs::remove_file(sandbox.root.join("input")).unwrap();
     symlink(sandbox.outside.join("sentinel"), sandbox.root.join("input")).unwrap();
-    assert!(root.read("input").is_err());
+    assert!(root.read(&permit, "input").is_err());
     assert_eq!(sandbox.digest(), before);
 }
 
@@ -437,11 +462,12 @@ fn mcp_confinement_startup_sweeps_only_stale_private_staging() {
     let foreign = sandbox.root.join(".jubarte-not-our-staging.partial");
     fs::create_dir(&foreign).unwrap();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     assert!(!stale.exists(), "stale unpublished bytes survive startup");
     assert_eq!(fs::read(future.join("bytes")).unwrap(), b"active");
     assert!(foreign.is_dir());
-    assert!(root.read(".jubarte-ffffffffffffffffffffffffffffffff.partial/bytes").is_err());
-    assert!(root.prepare_new(".jubarte-ffffffffffffffffffffffffffffffff.partial/out", b"x").is_err());
+    assert!(root.read(&permit, ".jubarte-ffffffffffffffffffffffffffffffff.partial/bytes").is_err());
+    assert!(root.prepare_new(&permit, ".jubarte-ffffffffffffffffffffffffffffffff.partial/out", b"x").is_err());
 }
 
 #[cfg(unix)]
@@ -457,9 +483,10 @@ fn mcp_confinement_staging_is_private_and_sweep_never_follows_links() {
     symlink(&external, sandbox.root.join(name)).unwrap();
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     assert_eq!(sandbox.digest(), before);
     assert!(sandbox.root.join(name).symlink_metadata().unwrap().is_symlink());
-    let pending = root.prepare_new("new/out", b"private").unwrap();
+    let pending = root.prepare_new(&permit, "new/out", b"private").unwrap();
     let scratch = fs::read_dir(sandbox.root.join("new")).unwrap().next().unwrap().unwrap().path();
     assert_eq!(fs::metadata(&scratch).unwrap().permissions().mode() & 0o777, 0o700);
     assert_eq!(fs::metadata(scratch.join("bytes")).unwrap().permissions().mode() & 0o777, 0o600);
@@ -470,9 +497,10 @@ fn mcp_confinement_staging_is_private_and_sweep_never_follows_links() {
 fn mcp_confinement_read_rejects_oversized_input() {
     let sandbox = Sandbox::new();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     let file = fs::File::create(sandbox.root.join("large.docx")).unwrap();
     file.set_len(jubarte_mcp::confinement::MAX_INPUT_BYTES + 1).unwrap();
-    let error = root.read("large.docx").err().expect("oversized input admitted");
+    let error = root.read(&permit, "large.docx").err().expect("oversized input admitted");
     assert!(error.to_string().starts_with("INPUT_TOO_LARGE:"));
     assert!(matches!(error, jubarte_mcp::confinement::Error::InputTooLarge));
 }
@@ -481,15 +509,29 @@ fn mcp_confinement_read_rejects_oversized_input() {
 fn mcp_confinement_read_accepts_ordinary_host_names() {
     let sandbox = Sandbox::new();
     let root = Root::open(&sandbox.root).unwrap();
+    let permit = permit(&root);
     for name in ["Q3 report (final).docx", "100%.docx", "合同 résumé.docx"] {
         fs::write(sandbox.root.join(name), name).unwrap();
-        assert_eq!(root.read(name).unwrap(), name.as_bytes());
+        assert_eq!(root.read(&permit, name).unwrap(), name.as_bytes());
     }
     #[cfg(unix)]
     {
         let name = "Report: Q3.docx";
         fs::write(sandbox.root.join(name), b"report").unwrap();
-        assert_eq!(root.read(name).unwrap(), b"report");
+        assert_eq!(root.read(&permit, name).unwrap(), b"report");
     }
-    assert!(root.prepare_new("new%.docx", b"export").is_err());
+    assert!(root.prepare_new(&permit, "new%.docx", b"export").is_err());
+}
+
+#[test]
+fn mcp_confinement_permit_cannot_authorize_another_root() {
+    let sandbox = Sandbox::new();
+    let root = Root::open(&sandbox.root).unwrap();
+    let other = Root::open(&sandbox.outside).unwrap();
+    let permit = permit(&other);
+    fs::write(sandbox.root.join("input"), b"input").unwrap();
+    assert!(root.read(&permit, "input").is_err());
+    assert!(root.prepare_new(&permit, "out", b"bytes").is_err());
+    assert!(root.publish_new(&permit, "out", b"bytes", &CancellationToken::new()).is_err());
+    assert!(!sandbox.root.join("out").exists());
 }

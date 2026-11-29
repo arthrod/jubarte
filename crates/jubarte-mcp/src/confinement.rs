@@ -27,6 +27,20 @@ fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>, Error> {
 /// An open directory capability, never an ambient pathname at request time.
 /// Outputs must be new: existing input aliases, including hard links with
 /// nlink > 1, are refused by the atomic no-clobber installation.
+///
+/// I/O requires admission; bypassing the gate must not compile.
+/// ```compile_fail
+/// use jubarte_mcp::confinement::Root;
+/// fn bypass(root: &Root) { let _ = root.read("input.docx"); }
+/// ```
+/// ```compile_fail
+/// use jubarte_mcp::confinement::Root;
+/// fn bypass(root: &Root) { let _ = root.prepare_new("out.docx", b"bytes"); }
+/// ```
+/// ```compile_fail
+/// use jubarte_mcp::confinement::{Root, CancellationToken};
+/// fn bypass(root: &Root) { let _ = root.publish_new("out.docx", b"bytes", &CancellationToken::new()); }
+/// ```
 pub struct Root {
     output: OutputRoot,
     jobs: JobGate,
@@ -52,7 +66,8 @@ impl Root {
     }
 
     /// Read regular input bytes without reopening the root by pathname.
-    pub fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
+    pub fn read(&self, permit: &JobPermit, path: &str) -> Result<Vec<u8>, Error> {
+        self.check_permit(permit)?;
         refuse_private_path(path).map_err(Error::Io)?;
         OutputRoot::validate_read_path(Path::new(path)).map_err(Error::Io)?;
         let file = self.output.open_regular(Path::new(path)).map_err(Error::Io)?;
@@ -71,6 +86,7 @@ impl Root {
     /// and immediately before commit. Errors retain partial-publication details.
     pub fn publish_new(
         &self,
+        permit: &JobPermit,
         path: &str,
         bytes: &[u8],
         cancel: &CancellationToken,
@@ -78,7 +94,7 @@ impl Root {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        self.prepare_new(path, bytes)?.commit(cancel)
+        self.prepare_new(permit, path, bytes)?.commit(cancel)
     }
 }
 
@@ -181,11 +197,21 @@ impl JobGate {
 }
 
 /// A verified, unpublished output. Dropping it removes private staging.
-pub struct PendingOutput {
+/// The permit must remain alive until commit or abandonment.
+/// ```compile_fail
+/// use jubarte_mcp::confinement::{Root, JobPermit, CancellationToken};
+/// fn release_early(root: &Root, permit: JobPermit) {
+///     let pending = root.prepare_new(&permit, "out", b"bytes").unwrap();
+///     drop(permit);
+///     let _ = pending.commit(&CancellationToken::new());
+/// }
+/// ```
+pub struct PendingOutput<'permit> {
     staged: StagedFile,
+    _permit: &'permit JobPermit,
 }
 
-impl PendingOutput {
+impl PendingOutput<'_> {
     /// Check cancellation immediately before the atomic no-clobber commit.
     /// Cancellation racing with the commit after this check cannot undo it.
     pub fn commit(self, cancel: &CancellationToken) -> Result<PublishReport, Error> {
@@ -197,15 +223,23 @@ impl PendingOutput {
 }
 
 impl Root {
+    fn check_permit(&self, permit: &JobPermit) -> Result<(), Error> {
+        if !Arc::ptr_eq(&self.jobs.running, permit._running.semaphore()) {
+            return Err(Error::Io(io::Error::new(io::ErrorKind::InvalidInput, "permit belongs to another root")));
+        }
+        Ok(())
+    }
+
     /// Stage new output bytes without publishing them. The output must not
     /// exist: this also rejects every existing input alias, including hard links.
-    pub fn prepare_new(&self, path: &str, bytes: &[u8]) -> Result<PendingOutput, Error> {
+    pub fn prepare_new<'permit>(&self, permit: &'permit JobPermit, path: &str, bytes: &[u8]) -> Result<PendingOutput<'permit>, Error> {
+        self.check_permit(permit)?;
         validate_path(path).map_err(Error::Io)?;
         let staged = self
             .output
             .prepare_new(Path::new(path), bytes)
             .map_err(Error::Io)?;
-        Ok(PendingOutput { staged })
+        Ok(PendingOutput { staged, _permit: permit })
     }
 }
 

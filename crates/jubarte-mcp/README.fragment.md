@@ -30,10 +30,12 @@ portable UTF-8 relative names: traversal, absolute/Windows paths, NULs and
 reserved device names are refused. Capability resolution prevents symlinks
 from escaping the root; regular in-root hard links remain readable.
 
-`publish_new(path, bytes, &context.ct)` stages verified bytes and checks the
+`publish_new(&permit, path, bytes, &context.ct)` stages verified bytes and checks the
 rmcp request cancellation token before staging and immediately before commit.
 For separate computation/staging/commit phases, use `prepare_new` and then
-`PendingOutput::commit(&context.ct)`. Dropping the pending output cleans up
+`PendingOutput::commit(&context.ct)`. Both `read` and `prepare_new` also require
+`&JobPermit` from this root's gate; a pending output borrows it until commit or
+drop. A permit from another root is refused. Dropping the pending output cleans up
 staging best effort. Existing destinations are always refused, including
 input aliases, symlinks and files with multiple hard links. Atomic no-clobber
 installation also refuses a destination created after staging. Publication
