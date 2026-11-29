@@ -87,3 +87,32 @@ Results on 2026-11-29 against the Rust server, after codex's review (which found
   to Single.
 - Take a screenshot per state in `responsive.e2e.mjs` (`JUBARTE_E2E_SHOTS`),
   so a reviewer can see what the measurer measured.
+
+## Where the work stands (2026-11-29, session stopped on request)
+
+Stack #308 (`gh stack`), arthrod/jubarte, top three layers from this session:
+
+| PR | Branch | Commit(s) | What |
+| --- | --- | --- | --- |
+| #315 | `skill/review3` | `15f08ee63`, `3b5fc205f`, `babfeacc5` | Review round 3 on #294: Type-Safety check (`pnpm typecheck`, pyrefly), cargo-deny, Sonar S8541/S8544 |
+| #316 | `skill/card-fit` | `35fbfdc34` | The card fits its frame (#314), this handoff |
+| #317 | `skill/review4` | `896f19114` | `check_skill_package.py` refuses a record whose mode contradicts its name |
+| #318 | `skill/card-review` | `dbe9e6f23` | Codex's review of #316: wrapped rows align, shrunken pages refused, long names wrap |
+
+Not done yet:
+
+- **CI on #318 was not watched to the end.** When stopped: 13 pass, 15 pending,
+  2 fail. Both failures are expected, not code: `commits are signed off` (DCO is
+  red on every PR; never sign off for Arthur) and `CodSpeed Macro Runners`
+  (runner prerequisite). Check the pending ones: `gh pr checks 318 --repo arthrod/jubarte`.
+- **CodeRabbit re-review** was requested on #315–#318 (`@coderabbitai review`);
+  its new comments, if any, still need a verdict and a reply each, one at a time.
+- **Codex's findings are posted on #314 only** (with `dbe9e6f23`). They still
+  need a reply on #316.
+- Owner-only: landing 0.21.0 on jandira-tech (`land/<date>`, Arthur's go-ahead),
+  the MCP Registry variables, the first crates.io publish of `jubarte-mcp`,
+  OpenAI allow-listing, posting the launch kit.
+
+Scratch for this work (gitignored): `.scratch/card-responsive/` (`rebuild.sh`,
+review logs under `review/`, PR bodies `pr31*.md`, screenshots) and
+`.scratch/card-check/mcp.sh` (the Rust-server wrapper for `JUBARTE_MCP`).
