@@ -60,7 +60,7 @@ class GeminiExtension(unittest.TestCase):
 
     def test_context_file_and_skill_exist(self) -> None:
         self.assertTrue((ROOT / self.data["contextFileName"]).is_file())
-        self.assertTrue((ROOT / "skills" / "jubarte-documents" / "SKILL.md").is_file())
+        self.assertTrue((ROOT / "skills" / "jubarte" / "SKILL.md").is_file())
 
 
 if __name__ == "__main__":

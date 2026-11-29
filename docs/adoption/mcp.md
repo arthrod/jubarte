@@ -165,8 +165,8 @@ Shape checked against the Codex MCP documentation on 2026-10-02.
 
 The repository is a Gemini CLI extension: `gemini-extension.json` at its root
 starts `jubarte-mcp` with `--root ${workspacePath}`, `GEMINI.md` is the
-context file, and `skills/jubarte-documents/SKILL.md` is loaded as the
-`jubarte-documents` skill.
+context file, and `skills/jubarte/SKILL.md` is loaded as the
+`jubarte` skill.
 
 ```sh
 gemini extensions install https://github.com/jandira-tech/jubarte
