@@ -409,7 +409,6 @@ let columns = [main];
 let paths = [];
 let count = 1;
 let swapped = false;
-let input;
 
 function resetColumns() {
   for (const pane of columns) if (pane !== main) {
@@ -460,11 +459,10 @@ $("view-swap").onclick = () => setLayout(count, !swapped);
 
 app.ontoolinput = (params) => {
   resetColumns();
-  input = params?.arguments;
   main.onInput(params);
 };
 app.ontoolresult = (callResult) => {
-  const candidates = callResult?.structuredContent?.paths ?? input?.paths;
+  const candidates = callResult?.structuredContent?.paths;
   if (!callResult?.isError && !pickFiles(callResult) && Array.isArray(candidates) &&
       candidates.length >= 1 && candidates.length <= 3 && candidates.every(p => typeof p === "string" && p)) {
     resetColumns();

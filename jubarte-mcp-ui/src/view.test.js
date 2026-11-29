@@ -426,6 +426,16 @@ describe("three document columns (#273)", () => {
     expect($("view-2").disabled).toBe(true);
     expect($("view-3").disabled).toBe(true);
   });
+  // Review of #292 (gitar-bot): only a result's own paths open columns;
+  // the call's input is no evidence that the server accepted them.
+  it("opens no columns from the input alone", async () => {
+    host.app.ontoolinput({ arguments: { paths } });
+    host.app.ontoolresult({ content: [{ type: "text", text: "no structured result" }] });
+    await settle();
+    expect(host.pending.filter(p => p.request.name === "docx_preview")).toEqual([]);
+    expect(columns().length).toBe(1);
+    expect($("view-2").disabled).toBe(true);
+  });
   it("binds each column's picture loader to its own preview and view", async () => {
     host.app.ontoolinput({ arguments: { paths } });
     host.app.ontoolresult({ structuredContent: { paths } });
