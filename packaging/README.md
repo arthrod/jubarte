@@ -56,7 +56,7 @@ contain no bundled executable and are not installable binary releases.
 | --- | --- | --- |
 | Agent Skills | `jubarte-skill[-slim]-VERSION-TARGET.zip`, root `jubarte/` | Skill invokes `bin/jubarte[.exe]` directly. |
 | stdio MCP | The extracted executable | `bin/jubarte mcp --root /absolute/documents`; newline JSON-RPC. |
-| Claude Code | Staged wrapper root `.claude-plugin/plugin.json` and `skills/jubarte/` | `${CLAUDE_PLUGIN_ROOT}/skills/jubarte/bin/jubarte[.exe] mcp --root ${CLAUDE_PROJECT_DIR}`. |
+| Claude Code | Staged wrapper root `.claude-plugin/plugin.json` and `skills/jubarte/` | `${CLAUDE_PLUGIN_ROOT}/skills/jubarte/bin/jubarte[.exe] mcp --root ${user_config.root}`. |
 | Claude marketplace | `.claude-plugin/marketplace.json` | Ten explicit archive sources, `jubarte-plugin-VARIANT-VERSION-TARGET.zip`; release supplies archives and SHA-256 values. |
 | Claude Desktop / MCPB | `jubarte-VARIANT-VERSION-TARGET.mcpb` | Schema 0.4, `server.type=binary`, OS override, required directory `user_config.root`. |
 | Gemini CLI | Wrapper `gemini-extension.json`, `GEMINI.md`, `skills/jubarte/` | `${extensionPath}` native binary, `${workspacePath}` root. |
@@ -124,3 +124,20 @@ Registry publishing, Smithery upload, and skills.sh / agentskills listings
 are release-time work. A valid package does not imply an accepted listing.
 The Claude directory-profile icon advice is also separate from strict plugin
 schema validation. No public listing or network access occurs in L7.
+
+
+## Claude Code document folder
+
+Claude Code 2.1.332's installed plugin schema documents top-level `userConfig`
+and `${user_config.KEY}` in MCP/LSP server configuration. Its directory
+field requires `type`, `title` and `description`, with `required: true`
+to reject an empty setting. Generated plugins request the document folder
+at enable time; configure it through `/plugin manage`. The root must be an
+existing absolute directory. Strict validation passes on the staged plugin.
+
+The older `${CLAUDE_PROJECT_DIR}` fallback depends on host project context
+and may remain literal when that context is unavailable. It is no longer
+used in generated plugins. Hosts without the documented user configuration
+support must configure the native server directly with
+`jubarte mcp --root /absolute/documents`. Schema validation is not evidence
+of an interactive marketplace installation.

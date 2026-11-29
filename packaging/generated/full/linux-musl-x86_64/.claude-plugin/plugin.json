@@ -13,6 +13,14 @@
     "word",
     "redline"
   ],
+  "userConfig": {
+    "root": {
+      "type": "directory",
+      "title": "Document folder",
+      "description": "Absolute folder Jubarte may read and write.",
+      "required": true
+    }
+  },
   "skills": "./skills/",
   "mcpServers": {
     "jubarte": {
@@ -20,7 +28,7 @@
       "args": [
         "mcp",
         "--root",
-        "${CLAUDE_PROJECT_DIR}"
+        "${user_config.root}"
       ]
     }
   }

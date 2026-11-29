@@ -31,7 +31,7 @@ def test_market_launches_are_native_and_target_specific(target, variant):
     plugin = json.loads(outputs[prefix + ".claude-plugin/plugin.json"])
     assert plugin["skills"] == "./skills/"
     assert plugin["mcpServers"]["jubarte"]["command"] == "${CLAUDE_PLUGIN_ROOT}/skills/jubarte/bin/" + executable
-    assert plugin["mcpServers"]["jubarte"]["args"] == ["mcp", "--root", "${CLAUDE_PROJECT_DIR}"]
+    assert plugin["mcpServers"]["jubarte"]["args"] == ["mcp", "--root", "${user_config.root}"]
     gemini = json.loads(outputs[prefix + "gemini-extension.json"])
     assert gemini["mcpServers"]["jubarte"]["command"] == "${extensionPath}/skills/jubarte/bin/" + executable
     assert gemini["mcpServers"]["jubarte"]["args"] == ["mcp", "--root", "${workspacePath}"]
@@ -85,3 +85,14 @@ def test_integration_generator_detects_missing_changed_and_stale_outputs(tmp_pat
     assert main(args) == 0
     (tmp_path / "packaging/generated/stale.json").write_text("{}")
     assert main([*args, "--check"]) == 1
+
+
+def test_claude_root_is_required_user_config_not_conditional_project_variable():
+    for path, data in generate("1.2.3").items():
+        if path.endswith("/plugin.json") and ".claude-plugin" in path:
+            plugin = json.loads(data)
+            assert plugin["mcpServers"]["jubarte"]["args"] == ["mcp", "--root", "${user_config.root}"]
+            root = plugin["userConfig"]["root"]
+            assert root["type"] == "directory"
+            assert root["required"] is True
+            assert root["title"] and root["description"]

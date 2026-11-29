@@ -58,11 +58,19 @@ def manifests(version: str, target: str, variant: str) -> dict[str, bytes]:
     claude = {
         **metadata,
         "name": name.replace("_", "-"),
+        "userConfig": {
+            "root": {
+                "type": "directory",
+                "title": "Document folder",
+                "description": "Absolute folder Jubarte may read and write.",
+                "required": True,
+            }
+        },
         "skills": "./skills/",
         "mcpServers": {
             "jubarte": {
                 "command": "${CLAUDE_PLUGIN_ROOT}/" + binary,
-                "args": ["mcp", "--root", "${CLAUDE_PROJECT_DIR}"],
+                "args": ["mcp", "--root", "${user_config.root}"],
             }
         },
     }
