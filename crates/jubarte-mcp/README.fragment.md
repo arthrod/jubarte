@@ -17,8 +17,8 @@ protocol `2026-07-28` with per-request metadata, and legacy `initialize` using
 `2025-11-25`. Standard output contains only newline-delimited JSON-RPC; closing
 standard input shuts down the server.
 
-The adapter exposes the document tools below and empty resource catalogs, with
-no prompts. Skills and UI resources belong to subsequent layers. It calls only
+The adapter exposes the document tools below, the embedded Jubarte skill and
+the MCP Apps document card, with no prompts. It calls only
 engine libraries, never `jubarte-cli`, child processes, or network services.
 
 ## Document tools (Layer 4)
@@ -206,3 +206,23 @@ Run the layer's acceptance tests with:
 ```sh
 NEXTEST_TEST_THREADS=4 cargo nextest run --offline --features mcp --test it_mcp -E 'test(mcp_)'
 ```
+
+## Document card
+
+`docx_view` takes `path` or `paths` (one to three root-relative paths, mutually
+exclusive). Omitting both lists documents. Each shown document contributes the
+same markup as `docx_read` to the model-visible text content. The card displays
+independent Tracked/Original/Accepted views in up to three columns; Single keeps
+the last path, and Swap changes the companion order. It requests fullscreen for
+multiple columns and stacks them in narrow hosts.
+
+Opt into PNG content blocks with `pages: [1]` (one to three 1-based pages from
+each document) and optional `dpi` (1–150, default 96). The renderer uses
+`RevisionStyle::Word` directly, writes no files and starts no subprocesses.
+Markup across documents is limited to 2 MiB and the serialized result to 8 MiB
+(`TOO_LARGE`). Invalid/missing pages return `INVALID_ARGUMENT`. Missing fonts
+preserve markup and report `render_error.code: FONT_UNAVAILABLE` for the affected
+document, with no PNGs. Omit `pages` for a text-only response.
+
+The app-only `docx_preview` and `docx_image` helpers read each column's projection
+and pictures. Pictures carry that column's path, view and source hash.

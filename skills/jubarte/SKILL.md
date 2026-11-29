@@ -32,12 +32,18 @@ legacy `.doc` is converted to `.docx` first (see
    `docx_reject`, `docx_changes`, `docx_comments_list`, `docx_comments`,
    `docx_validate`,
    `docx_convert`, `docx_diff`, `docx_scrub`, `docx_capabilities`,
-   `docx_doctor`. Each tool's input schema (from `tools/list`) is
+   `docx_doctor`, `docx_view`. Each tool's input schema (from `tools/list`) is
    authoritative; where a name below differs, the schema wins. Path
    arguments are relative to the server's `--root`. For example, reading
    one paragraph is the `docx_read` tool with
    `{"file": "contract.docx", "range": "p12"}` (exact fields per the
-   live schema). The reference files below are read from the same server
+   live schema). Show one document with `docx_view {"path":"contract.docx"}`
+   or compare up to three with `{"paths":["original.docx","revised.docx","redline.docx"]}`.
+   Its text content includes the same markup as `docx_read`. PNGs are opt-in:
+   add `"pages":[1],"dpi":96` to render selected pages with Word revision styling.
+   The card has Single/2/3-column and Swap controls, with a view switch in each
+   column. See [the tool catalog](references/commands.md#mcp-tool-catalog) for limits.
+   The reference files below are read from the same server
    (`skill://jubarte/references/commands.md`,
    `skill://jubarte/references/edit-plans.md`,
    `skill://jubarte/references/markdown-dialect.md`,
