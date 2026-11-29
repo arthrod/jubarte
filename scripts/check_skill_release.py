@@ -18,8 +18,8 @@ import zipfile
 from check_skill_package import (
     Entry, FULL_ARCHIVE_BOUND, archive_content, archive_entries, check_entries, check_tree,
 )
-from gen_market_manifests import TARGETS, VARIANTS, encode, generate, manifests, row_names, record_name
-from package_skill import check_binary
+from gen_market_manifests import ROOT, TARGETS, VARIANTS, encode, generate, manifests, row_names, record_name
+from package_skill import check_binary, package_files
 
 
 def artifact_names(version: str) -> set[str]:
@@ -57,6 +57,9 @@ def checked_skill(path: Path, variant: str, target: str) -> tuple[dict, dict[str
         entries = archive_entries(archive, variant)
     check_entries(entries, variant)  # Preflight BEFORE extraction: duplicates, paths, budgets.
     files = {e.name: e.content for e in entries if e.kind == 'file'}
+    expected = set(package_files(ROOT, target, b''))
+    if {e.name for e in entries} != expected or any(e.kind != 'file' for e in entries):
+        raise ValueError(f"skill inventory differs from packager: {path.name}")
     binary = 'bin/' + TARGETS[target]['exe']
     if binary not in files:
         raise ValueError(f"missing binary for target {target}")

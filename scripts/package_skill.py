@@ -117,6 +117,24 @@ def stage_wrapper(
         staging.rename(folder)
 
 
+def package_files(root: Path, target: str, binary_data: bytes) -> dict[str, bytes]:
+    """The exact payload inventory, shared with the release gate."""
+    row = TARGETS[target]
+    skill = root / "skills/jubarte"
+    inventory = tree_entries(skill)
+    check_entries(inventory, "full")
+    files = {entry.name: (skill / entry.name).read_bytes() for entry in inventory if entry.kind == "file"}
+    if "SKILL.md" not in files or any(name != "SKILL.md" and not name.startswith("references/") for name in files):
+        raise ValueError("skill source must contain SKILL.md and references only")
+    files["bin/" + row["exe"]] = binary_data
+    for name in ["LICENSE", "NOTICE"]:
+        files[name] = (root / name).read_bytes()
+    # The crate notice points to the embedded gzip with its complete UI notices.
+    # Use the engine aggregator without reading Python or UI sources.
+    files["THIRD_PARTY_NOTICES.md"] = bundle(root).encode()
+    return files
+
+
 def package(
     root: Path,
     variant: str,
@@ -129,23 +147,11 @@ def package(
     version = version_at(root)
     if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
         raise ValueError("unsafe version")
-    row = TARGETS[target]
-    skill = root / "skills/jubarte"
-    inventory = tree_entries(skill)
-    check_entries(inventory, "full")
-    files = {entry.name: (skill / entry.name).read_bytes() for entry in inventory if entry.kind == "file"}
-    if "SKILL.md" not in files or any(name != "SKILL.md" and not name.startswith("references/") for name in files):
-        raise ValueError("skill source must contain SKILL.md and references only")
     if binary.is_symlink() or not binary.is_file():
         raise ValueError("binary must be a regular file, not a symlink")
     binary_data = binary.read_bytes()
     check_binary(binary_data, target)
-    files["bin/" + row["exe"]] = binary_data
-    for name in ["LICENSE", "NOTICE"]:
-        files[name] = (root / name).read_bytes()
-    # The crate notice points to the embedded gzip with its complete UI notices.
-    # Use the engine aggregator without reading Python or UI sources.
-    files["THIRD_PARTY_NOTICES.md"] = bundle(root).encode()
+    files = package_files(root, target, binary_data)
     check_entries([Entry(name, len(data), content=data) for name, data in files.items()], variant)
     output.mkdir(parents=True, exist_ok=True)
     archive = output / row_names(version, variant, target)[0]

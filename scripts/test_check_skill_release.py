@@ -152,3 +152,13 @@ def test_integration_only_cli_archives_match_every_self_update_token():
     for token in tokens:
         matching = {name for name in names if token in name}
         assert len(matching) == 1 and matching <= cli, (token, matching)
+
+
+@pytest.mark.parametrize('extra', ['bin/helper', 'references/extra.md'])
+def test_integration_extra_skill_file_refused_even_when_wrappers_agree(dist, tmp_path, extra):
+    rewrite_skill(dist, 'slim', lambda files: files.update({extra: b'extra'}))
+    with pytest.raises(ValueError, match='inventory'):
+        prepare(dist, VERSION)
+    with pytest.raises(ValueError, match='inventory'):
+        check_release(dist, VERSION, tmp_path / 'stage')
+    assert not (tmp_path / 'stage').exists()
