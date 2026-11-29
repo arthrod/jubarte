@@ -565,11 +565,16 @@ export function breakBlockIntoLineDrafts(
             }
             // Jubarte fork: Word breaks after a hyphen between letters (Санкт-|Петербурга), the
             // hyphen ending the line; never before a number (UAX #14 HY × NU) (#137).
+            // A line that holds text already never ends on one letter and the
+            // hyphen ("x-|ray"): the word moves whole (gitar on arthrod/jubarte#140).
+            let letters = 0;
+            while (i - letters - 1 >= offset && isWordChar(piece[i - letters - 1])) letters++;
             if (
               ch === "-" &&
               isWordChar(piece[i - 1]) &&
               isWordChar(piece[i + 1]) &&
-              !/\d/u.test(piece[i + 1] ?? "")
+              !/\d/u.test(piece[i + 1] ?? "") &&
+              (letters >= 2 || (lineWidthUsed === 0 && i - letters === offset))
             ) {
               best = i + 1;
               break;
@@ -647,7 +652,14 @@ export function breakBlockIntoLineDrafts(
             best < piece.length &&
             /^[ \t]*[A-Za-z0-9]$/.test(candidate) &&
             isWordChar(piece[best]);
-          if (splittingWordAfterOneChar) {
+          // A run's first letter and its hyphen ("x-|ray") behind text the line
+          // holds already: the word moves whole (gitar on arthrod/jubarte#140).
+          const splittingHyphenAfterOneChar =
+            lineWidthUsed > 0 &&
+            best < piece.length &&
+            /^[ \t]*[\p{L}\p{N}]-$/u.test(candidate) &&
+            isWordChar(piece[best]);
+          if (splittingWordAfterOneChar || splittingHyphenAfterOneChar) {
             // Avoid "single-character + rest-of-word" breaks (e.g. "c an").
             // Reflow this token on the next line; if it still can't fit there,
             // normal single-character fallback below will handle it.
