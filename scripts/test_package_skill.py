@@ -210,7 +210,11 @@ def test_integration_mcpb_stage_contains_only_desktop_payload_and_user_readme(tm
     assert {p.name for p in desktop.iterdir()} == {"README.md", "manifest.json", "skills"}
     assert (desktop / "skills/jubarte/bin/jubarte").read_bytes() == binary.read_bytes()
     user_readme = (market / "README.md").read_text()
-    assert "/plugin install jubarte-slim-macos-aarch64 --marketplace jandira-tech/jubarte" in user_readme
+    assert "/plugin install jubarte-slim-macos-aarch64@jubarte" in user_readme
+    from gen_market_manifests import ROOT, version_at
+
+    assert f"/plugin marketplace add https://github.com/jandira-tech/jubarte/releases/download/v{version_at(ROOT)}/marketplace.json" in user_readme
+    assert "--marketplace jandira-tech/jubarte" not in user_readme
     assert "jubarte mcp --root" in user_readme
     assert "Layer 8" not in user_readme
     assert "Document folder" in (desktop / "README.md").read_text()
