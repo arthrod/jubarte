@@ -21,6 +21,19 @@ lto = "thin"
 [profile.bench]
 lto = "thin"
 
+# The Agent Skills binaries (jubarte-skill and jubarte-skill-slim, #196):
+# an executable an agent downloads, so size over build time. Everything
+# else is `release`. `panic = "unwind"` is said outright: a render that
+# cannot find a face is an error the caller reads (`FONT_UNAVAILABLE`),
+# never an abort of the agent's process.
+[profile.skill]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+opt-level = "z"
+strip = true
+panic = "unwind"
+
 [workspace.package]
 version = "0.20.0" # the release script bumps this and the "=" pins together
 edition = "2024"
@@ -165,7 +178,7 @@ needless_pass_by_value = "warn"
 workspace = true
 
 [features]
-default = ["cli", "fast-alloc", "self-update"]
+default = ["cli", "fast-alloc", "self-update", "embedded-fonts"]
 mcp = ["cli", "dep:jubarte-mcp", "jubarte-cli/mcp"]
 # The `jubarte` binary's CLI (clap). Library consumers can opt out with
 # `default-features = false` to keep the dependency tree minimal.
@@ -192,6 +205,20 @@ perf-profile = [
 # Default-on for the binary; library consumers use `default-features = false`
 # and get no network code.
 self-update = ["cli", "jubarte-cli/self-update"]
+# The renderer's 16 embedded font programs (Carlito, Liberation Sans, Serif
+# and Mono, #196), forwarded down every layer that carries the renderer.
+# `cli` alone does not turn them on: `--no-default-features --features
+# cli,fast-alloc` is the slim build (add `mcp` once layer 1 lands).
+# Its renders take their faces from the machine
+# (`jubarte doctor` says which it found) and refuse a document it cannot
+# draw with `FONT_UNAVAILABLE`.
+embedded-fonts = [
+    "jubarte-render/embedded-fonts",
+    "jubarte-cli?/embedded-fonts",
+    "jubarte-doc/embedded-fonts",
+    "jubarte-markdown/embedded-fonts",
+    "jubarte-edit/embedded-fonts",
+]
 
 [workspace.dependencies]
 # The workspace's own crates: exact pins, because the layers expose

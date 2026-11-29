@@ -49,6 +49,33 @@ fn build_scripts_are_a_closed_inventory() {
         names.contains(&"constant_time_eq"),
         "constant_time_eq's rustc probe is not in the inventory: {names:?}"
     );
+    // A workspace crate's own build script is named too: in the list, or in
+    // a [[bans.build.bypass]] entry pinned to the script's checksum.
+    let bypassed: Vec<&str> = text
+        .split("[[bans.build.bypass]]")
+        .skip(1)
+        .filter_map(|entry| entry.lines().find_map(|l| l.trim().strip_prefix("name = ")))
+        .filter_map(quoted)
+        .collect();
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&crates).expect("read crates/") {
+        let dir = entry.expect("crate entry").path();
+        if !dir.join("build.rs").is_file() {
+            continue;
+        }
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("crate folder name");
+        if !names.contains(&name) && !bypassed.contains(&name) {
+            missing.push(name.to_owned());
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "workspace crates with a build.rs missing from the inventory: {missing:?}"
+    );
 }
 
 /// Quoted crate names in the `allow-build-scripts` array. Comments are skipped.

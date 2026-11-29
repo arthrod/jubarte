@@ -31,6 +31,10 @@ default = []
 # Layout needs the renderer (plan A4), forwarded down every layer that
 # declares one.
 render = ["dep:jubarte-render", "jubarte-doc/render", "jubarte-markdown/render"]
+# The renderer's 16 embedded font programs (#196), forwarded down: the
+# `render` feature alone lays out with whatever faces the machine has,
+# and refuses a document it cannot draw with `FONT_UNAVAILABLE`.
+embedded-fonts = ["jubarte-render/embedded-fonts"]
 # P0-LAB-01: compiled-out stage counters / coarse timers (capabilities.rs).
 perf-profile = ["jubarte-opc/perf-profile"]
 # The edit plan types' JSON Schema derives, which the plan schema checker

@@ -47,6 +47,7 @@ cli = ["edit", "dep:jubarte-cli"]
 # turn this off for consumers that do not need PDF rendering.
 pdf = [
     "dep:jubarte-render",
+    "jubarte-render/embedded-fonts",
     "jubarte-doc?/render",
     "jubarte-markdown?/render",
     "jubarte-edit?/render",

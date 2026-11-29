@@ -26,6 +26,7 @@ mod convert_font_report;
 mod convert_page_ranges;
 mod convert_revision_dates;
 mod convert_run_format;
+mod doctor;
 mod edit_anchor_candidates;
 mod edit_bookmark_preservation;
 mod edit_comment_ownership;

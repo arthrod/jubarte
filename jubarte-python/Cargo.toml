@@ -58,6 +58,7 @@ cli = ["edit", "dep:jubarte-cli"]
 # update_fields, validate_run and audit_json.
 render = [
     "dep:jubarte-render",
+    "jubarte-render/embedded-fonts",
     "jubarte-doc?/render",
     "jubarte-markdown?/render",
     "jubarte-edit?/render",

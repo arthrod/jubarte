@@ -51,6 +51,7 @@ None is on by default.
 | Feature | What it adds |
 |---|---|
 | `render` | Page-aware reading through `jubarte-render` (and `jubarte-doc/render`): `page_texts`, `with_page_markers`, and page markers taken from the layout. Without it, page markers come from the document's explicit breaks. |
+| `embedded-fonts` | Forwards to `jubarte-render/embedded-fonts`: the 16 embedded font programs the layout draws with when a family is not installed. Without them (and without the family or its open substitute on the machine) a layout is refused with `FONT_UNAVAILABLE`. |
 | `test-support` | Hidden helpers for jubarte's own tests; not a public API. |
 
 ## Example
