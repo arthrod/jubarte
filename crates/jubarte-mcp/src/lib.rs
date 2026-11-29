@@ -34,6 +34,38 @@ struct Server {
 }
 
 impl ServerHandler for Server {
+    async fn list_skills(
+        &self,
+        _: Option<rmcp::model::PaginatedRequestParams>,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ListSkillsResult, rmcp::ErrorData> {
+        Ok(skills::list())
+    }
+
+    async fn get_skill(
+        &self,
+        request: rmcp::model::GetSkillRequestParams,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::GetSkillResult, rmcp::ErrorData> {
+        skills::get(&request.uri)
+    }
+
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        skills::read(&request.uri).map(Into::into)
+    }
+
+    async fn read_resource_directory(
+        &self,
+        request: rmcp::model::ReadResourceDirectoryRequestParams,
+        _: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceDirectoryResult, rmcp::ErrorData> {
+        skills::directory(&request.uri)
+    }
+
     async fn list_tools(
         &self,
         _: Option<rmcp::model::PaginatedRequestParams>,
@@ -69,6 +101,7 @@ impl ServerHandler for Server {
             ServerCapabilities::builder()
                 .enable_tools()
                 .enable_resources()
+                .enable_skills_with_directory_read()
                 .build(),
         )
         .with_server_info(Implementation::new("jubarte", env!("CARGO_PKG_VERSION")))
@@ -143,3 +176,5 @@ pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
 pub mod confinement;
 
 mod tools;
+
+mod skills;

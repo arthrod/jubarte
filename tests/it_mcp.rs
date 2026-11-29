@@ -394,3 +394,6 @@ mod confinement;
 
 #[path = "mcp/tools.rs"]
 mod tools;
+
+#[path = "mcp/skills.rs"]
+mod skills;

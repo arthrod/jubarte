@@ -88,6 +88,37 @@ percent escapes before confinement. Escaping or unreadable images refuse the
 operation; URLs are never fetched. Embedded data/drawing payloads stay in memory.
 
 
+## Embedded skill (Layer 5)
+
+Discovery advertises `io.modelcontextprotocol/skills` with `directoryRead: true`
+and the Resources capability. `skills/list` returns the `jubarte` skill;
+`skills/get` takes `{"uri":"skill://jubarte/SKILL.md"}`. Its description and
+other frontmatter fields come from the packaged `SKILL.md`.
+
+The complete manifest contains `SKILL.md` and every Markdown reference, with
+SHA-256 digests (`sha256:` plus lowercase hex) and byte sizes. `resources/read`
+returns their original UTF-8 text with MIME type `text/markdown`.
+`resources/directory/read` lists direct children of `skill://jubarte` and
+`skill://jubarte/references` (a trailing slash is accepted). Directory entries
+use `inode/directory`; file entries include sizes. Unknown skills, resource
+URIs, and non-directory URIs passed to directory read return `-32602`.
+
+On protocol `2026-07-28` all four responses have `resultType: "complete"`,
+`ttlMs: 300000`, and `cacheScope: "public"`. The same methods work after legacy
+`2025-11-25` initialization; rmcp omits the modern result and cache fields for
+those peers. The manifest contains no executable or `ui://` entry.
+
+The canonical instructions live in `skills/jubarte/` at the repository root.
+Run `python3 scripts/sync_skill.py` after editing them, then
+`python3 scripts/sync_skill.py --check` to verify the crate's byte-identical
+copy at `crates/jubarte-mcp/skill/jubarte/`. Cargo includes that directory and
+`build.rs` in the published package. The build script walks files in sorted
+order, refuses non-Markdown files and symlinks, validates UTF-8, parses YAML
+frontmatter using the already-locked saphyr package, and generates
+`include_bytes!` entries. YAML parsing is a build dependency only.
+The process constructs one immutable catalog on first use; serving it never
+reads the skill from the runtime filesystem.
+
 ## Confinement API (Layer 3)
 
 `confinement::Root` holds `jubarte_edit::publication::OutputRoot` for the
