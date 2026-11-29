@@ -54,6 +54,16 @@ describe("buildSnapshot", () => {
     expect(snapshot.blocks[0].runs[0].font).toContain('"Georgia", "Jubarte Page Serif", serif');
   });
 
+  it("says when an exact twin's Latin subset leaves letters to the system font (CodeAnt on #105)", () => {
+    const latin = buildSnapshot(view("A Calibri paragraph, café and naïve."));
+    expect(latin.notices.filter((n) => /system font/.test(n))).toEqual([]);
+    const result = view("Санкт-Петербург and Αθήνα.");
+    result.metadata.styles.Normal.fontFamily = "Calibri";
+    expect(buildSnapshot(result).notices).toContain(
+      "Calibri is bundled for Latin letters only; its other letters come from the system font, so lines may break where Word's do not.",
+    );
+  });
+
   it("K157: omits an inserted empty paragraph only in the original fallback", () => {
     const result = view("<!-- p0 -->\nBEFORE\n\n<!-- p1 -->\n¶{r3 @A}\n\n<!-- p2 -->\nAFTER");
     for (const mode of ["tracked", "accepted", "original"]) {

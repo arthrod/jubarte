@@ -218,6 +218,11 @@ export function buildSnapshot(result, mode = "tracked", geometry = resolvePageGe
         notices.add(
           `${source} is not bundled; if it is unavailable locally, the card uses ${face.bundled}, whose letters are not the same width, so lines may break where Word's do not.`,
         );
+      // An exact twin is subset to Latin: other letters fall back to the system font.
+      else if (source && /(?=\p{L})\P{Script=Latin}/u.test(node.textContent))
+        notices.add(
+          `${source} is bundled for Latin letters only; its other letters come from the system font, so lines may break where Word's do not.`,
+        );
       const family =
         type === "code_block" && !data.documentStyle?.fontFamily
           ? '"JetBrains Mono", monospace'
