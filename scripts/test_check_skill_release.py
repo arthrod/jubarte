@@ -1,0 +1,130 @@
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+# SPDX-License-Identifier: Apache-2.0
+"""Release gate: pure inventory tests and explicitly filesystem integration tests."""
+import io
+import json
+from pathlib import Path
+import zipfile
+
+import pytest
+from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, version_at
+from package_skill import package, zip_bytes
+from test_package_skill import native_header
+
+from check_skill_release import artifact_names, check_inventory, check_release, prepare, main
+
+VERSION = version_at(ROOT)
+
+
+def test_inventory_requires_every_target_variant_and_kind():
+    names = artifact_names(VERSION)
+    assert len(names) == 30
+    check_inventory([Path(n) for n in names], VERSION)
+    for name in names:
+        with pytest.raises(ValueError, match="missing"):
+            check_inventory([Path(n) for n in names if n != name], VERSION)
+        with pytest.raises(ValueError, match="duplicate"):
+            check_inventory([Path(n) for n in names] + [Path("other") / name], VERSION)
+    with pytest.raises(ValueError, match="unexpected"):
+        check_inventory([Path(n) for n in names] + [Path("jubarte-skill-stale.zip")], VERSION)
+
+
+def bundle(folder):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(folder.rglob("*")):
+            if path.is_file():
+                archive.write(path, path.relative_to(folder).as_posix())
+    return output.getvalue()
+
+
+@pytest.fixture
+def dist(tmp_path):
+    """Filesystem integration fixture; real packaging with synthetic format headers."""
+    output = tmp_path / "dist"
+    for target in TARGETS:
+        binary = tmp_path / target
+        binary.write_bytes(native_header(target))
+        for variant in VARIANTS:
+            market = tmp_path / f"market-{variant}-{target}"
+            desktop = tmp_path / f"desktop-{variant}-{target}"
+            package(ROOT, variant, target, binary, output, market, desktop)
+            (output / f"jubarte-plugin-{variant}-{VERSION}-{target}.zip").write_bytes(bundle(market))
+            (output / f"jubarte-{variant}-{VERSION}-{target}.mcpb").write_bytes(bundle(desktop))
+    return output
+
+
+def test_integration_prepare_hashes_and_gate_then_stage(dist, tmp_path):
+    prepare(dist, VERSION)
+    sizes = check_release(dist, VERSION)
+    assert len(sizes) == 10
+    assert all(s['total'] > 0 for s in sizes.values())
+    assert main([str(dist), "--version", VERSION, "--stage", str(tmp_path / "published")]) == 0
+    assert (tmp_path / "published/server.json").read_bytes() == (dist / "server.json").read_bytes()
+    assert main([str(dist), "--version", VERSION]) == 0
+
+
+@pytest.mark.parametrize("kind", ["server", "marketplace"])
+def test_integration_wrong_hash_is_refused(dist, kind):
+    prepare(dist, VERSION)
+    path = dist / ("server-full-macos-aarch64.json" if kind == "server" else "marketplace.json")
+    data = json.loads(path.read_text())
+    if kind == "server":
+        data['packages'][0]['fileSha256'] = '0' * 64
+    else:
+        data['plugins'][0]['source']['sha256'] = '0' * 64
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="hash|metadata"):
+        check_release(dist, VERSION)
+    assert main([str(dist), "--version", VERSION]) == 1
+
+
+def rewrite_skill(dist, variant, transform):
+    suffix = VARIANTS[variant]['suffix']
+    path = dist / f"jubarte-skill{suffix}-{VERSION}-macos-aarch64.zip"
+    with zipfile.ZipFile(path) as z:
+        files = {n.removeprefix('jubarte/'): z.read(n) for n in z.namelist()}
+    transform(files)
+    path.write_bytes(zip_bytes(files))
+    # Keep both wrappers identical to the changed skill.
+    for name in [f"jubarte-plugin-{variant}-{VERSION}-macos-aarch64.zip", f"jubarte-{variant}-{VERSION}-macos-aarch64.mcpb"]:
+        p = dist / name
+        with zipfile.ZipFile(p) as z:
+            entries = {n: z.read(n) for n in z.namelist() if not n.startswith('skills/jubarte/')}
+        entries.update({'skills/jubarte/' + n: b for n, b in files.items()})
+        with zipfile.ZipFile(p, 'w', zipfile.ZIP_DEFLATED) as z:
+            for n, b in entries.items():
+                z.writestr(n, b)
+
+
+def test_integration_full_over_16_mib_is_accepted_slim_is_refused(dist):
+    def grow(files):
+        files['bin/jubarte'] += bytes(17_000_000)
+    rewrite_skill(dist, 'full', grow)
+    prepare(dist, VERSION)
+    assert check_release(dist, VERSION)['full/macos-aarch64']['total'] > 16_777_216
+    rewrite_skill(dist, 'slim', grow)
+    with pytest.raises(ValueError, match="bytes|budget|total"):
+        prepare(dist, VERSION)
+
+
+def test_integration_wrong_architecture_is_refused_even_with_correct_name(dist):
+    rewrite_skill(dist, 'slim', lambda f: f.update({'bin/jubarte': native_header('macos-x86_64')}))
+    with pytest.raises(ValueError, match="binary.*target"):
+        prepare(dist, VERSION)
+
+
+def test_integration_duplicate_zip_entry_refused_before_extraction(dist):
+    path = dist / f"jubarte-skill-slim-{VERSION}-macos-aarch64.zip"
+    with zipfile.ZipFile(path, 'a') as z, pytest.warns(UserWarning):
+        z.writestr('jubarte/SKILL.md', 'duplicate')
+    with pytest.raises(ValueError, match="duplicate"):
+        prepare(dist, VERSION)
+
+
+def test_integration_mcpb_payload_must_match_skill(dist):
+    path = dist / f"jubarte-slim-{VERSION}-macos-aarch64.mcpb"
+    with zipfile.ZipFile(path, 'w') as z:
+        z.writestr('manifest.json', manifests(VERSION, 'macos-aarch64', 'slim')['manifest.json'])
+    with pytest.raises(ValueError, match="payload"):
+        prepare(dist, VERSION)
