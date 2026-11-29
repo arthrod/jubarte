@@ -279,6 +279,41 @@ fn record_font_resolution(entry: FontReportEntry) {
     });
 }
 
+thread_local! {
+    /// The first catalogue slot the conversion in progress asked for that
+    /// no source fills; the outer `None` when no conversion is in
+    /// progress. See [`with_font_failure`].
+    static FONT_FAILURE: RefCell<Option<Option<FaceId>>> = const { RefCell::new(None) };
+}
+
+/// Run `f`, and say which catalogue slot it first asked for that no
+/// source fills ([`Face::absent`]): the document cannot be drawn, and
+/// the conversion refuses it with `FONT_UNAVAILABLE`. `None` when every
+/// slot it asked for had a face. Restored on drop, so an unwinding
+/// conversion leaves nothing behind for the next one.
+pub(crate) fn with_font_failure<T>(f: impl FnOnce() -> T) -> (T, Option<FaceId>) {
+    FONT_FAILURE.with(|slot| {
+        let mut restore = RestoreOnDrop {
+            slot,
+            prev: Some(slot.replace(Some(None))),
+        };
+        let out = f();
+        let prev = restore.prev.take().flatten();
+        let failed = slot.replace(prev).flatten();
+        (out, failed)
+    })
+}
+
+/// `id` was asked for and no source fills it; the first of a conversion
+/// is the one it reports.
+fn note_unavailable(id: FaceId) {
+    FONT_FAILURE.with(|slot| {
+        if let Some(first @ None) = slot.borrow_mut().as_mut() {
+            *first = Some(id);
+        }
+    });
+}
+
 /// How the conversion resolved the physical face for a run (plan Step
 /// 2f). Determines whether [`FontReportEntry::substituted`] reports a
 /// substitution.
@@ -579,7 +614,7 @@ impl FaceId {
         }
     }
 
-    fn logical_family(self) -> &'static str {
+    pub(crate) fn logical_family(self) -> &'static str {
         match self {
             Self::CarlitoRegular
             | Self::CarlitoBold
@@ -624,7 +659,7 @@ impl FaceId {
         }
     }
 
-    fn is_bold_style(self) -> bool {
+    pub(crate) fn is_bold_style(self) -> bool {
         matches!(
             self,
             Self::CarlitoBold
@@ -652,7 +687,7 @@ impl FaceId {
         )
     }
 
-    fn is_italic_style(self) -> bool {
+    pub(crate) fn is_italic_style(self) -> bool {
         matches!(
             self,
             Self::CarlitoItalic
@@ -1565,9 +1600,78 @@ fn absent_face() -> &'static Face<'static> {
 }
 
 /// The face in force for `id`, else the absent face: a layout that asks
-/// for a slot no source fills measures with it and goes on.
+/// for a slot no source fills measures with it and goes on, and the
+/// conversion reports the first such slot ([`with_font_failure`]).
 fn face_or_absent(id: FaceId) -> &'static Face<'static> {
-    catalogue_face(id).unwrap_or_else(absent_face)
+    catalogue_face(id).unwrap_or_else(|| {
+        note_unavailable(id);
+        absent_face()
+    })
+}
+
+/// The open family that stands in for `id`'s when the machine has neither
+/// the face nor a system file for it: the family of the slot's embedded
+/// program, and the one `jubarte doctor` reports.
+pub(crate) fn open_substitute(id: FaceId) -> &'static str {
+    match id {
+        FaceId::CarlitoRegular
+        | FaceId::CarlitoBold
+        | FaceId::CarlitoItalic
+        | FaceId::CarlitoBoldItalic
+        | FaceId::AptosRegular
+        | FaceId::AptosBold
+        | FaceId::AptosItalic
+        | FaceId::AptosBoldItalic
+        | FaceId::AptosDisplayRegular
+        | FaceId::AptosDisplayBold
+        | FaceId::AptosDisplayItalic
+        | FaceId::AptosDisplayBoldItalic
+        | FaceId::CalibriLightRegular
+        | FaceId::CalibriLightItalic => "Carlito",
+        FaceId::SansRegular
+        | FaceId::SansBold
+        | FaceId::SansItalic
+        | FaceId::SansBoldItalic
+        | FaceId::VerdanaRegular
+        | FaceId::VerdanaBold
+        | FaceId::VerdanaItalic
+        | FaceId::VerdanaBoldItalic
+        | FaceId::Symbol => "Liberation Sans",
+        FaceId::SerifRegular
+        | FaceId::SerifBold
+        | FaceId::SerifItalic
+        | FaceId::SerifBoldItalic
+        | FaceId::CambriaRegular
+        | FaceId::CambriaBold
+        | FaceId::CambriaItalic
+        | FaceId::CambriaBoldItalic
+        | FaceId::GeorgiaRegular
+        | FaceId::GeorgiaBold
+        | FaceId::GeorgiaItalic
+        | FaceId::GeorgiaBoldItalic
+        | FaceId::BookAntiquaRegular
+        | FaceId::BookAntiquaBold
+        | FaceId::BookAntiquaItalic
+        | FaceId::BookAntiquaBoldItalic => "Liberation Serif",
+        FaceId::MonoRegular
+        | FaceId::MonoBold
+        | FaceId::MonoItalic
+        | FaceId::MonoBoldItalic
+        | FaceId::ConsolasRegular
+        | FaceId::ConsolasBold
+        | FaceId::ConsolasItalic
+        | FaceId::ConsolasBoldItalic => "Liberation Mono",
+    }
+}
+
+/// The open substitute for the catalogue slot `family` lands in (see
+/// [`open_substitute`]): what to install when that slot is empty.
+pub(crate) fn open_substitute_for(family: &str) -> &'static str {
+    open_substitute(Fonts::id_from_key(&FaceKey {
+        family: family.to_ascii_lowercase(),
+        bold: false,
+        italic: false,
+    }))
 }
 
 /// Where a catalogue slot's face comes from; the first source that has
@@ -1582,7 +1686,7 @@ fn load_slot(id: FaceId) -> Option<Face<'static>> {
 /// process's sources, whatever this build embeds and whatever this
 /// machine has installed. The catalogue is kept for the process (the
 /// faces borrow it), and in force for `f` only, on this thread.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn with_slot_loader<T>(loader: SlotLoader, f: impl FnOnce() -> T) -> T {
     let injected: &'static Catalogue = Box::leak(Box::new(Catalogue::new(loader)));
     struct Reset;

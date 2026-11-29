@@ -121,3 +121,318 @@ fn the_embedded_programs_are_a_feature_and_a_test_fixture() {
     );
     assert_eq!(font::EMBEDDED_FONTS, cfg!(feature = "embedded-fonts"));
 }
+
+/// A package of `parts` (name, XML), the minimum a conversion opens.
+fn package(parts: &[(&str, &str)]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut buf = Vec::new();
+    {
+        let mut z = zip::ZipWriter::new(Cursor::new(&mut buf));
+        let opt = zip::write::SimpleFileOptions::default();
+        for (name, xml) in parts {
+            z.start_file(*name, opt).unwrap();
+            z.write_all(xml.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    buf
+}
+
+/// A document that paints the way real ones do: plain, bold and italic
+/// runs, a table, a comment (a balloon), a numbered list, East Asian
+/// text, a header with a PAGE field and a footer.
+fn painted_docx() -> Vec<u8> {
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    const R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+    package(&[
+        (
+            "[Content_Types].xml",
+            r#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/><Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdN" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/><Relationship Id="rIdS" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/><Relationship Id="rIdF" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="footer1.xml"/><Relationship Id="rIdC" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            &format!(
+                r#"<?xml version="1.0"?><w:document xmlns:w="{W}" xmlns:r="{R}"><w:body>
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Heading in Cambria</w:t></w:r></w:p>
+<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Bold Arial</w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve"> italic </w:t></w:r><w:r><w:t>研究 multiple scripts</w:t></w:r></w:p>
+<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders><w:top w:val="single"/><w:bottom w:val="single"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>
+<w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Cell A1</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Cell B1</w:t></w:r></w:p></w:tc></w:tr>
+<w:tr><w:tc><w:p><w:r><w:t>F2</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>A longer cell that needs to wrap across lines to measure</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>First numbered item</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Second numbered item</w:t></w:r></w:p>
+<w:p><w:commentRangeStart w:id="0"/><w:r><w:t>A noted phrase</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r></w:p>
+<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+<w:sectPr><w:headerReference w:type="default" r:id="rIdH"/><w:footerReference w:type="default" r:id="rIdF"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>
+</w:body></w:document>"#
+            ),
+        ),
+        (
+            "word/styles.xml",
+            r#"<?xml version="1.0"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="宋体"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:rFonts w:ascii="Cambria" w:hAnsi="Cambria"/><w:b/><w:sz w:val="32"/></w:rPr></w:style></w:styles>"#,
+        ),
+        (
+            "word/numbering.xml",
+            r#"<?xml version="1.0"?><w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:rPr><w:rFonts w:ascii="Courier New" w:hAnsi="Courier New"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#,
+        ),
+        (
+            "word/header1.xml",
+            &format!(
+                r#"<?xml version="1.0"?><w:hdr xmlns:w="{W}"><w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/></w:rPr><w:t>Header </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p></w:hdr>"#
+            ),
+        ),
+        (
+            "word/footer1.xml",
+            &format!(
+                r#"<?xml version="1.0"?><w:ftr xmlns:w="{W}"><w:p><w:r><w:t>Footer text</w:t></w:r></w:p></w:ftr>"#
+            ),
+        ),
+        (
+            "word/comments.xml",
+            &format!(
+                r#"<?xml version="1.0"?><w:comments xmlns:w="{W}"><w:comment w:id="0" w:author="Reviewer" w:date="2026-01-02T03:04:05Z"><w:p><w:r><w:t>A remark on the phrase, long enough to wrap inside its balloon in the margin of the page.</w:t></w:r></w:p></w:comment></w:comments>"#
+            ),
+        ),
+    ])
+}
+
+/// Every way a conversion hands pages to a caller refuses the document
+/// with the same typed error: no PDF, no PNG, no report, no page facts.
+#[test]
+fn a_document_no_source_can_draw_is_refused_before_a_page_is_written() {
+    let docx = painted_docx();
+    // The control: with the embedded faces the same document lays out.
+    assert!(docx_to_pdf(&docx).is_ok());
+    font::with_slot_loader(
+        |_| None,
+        || {
+            for (name, error) in [
+                ("pdf", docx_to_pdf(&docx).err()),
+                (
+                    "report",
+                    docx_render_report(&docx, PdfOptions::default()).err(),
+                ),
+                ("png", docx_to_png(&docx, PdfOptions::default(), 72.0).err()),
+                ("fields", layout_facts(&docx).err()),
+                (
+                    "word style",
+                    docx_to_pdf_with(
+                        &docx,
+                        PdfOptions {
+                            revisions: RevisionStyle::Word,
+                            ..PdfOptions::default()
+                        },
+                    )
+                    .err(),
+                ),
+            ] {
+                let error =
+                    error.unwrap_or_else(|| panic!("{name}: a page was written without a face"));
+                assert!(
+                    matches!(error, ConvertError::FontUnavailable { .. }),
+                    "{name}: {error:?}"
+                );
+                assert!(
+                    error.to_string().starts_with("FONT_UNAVAILABLE: "),
+                    "{name}: {error}"
+                );
+            }
+            let rendered = render(
+                &docx,
+                PdfOptions::default(),
+                RenderRequest {
+                    pdf: true,
+                    png_dpi: Some(72.0),
+                    pages: None,
+                },
+            )
+            .err()
+            .unwrap_or_else(|| panic!("no face, no PDF and no PNG"));
+            assert!(matches!(rendered, ConvertError::FontUnavailable { .. }));
+        },
+    );
+}
+
+/// A one-paragraph document whose every run, paragraph mark and default
+/// is `family`, `bold` and `italic`.
+fn docx_in(family: &str, bold: bool, italic: bool) -> Vec<u8> {
+    let style = format!(
+        r#"<w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:eastAsia="{family}" w:cs="{family}"/>{}{}"#,
+        if bold { "<w:b/>" } else { "" },
+        if italic { "<w:i/>" } else { "" }
+    );
+    let document = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:rPr>{style}</w:rPr></w:pPr><w:r><w:rPr>{style}</w:rPr><w:t>HELLO</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#
+    );
+    package(&[
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#,
+        ),
+        ("word/document.xml", document.as_str()),
+        (
+            "word/styles.xml",
+            &format!(
+                r#"<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr>{style}<w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults></w:styles>"#
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn the_unavailable_error_names_the_family_its_style_and_the_substitute_to_install() {
+    // Families no machine has, each placed in a catalogue slot by its
+    // name's class, so the answer is this test's whatever the host has
+    // installed (a real Calibri would be found on the machine instead).
+    for (family, bold, italic, slot_family, substitute) in [
+        ("Fake Calibri", false, false, "Calibri", "Carlito"),
+        ("Aptos Fake", true, false, "Aptos", "Carlito"),
+        (
+            "Aptos Fake Display",
+            false,
+            true,
+            "Aptos Display",
+            "Carlito",
+        ),
+        ("Fake Arial", true, true, "Arial", "Liberation Sans"),
+        (
+            "Fake Serif",
+            false,
+            true,
+            "Times New Roman",
+            "Liberation Serif",
+        ),
+        (
+            "Fake Courier",
+            true,
+            false,
+            "Courier New",
+            "Liberation Mono",
+        ),
+    ] {
+        let docx = docx_in(family, bold, italic);
+        assert!(docx_to_pdf(&docx).is_ok(), "{family}: the control lays out");
+        font::with_slot_loader(
+            |_| None,
+            || {
+                let error = docx_to_pdf(&docx)
+                    .err()
+                    .unwrap_or_else(|| panic!("{family}: a PDF was written without a face"));
+                assert!(
+                    matches!(
+                        &error,
+                        ConvertError::FontUnavailable {
+                            family: missing,
+                            bold: b,
+                            italic: i,
+                        } if missing == slot_family && *b == bold && *i == italic
+                    ),
+                    "{family}: {error:?}"
+                );
+                assert_eq!(ConvertError::FONT_UNAVAILABLE, "FONT_UNAVAILABLE");
+                let text = error.to_string();
+                let style = match (bold, italic) {
+                    (false, false) => "regular",
+                    (true, false) => "bold",
+                    (false, true) => "italic",
+                    (true, true) => "bold italic",
+                };
+                assert!(
+                    text.starts_with(&format!(
+                        "FONT_UNAVAILABLE: no usable face for {slot_family} ({style})"
+                    )),
+                    "{text}"
+                );
+                assert!(
+                    text.contains(&format!("substitute {substitute},")),
+                    "{text}"
+                );
+                assert!(text.contains("JUBARTE_FONT_DIR"), "{text}");
+            },
+        );
+    }
+}
+
+/// A one-paragraph document whose only family, `family`, is the font it
+/// embeds (an obfuscated `.odttf` of `ttf`).
+fn docx_embedding(family: &str, ttf: &[u8]) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let guid = "{00000000-0000-0000-0000-000000000001}";
+    let key = font_table::parse_font_key(guid).expect("guid");
+    let mut odttf = ttf.to_vec();
+    font_table::deobfuscate_font(&mut odttf, &key);
+    let document = format!(
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:eastAsia="{family}" w:cs="{family}"/></w:rPr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:eastAsia="{family}" w:cs="{family}"/></w:rPr><w:t>HELLO</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#
+    );
+    let font_table = format!(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="{family}"><w:embedRegular r:id="rId1" w:fontKey="{guid}"/></w:font></w:fonts>"#
+    );
+    let mut docx = Vec::new();
+    {
+        let mut z = zip::ZipWriter::new(Cursor::new(&mut docx));
+        let opt = zip::write::SimpleFileOptions::default();
+        for (name, xml) in [
+            (
+                "[Content_Types].xml",
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="odttf" ContentType="application/vnd.openxmlformats-officedocument.obfuscatedFont"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#,
+            ),
+            (
+                "_rels/.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+            ),
+            (
+                "word/_rels/fontTable.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/font" Target="fonts/font1.odttf"/></Relationships>"#,
+            ),
+            ("word/document.xml", document.as_str()),
+            ("word/fontTable.xml", font_table.as_str()),
+        ] {
+            z.start_file(name, opt).unwrap();
+            z.write_all(xml.as_bytes()).unwrap();
+        }
+        z.start_file("word/fonts/font1.odttf", opt).unwrap();
+        z.write_all(&odttf).unwrap();
+        z.finish().unwrap();
+    }
+    docx
+}
+
+#[test]
+fn a_document_that_embeds_its_own_face_renders_without_any_catalogue_face() {
+    // The face a document carries is its own: no catalogue slot is asked
+    // for, so none can be missing. The control names no catalogue family.
+    let docx = docx_embedding("Body Face", FaceId::CarlitoRegular.bytes());
+    let report = docx_render_report(&docx, PdfOptions::default()).expect("convert");
+    assert_eq!(
+        report
+            .fonts
+            .iter()
+            .map(|f| f.requested.as_str())
+            .collect::<Vec<_>>(),
+        ["Body Face"],
+        "{:?}",
+        report.fonts
+    );
+    font::with_slot_loader(
+        |_| None,
+        || {
+            let pdf = docx_to_pdf(&docx).expect("its own face draws it");
+            assert!(pdf.starts_with(b"%PDF"));
+        },
+    );
+}

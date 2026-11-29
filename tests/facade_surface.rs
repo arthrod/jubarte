@@ -247,6 +247,7 @@ use jubarte::convert::CommentPlacement as _;
 use jubarte::convert::ConvertError as _;
 use jubarte::convert::ConvertedPdf as _;
 use jubarte::convert::DiffOptions as _;
+use jubarte::convert::EMBEDDED_FONTS as _;
 use jubarte::convert::FontReportEntry as _;
 use jubarte::convert::FontStep as _;
 use jubarte::convert::MAX_PNG_DPI as _;

@@ -159,6 +159,34 @@ pub enum ConvertError {
         /// The zero-based document page asked for.
         requested: usize,
     },
+    /// No source provides a usable face for a family and style the
+    /// document paints in ([`Self::FONT_UNAVAILABLE`], #196): a build
+    /// without `embedded-fonts` on a machine that has neither the family
+    /// nor its open substitute. Nothing is written.
+    FontUnavailable {
+        /// The family whose face is missing.
+        family: String,
+        /// The style asked for: bold.
+        bold: bool,
+        /// The style asked for: italic.
+        italic: bool,
+    },
+}
+
+impl ConvertError {
+    /// The stable error code agents and bindings see for
+    /// [`ConvertError::FontUnavailable`]: its `Display` starts with it.
+    pub const FONT_UNAVAILABLE: &'static str = "FONT_UNAVAILABLE";
+
+    /// The refusal for catalogue slot `id`, which no source filled: the
+    /// family and style of the slot, and what to install for it.
+    pub(crate) fn font_unavailable(id: FaceId) -> Self {
+        Self::FontUnavailable {
+            family: id.logical_family().to_string(),
+            bold: id.is_bold_style(),
+            italic: id.is_italic_style(),
+        }
+    }
 }
 
 impl fmt::Display for ConvertError {
@@ -182,11 +210,34 @@ impl fmt::Display for ConvertError {
                 "page {} is not among the kept pages (changed pages only)",
                 requested + 1
             ),
+            Self::FontUnavailable {
+                family,
+                bold,
+                italic,
+            } => write!(
+                f,
+                "{}: no usable face for {family} ({}); install it or its open \
+                 substitute {}, or point JUBARTE_FONT_DIR at a folder that holds \
+                 one (jubarte doctor lists what this machine has)",
+                Self::FONT_UNAVAILABLE,
+                style(*bold, *italic),
+                font::open_substitute_for(family),
+            ),
         }
     }
 }
 
 impl std::error::Error for ConvertError {}
+
+/// `regular`, `bold`, `italic` or `bold italic`.
+fn style(bold: bool, italic: bool) -> &'static str {
+    match (bold, italic) {
+        (false, false) => "regular",
+        (true, false) => "bold",
+        (false, true) => "italic",
+        (true, true) => "bold italic",
+    }
+}
 
 thread_local! {
     /// The conversion in progress's `PdfOptions::revisions`.
@@ -220,6 +271,17 @@ fn with_options<T>(options: PdfOptions, f: impl FnOnce() -> T) -> T {
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/with_options_tests.rs"]
 mod with_options_tests;
+
+/// Test support (`test-support`, #196): run `f` with no catalogue face
+/// at all, as in a build without `embedded-fonts` on a machine that has
+/// none of the faces. A render inside then refuses the document with
+/// [`ConvertError::FontUnavailable`], unless it embeds every face it
+/// paints in.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn without_catalogue_fonts<T>(f: impl FnOnce() -> T) -> T {
+    font::with_slot_loader(|_| None, f)
+}
 
 /// `CommentPlacement::End` is in force.
 fn comments_at_end() -> bool {
@@ -255,7 +317,10 @@ pub fn docx_to_pdf(docx: &[u8]) -> Result<Vec<u8>, ConvertError> {
 ///   package;
 /// - [`ConvertError::MissingDocument`] when the package has no main
 ///   document part;
-/// - [`ConvertError::Emit`] when the PDF object assembly fails.
+/// - [`ConvertError::Emit`] when the PDF object assembly fails;
+/// - [`ConvertError::FontUnavailable`] when a family the document paints
+///   in has no face on any source (a build without `embedded-fonts` on a
+///   machine without the family or its open substitute).
 pub fn docx_to_pdf_with(docx: &[u8], options: PdfOptions) -> Result<Vec<u8>, ConvertError> {
     Ok(docx_to_pdf_report(docx, options)?.pdf)
 }
@@ -389,7 +454,11 @@ pub const MAX_PNG_DPI: f32 = 1200.0;
 ///   [`PdfOptions::changed_only`] dropped;
 /// - [`ConvertError::PageOutOfRange`] when `request.pages` names a page
 ///   past the document's last;
-/// - [`ConvertError::Emit`] when PDF object assembly fails.
+/// - [`ConvertError::Emit`] when PDF object assembly fails;
+/// - [`ConvertError::FontUnavailable`] when a family the document paints
+///   in has no face on any source (a build without `embedded-fonts` on a
+///   machine without the family or its open substitute); nothing is
+///   returned.
 pub fn render(
     docx: &[u8],
     options: PdfOptions,
@@ -507,7 +576,8 @@ fn selected_pages(
 /// [`ConvertError::OpenPackage`] when `docx` is not a readable package,
 /// [`ConvertError::MissingDocument`] when it has no main document part;
 /// [`ConvertError::Raster`] when `dpi` is outside `1.0..=MAX_PNG_DPI` or
-/// when a page is too large to rasterize at `dpi`.
+/// when a page is too large to rasterize at `dpi`;
+/// [`ConvertError::FontUnavailable`] as for [`render`].
 pub fn docx_to_png(
     docx: &[u8],
     options: PdfOptions,
@@ -680,89 +750,99 @@ fn with_layout<T>(
         );
     }
     let fonts = Fonts::for_document(&embedded);
-    font::with_font_table(table, || {
-        let _math = MathAlphanumerics::set(if has_math {
-            let face = fonts.get(fonts.resolve("Cambria Math", false, false));
-            MathFace::probe(|c| face.glyph(c) != 0)
-        } else {
-            MathFace::All
-        });
-        // The same face supplies glyph ids for the math boxes. A face
-        // with no MATH table still lays out, on the TeX fallback. Without
-        // an equation the face is never resolved: resolving it would list
-        // Cambria Math in the font report of a document that asks for no
-        // such font.
-        let _math_font = math_font::MathFontGuard::set(if has_math {
-            let math_face = fonts.get(fonts.resolve("Cambria Math", false, false));
-            math_font::MathFont::from_bytes(math_face.bytes())
-                .unwrap_or_else(|| math_font::MathFont::fallback(math_face.upem))
-        } else {
-            math_font::MathFont::fallback(1000.0)
-        });
-        let core = load_core_dates(&pkg);
-        with_core_dates(core, || {
-            let mut sheet = load_stylesheet(&pkg);
-            if let Some(tab) = settings_default_tab_pt(&pkg) {
-                sheet.defaults.page.default_tab = tab;
-            }
-            sheet.defaults.page.gutter_at_top = settings_flag(&pkg, "gutterAtTop");
-            // Word Save-as-PDF draws the grey balloon pasteboard (and shrinks
-            // the page) for comments and inserted or deleted table cells
-            // only. Live Word 2026-09-25: 120 tracked insertions and
-            // deletions with w:trackRevisions, with or without formatting
-            // changes, keep the full page (English redline e1de10f3 was
-            // shrunk on a 100/100 count).
-            // Comments listed at the end bring no pane: the page keeps its
-            // width (table cell marks still do).
-            let balloons = if comments_at_end() {
-                Some(HashSet::new())
+    let (laid, unavailable) = font::with_font_failure(|| {
+        font::with_font_table(table, || {
+            let _math = MathAlphanumerics::set(if has_math {
+                let face = fonts.get(fonts.resolve("Cambria Math", false, false));
+                MathFace::probe(|c| face.glyph(c) != 0)
             } else {
-                word_balloon_comments(&pkg, &main, &dom, body)
-            };
-            if document_has_balloons(&pkg, &main, balloons.as_ref()) {
-                sheet.defaults.page.balloon_gutter = 144.0;
-            }
-            let page = load_page_setup(&dom, body, &sheet.defaults.page);
-            let hf = first_section_hf(&pkg, &main, &dom, body, &sheet);
-            let mut blocks = collect_blocks(&pkg, &main, &dom, body, &sheet, &fonts);
-            let compat_mode = settings_compat_mode(&pkg);
-            at_least_off_grid(&mut blocks, compat_mode);
-            mark_ideograph_words(&mut blocks, &fonts, compat_mode);
-            if settings_flag(&pkg, "balanceSingleByteDoubleByteWidth")
-                && east_asian_layout(&pkg, &sheet, &fonts)
-            {
-                balance_spaces(&mut blocks, &fonts, sheet.defaults.run.family_ea.as_deref());
-            }
-            squeeze_bracket_pairs(&mut blocks);
-            if settings_flag(&pkg, "adjustLineHeightInTable") {
-                grid_table_cells(&mut blocks, page.grid_pitch);
-            }
-            let display = number_footnote_refs(&mut blocks);
-            resolve_cell_fields(&mut blocks);
-            keep_opening_row_mark(&mut blocks);
-            let (notes, separator) = load_footnotes(&pkg, &main, &sheet);
-            let footnotes = FootnoteCatalog {
-                notes,
-                display,
-                separator,
-            };
-            let (mut pages, facts) =
-                layout_with_facts(&fonts, &page, &hf, &blocks, compat_mode, footnotes);
-            for (i, page) in pages.iter_mut().enumerate() {
-                page.number = i + 1;
-            }
-            let laid = pages.len();
-            if PAGE_PLAN.with(|p| p.get().1) {
-                keep_changed_pages(&mut pages);
-            }
-            if comments_at_end() {
-                list_comments_at_end(&fonts, &sheet, &mut pages, laid);
+                MathFace::All
+            });
+            // The same face supplies glyph ids for the math boxes. A face
+            // with no MATH table still lays out, on the TeX fallback. Without
+            // an equation the face is never resolved: resolving it would list
+            // Cambria Math in the font report of a document that asks for no
+            // such font.
+            let _math_font = math_font::MathFontGuard::set(if has_math {
+                let math_face = fonts.get(fonts.resolve("Cambria Math", false, false));
+                math_font::MathFont::from_bytes(math_face.bytes())
+                    .unwrap_or_else(|| math_font::MathFont::fallback(math_face.upem))
             } else {
-                paint_comment_balloons(&fonts, &sheet, &mut pages);
-            }
-            Ok(emit(&fonts, &pages, &facts))
+                math_font::MathFont::fallback(1000.0)
+            });
+            let core = load_core_dates(&pkg);
+            with_core_dates(core, || {
+                let mut sheet = load_stylesheet(&pkg);
+                if let Some(tab) = settings_default_tab_pt(&pkg) {
+                    sheet.defaults.page.default_tab = tab;
+                }
+                sheet.defaults.page.gutter_at_top = settings_flag(&pkg, "gutterAtTop");
+                // Word Save-as-PDF draws the grey balloon pasteboard (and shrinks
+                // the page) for comments and inserted or deleted table cells
+                // only. Live Word 2026-09-25: 120 tracked insertions and
+                // deletions with w:trackRevisions, with or without formatting
+                // changes, keep the full page (English redline e1de10f3 was
+                // shrunk on a 100/100 count).
+                // Comments listed at the end bring no pane: the page keeps its
+                // width (table cell marks still do).
+                let balloons = if comments_at_end() {
+                    Some(HashSet::new())
+                } else {
+                    word_balloon_comments(&pkg, &main, &dom, body)
+                };
+                if document_has_balloons(&pkg, &main, balloons.as_ref()) {
+                    sheet.defaults.page.balloon_gutter = 144.0;
+                }
+                let page = load_page_setup(&dom, body, &sheet.defaults.page);
+                let hf = first_section_hf(&pkg, &main, &dom, body, &sheet);
+                let mut blocks = collect_blocks(&pkg, &main, &dom, body, &sheet, &fonts);
+                let compat_mode = settings_compat_mode(&pkg);
+                at_least_off_grid(&mut blocks, compat_mode);
+                mark_ideograph_words(&mut blocks, &fonts, compat_mode);
+                if settings_flag(&pkg, "balanceSingleByteDoubleByteWidth")
+                    && east_asian_layout(&pkg, &sheet, &fonts)
+                {
+                    balance_spaces(&mut blocks, &fonts, sheet.defaults.run.family_ea.as_deref());
+                }
+                squeeze_bracket_pairs(&mut blocks);
+                if settings_flag(&pkg, "adjustLineHeightInTable") {
+                    grid_table_cells(&mut blocks, page.grid_pitch);
+                }
+                let display = number_footnote_refs(&mut blocks);
+                resolve_cell_fields(&mut blocks);
+                keep_opening_row_mark(&mut blocks);
+                let (notes, separator) = load_footnotes(&pkg, &main, &sheet);
+                let footnotes = FootnoteCatalog {
+                    notes,
+                    display,
+                    separator,
+                };
+                let (mut pages, facts) =
+                    layout_with_facts(&fonts, &page, &hf, &blocks, compat_mode, footnotes);
+                for (i, page) in pages.iter_mut().enumerate() {
+                    page.number = i + 1;
+                }
+                let laid = pages.len();
+                if PAGE_PLAN.with(|p| p.get().1) {
+                    keep_changed_pages(&mut pages);
+                }
+                if comments_at_end() {
+                    list_comments_at_end(&fonts, &sheet, &mut pages, laid);
+                } else {
+                    paint_comment_balloons(&fonts, &sheet, &mut pages);
+                }
+                (pages, facts)
+            })
         })
-    })
+    });
+    // A family the document paints in has no face anywhere (#196): refuse
+    // it here, before a page is assembled from the measures of an absent
+    // one.
+    let (pages, facts) = match unavailable {
+        Some(id) => return Err(ConvertError::font_unavailable(id)),
+        None => laid,
+    };
+    Ok(emit(&fonts, &pages, &facts))
 }
 
 /// Count page objects in `pdf`: `/Type /Page` (not `/Type /Pages`).
