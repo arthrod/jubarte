@@ -16,5 +16,6 @@ The library is `jubarte_doc`. It has no default features.
 | Feature | Adds |
 |---|---|
 | `render` | the layout pass (jubarte-render): `audit`'s `audit`, `audit_report` and `word_layout`, the `fields` module, and the debug render check. Without it these items do not exist |
+| `embedded-fonts` | forwards jubarte-render's `embedded-fonts`: the 16 embedded font programs the layout draws with when a family is not installed. Without them (and without the family or its open substitute on the machine) a layout is refused with `FONT_UNAVAILABLE` |
 | `schema` | JSON Schema derives (schemars) on the changes types, which the edit layer's plan schema needs; forwards jubarte-dom's and jubarte-opc's `schema` |
 | `test-support` | helpers the other crates' tests share; no stability promise |

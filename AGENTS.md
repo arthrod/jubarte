@@ -129,6 +129,20 @@ new semantics.
   - A crate's unit tests (`#[cfg(test)]` under `crates/<crate>/src/`)
     run with `cargo nextest run -p <crate>` (for example `-p
     jubarte-redlines`); `--workspace` runs every crate.
+  - A unit test that lays a document out needs the embedded fonts: run
+    those crates with `--features render,embedded-fonts` (for example
+    `cargo nextest run -p jubarte-doc --features render,embedded-fonts`).
+    Without the feature a build has no bundled face, and a machine
+    without the document's family refuses the render with
+    `FONT_UNAVAILABLE`. `jubarte-render`'s own unit tests carry the
+    programs as fixtures in every test build; `--all-features` turns the
+    feature on.
+  - The slim binary (`--no-default-features --features cli,fast-alloc`)
+    has no embedded fonts: its renders take their faces from the machine,
+    and `jubarte doctor` says which it found. `JUBARTE_SYSTEM_FONTS=off`
+    leaves the machine's folders out of the search; the tests of that
+    build set it with `JUBARTE_FONT_DIR` on a folder of their own
+    (`tests/it_cli/doctor.rs`). Size it with `[profile.skill]`.
 - Run the full suite rarely: before a release, or when a change reaches
   across crates. The full run is `cargo +nightly miri nextest run
   --workspace` (nightly with the `miri` component; `rust-toolchain.toml`
