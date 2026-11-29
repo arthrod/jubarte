@@ -1755,11 +1755,20 @@ pub(crate) fn face_from_sources(id: FaceId, sources: &Sources<'_>) -> Option<Fac
 /// Where a catalogue slot's face comes from; the first source that has
 /// one wins. `None` when none does.
 fn load_slot(id: FaceId) -> Option<Face<'static>> {
+    load_slot_with(id, &Face::embedded)
+}
+
+/// Production slot loading with the build's embedding arm supplied explicitly.
+/// Tests can force the slim None arm while retaining the real system/host path.
+fn load_slot_with(
+    id: FaceId,
+    embedded: &dyn Fn(FaceId) -> Option<Face<'static>>,
+) -> Option<Face<'static>> {
     face_from_sources(
         id,
         &Sources {
             system: &system_program,
-            embedded: &Face::embedded,
+            embedded,
             host: &host_program,
         },
     )
@@ -4682,6 +4691,25 @@ mod tests {
             index.lock().expect("index").entries.contains_key("cloud"),
             "a readable folder's miss is a real answer and is recorded"
         );
+    }
+
+    #[test]
+    fn font_slim_load_slot_reaches_real_sources_without_bundled_fixtures() {
+        with_scope(FontScope::HERMETIC, || {
+            let asked = Cell::new(false);
+            let missing = |_: FaceId| {
+                asked.set(true);
+                None
+            };
+            assert!(
+                load_slot_with(FaceId::SansRegular, &missing).is_none(),
+                "the slim arm must not use unit-test embedded fixtures"
+            );
+            assert!(
+                asked.get(),
+                "the production loader must ask the supplied embedding arm"
+            );
+        });
     }
 
     #[test]
