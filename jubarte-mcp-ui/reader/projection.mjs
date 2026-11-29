@@ -1000,9 +1000,12 @@ export function projectDialect(tree, critic, document) {
           empty: true,
           directives: [d],
           paragraphProperties: d.properties,
+          // Its Word style still sets its font, size and spacing (CodeRabbit on #136).
+          ...(d.style ? { wordStyle: d.style } : {}),
           sourceRange: { sourceStart: d.start, sourceEnd: d.end, start: d.start, end: d.end },
           children: [{ text: "" }],
         };
+        applyStyle(empty);
         const mark = markOnly.get(d);
         if (mark)
           empty.structuralChange = {

@@ -71,3 +71,14 @@ test("a picture reference finds its size whatever the case of its label (CodeRab
     assert.deepEqual(r.pictures.get(ids[0]), { widthPx: 40, heightPx: 30, inline: true });
   }
 });
+
+test("an empty paragraph keeps its Word style (CodeRabbit on #136)", () => {
+  const r = parseJubarte(
+    "---\nview: tracked\nstyles:\n  Normal: Calibri 11pt\n  Big: Georgia 20pt, before 24pt\n---\n\n<!-- p1 Big, empty -->\n\n<!-- p2 -->\nAFTER\n",
+  );
+  const [empty, after] = r.value;
+  assert.equal(empty.agentId, "p1");
+  assert.equal(empty.wordStyle, "Big");
+  assert.equal(empty.documentStyle?.fontFamily, "Georgia");
+  assert.equal(after.documentStyle?.fontFamily, "Calibri");
+});
