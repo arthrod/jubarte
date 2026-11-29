@@ -17,7 +17,7 @@ styles:
   ListBullet: Aptos 12pt, contextual spacing, named List Bullet
   ListNumber: Aptos 12pt, contextual spacing, named List Number
   Quote: Aptos italic 12pt, before 8pt, center
-  table: GridTable4-Accent1, all borders 0.5pt
+  table: GridTable4-Accent1, all borders 0.5pt, cell paragraphs after 0pt line 1
 notes: {empty: [endnotes]}         # notes parts that hold no note
 headers:
   first: {id: header3, text: "", inactive}  # defined, but different first page is off
