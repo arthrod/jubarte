@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+# SPDX-License-Identifier: Apache-2.0
+"""Documentation integration contracts for the native distribution."""
+from pathlib import Path
+
+from gen_market_manifests import TARGETS, slug
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_native_install_guide_has_real_artifact_names_and_font_boundary():
+    guide = (ROOT / 'docs/adoption/skill.md').read_text()
+    for target in TARGETS:
+        assert target in guide
+    for command in ['gh release download', 'claude plugin', 'gemini extensions',
+                    'codex mcp add', 'jubarte mcp --root', 'doctor --json']:
+        assert command in guide
+    for market in ['Claude Desktop', 'MCP Registry', 'Agent Skills', 'Smithery', 'skills.sh']:
+        assert market in guide
+    assert slug('slim', 'macos-aarch64') in guide
+    assert 'FONT_UNAVAILABLE' in guide
+    for doc in ['README.md', 'docs/adoption/install-matrix.md', 'docs/adoption/mcp.md']:
+        assert 'skill.md' in (ROOT / doc).read_text()
+
+
+def test_native_mcp_docs_do_not_advertise_legacy_python_arguments():
+    text = (ROOT / 'docs/adoption/mcp.md').read_text()
+    for obsolete in ['uvx', 'overwrite=false', 'default: the current', 'serves the Python']:
+        assert obsolete not in text
+    assert '--root /absolute/documents' in text
+
+
+def test_crate_bootstrap_is_explicit_and_drafts_stay_drafts():
+    guide = (ROOT / 'packaging/README.md').read_text()
+    assert 'cargo publish -p jubarte-mcp --locked' in guide
+    assert 'short-lived' in guide
+    folder = ROOT / 'docs/launch'
+    assert len(list(folder.glob('*.md'))) == 12
+    for p in folder.glob('*.md'):
+        text = p.read_text()
+        assert 'SPDX-License-Identifier: Apache-2.0' in text[:4096]
+        assert 'draft only' in text
+    assert '[DECIDE]' in (folder / 'LAUNCH_CHECKLIST.md').read_text()
+    assert '14,360,646' in (folder / 'SOURCES.md').read_text()

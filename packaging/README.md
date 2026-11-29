@@ -110,15 +110,27 @@ offline Registry schema/validator was not available in the MCPB installation.
 Registry acceptance remains unverified, and zero hashes make templates
 **not publishable**.
 
-Layer 8 must build and smoke all other targets; sign/notarize binaries before
-packaging and checking their final extracted size; package the staged market
-wrapper into each marketplace ZIP; run MCPB pack for each target; and fill
-`packages[0].fileSha256` in each `server.json` with the final MCPB SHA-256.
-It must replace marketplace `plugins[].source.sha256` with the final wrapper
-ZIP hash, confirm the version/URLs against the tag, validate the Registry
-schema, publish artifacts, and use authenticated Registry publishing. The
-current release.yml does **none of this**; L7 leaves it unchanged. Root
-`server.json` is a sample; publish the ten distinct target/variant records.
+The release workflow derives its matrix from `TARGETS`, builds both variants
+sequentially, and preserves each executable. `scripts/build_skill.sh` uses the
+binary job's native runners and Alpine musl setup. MCPB packing uses
+`pnpm dlx @anthropic-ai/mcpb@2.1.2`; pnpm is pinned to 10.11.0. The skill job
+attests all skill ZIPs, market ZIPs and MCPBs before upload. Release signing
+of legacy updater archives does not mutate these attested skill artifacts.
+OS code signing/notarization is not configured by this layer.
+
+The release downloads skill artifacts without merging directories so duplicate
+names remain observable. `scripts/check_skill_release.py DIST --version VERSION
+--prepare` preflights all 30 archives, safely extracts skill ZIPs and reruns the
+strict checker, checks binary CPU/format and matching wrapper payloads, then
+fills real MCPB and marketplace hashes. A second check with `--stage dist`
+verifies them before copying for publication. It attaches ten
+`server-VARIANT-TARGET.json` records, a valid default `server.json` (full macOS
+arm64), `marketplace.json` and measured `sizes.json`. All registry publishers
+depend on the successful GitHub release and its completeness gate.
+
+Use the released marketplace URL in [the install guide](../docs/adoption/skill.md).
+The source marketplace and root server manifest remain validation templates
+with zero hashes; installing the repository URL is not a binary installation.
 
 Signing, real Claude Desktop/Gemini/Codex installs, public directory review,
 Registry publishing, Smithery upload, and skills.sh / agentskills listings
@@ -159,14 +171,35 @@ from a repository in that organization. Do not use the interactive
 authentication documentation says it cannot verify organization membership
 through that flow (registry issue #1468).
 
-If OIDC is unavailable, the documented alternative is
-`mcp-publisher login github --token <PAT>` with `read:org` scope and the
-appropriate organization access. Supply the token through the release
-system's secret mechanism, never in committed files or logs. Prefer OIDC.
+Configure repository variable `MCP_REGISTRY_NAMESPACE=io.github.jandira-tech`
+only when this repository's GitHub OIDC identity can publish that namespace.
+With it unset, `publish-mcp-registry` prints `::warning::` and skips. Also set
+`MCP_PUBLISHER_VERSION` to a reviewed exact upstream tag (`vX.Y.Z`) and
+`MCP_PUBLISHER_SHA256` to the SHA-256 of that tag's Linux amd64 tarball. There
+is no latest-version fallback. The job checks the tarball digest, verifies
+released artifact hashes and namespace, runs `mcp-publisher login github-oidc`,
+then publishes the ten individual records. No long-lived Registry token or
+interactive login is used. Publisher download, CLI compatibility and Registry
+schema/namespace acceptance need a real configured tagged run; offline tests
+only check the job contract.
 
-A DNS-verified `pro.jubarte/*` namespace is an alternative if organization
-authentication cannot be arranged. That changes the published identity:
-prove control of jubarte.pro, update the generator and manifests, and verify
-the release credentials before publishing. This task performs no login or
-publication. These requirements come from the saved review; the live
-Registry documentation was not refreshed during this offline packaging fix.
+## First crates.io publication
+
+`jubarte-mcp` is already in `scripts/publish_crates.sh` after its engine
+dependencies and before the facade. Its tests verify that order. The existing
+new-crate warning skips the trusted token exchange when any crate is unknown:
+crates.io trusted publishing cannot create a new crate.
+
+An authorized owner must perform the one-time bootstrap with a **short-lived**
+crates.io credential, supplied through a credential provider or environment,
+never committed or echoed. After the matching engine dependencies exist:
+
+```sh
+cargo publish -p jubarte-mcp --locked
+```
+
+Alternatively use the documented `scripts/release.sh VERSION ...
+--local-publish-crates` flow to publish the whole stack in dependency order.
+Revoke the bootstrap credential, register `release.yml` in environment
+`release` of `jandira-tech/jubarte` as the new crate's trusted publisher, then
+rerun the publishing job. No bootstrap publication occurs during layer work.
