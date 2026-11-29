@@ -465,3 +465,14 @@ fn mcp_confinement_staging_is_private_and_sweep_never_follows_links() {
     assert_eq!(fs::metadata(scratch.join("bytes")).unwrap().permissions().mode() & 0o777, 0o600);
     drop(pending);
 }
+
+#[test]
+fn mcp_confinement_read_rejects_oversized_input() {
+    let sandbox = Sandbox::new();
+    let root = Root::open(&sandbox.root).unwrap();
+    let file = fs::File::create(sandbox.root.join("large.docx")).unwrap();
+    file.set_len(jubarte_mcp::confinement::MAX_INPUT_BYTES + 1).unwrap();
+    let error = root.read("large.docx").err().expect("oversized input admitted");
+    assert!(error.to_string().starts_with("INPUT_TOO_LARGE:"));
+    assert!(matches!(error, jubarte_mcp::confinement::Error::InputTooLarge));
+}

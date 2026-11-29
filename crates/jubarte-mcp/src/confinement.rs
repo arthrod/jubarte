@@ -12,6 +12,18 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+/// Maximum input document size (512 MiB), including growth after metadata checks.
+pub const MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
+
+fn read_bounded(reader: impl Read, limit: u64) -> Result<Vec<u8>, Error> {
+    let mut bytes = Vec::new();
+    reader.take(limit + 1).read_to_end(&mut bytes).map_err(Error::Io)?;
+    if bytes.len() as u64 > limit {
+        return Err(Error::InputTooLarge);
+    }
+    Ok(bytes)
+}
+
 /// An open directory capability, never an ambient pathname at request time.
 /// Outputs must be new: existing input aliases, including hard links with
 /// nlink > 1, are refused by the atomic no-clobber installation.
@@ -40,12 +52,13 @@ impl Root {
     }
 
     /// Read regular input bytes without reopening the root by pathname.
-    pub fn read(&self, path: &str) -> io::Result<Vec<u8>> {
-        validate_path(path)?;
-        let mut file = self.output.open_regular(Path::new(path))?;
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
-        Ok(bytes)
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
+        validate_path(path).map_err(Error::Io)?;
+        let file = self.output.open_regular(Path::new(path)).map_err(Error::Io)?;
+        if file.metadata().map_err(Error::Io)?.len() > MAX_INPUT_BYTES {
+            return Err(Error::InputTooLarge);
+        }
+        read_bounded(file, MAX_INPUT_BYTES)
     }
 
     /// Shared admission gate. Hold its permit through the engine call and commit.
@@ -83,6 +96,8 @@ pub use tokio_util::sync::CancellationToken;
 pub enum Error {
     /// Four jobs already wait behind the running job.
     Busy,
+    /// Input exceeds the maximum document size, possibly after growing mid-read.
+    InputTooLarge,
     /// Cancellation was observed before publication.
     Cancelled,
     /// A path or filesystem operation was refused.
@@ -94,6 +109,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::InputTooLarge => f.write_str("INPUT_TOO_LARGE: input exceeds 512 MiB"),
             Self::Busy => f.write_str("BUSY: four jobs are already queued"),
             Self::Cancelled => f.write_str("CANCELLED: output was not published"),
             Self::Io(error) => error.fmt(f),
@@ -190,6 +206,21 @@ impl Root {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_confinement_read_bound_handles_growth_and_exact_limit() {
+        for (input, limit, accepted) in [(b"".as_slice(), 0, true), (b"abcd", 4, true), (b"abcde", 4, false)] {
+            let result = read_bounded(io::Cursor::new(input), limit);
+            if accepted {
+                assert_eq!(result.unwrap(), input);
+            } else {
+                assert!(matches!(result, Err(Error::InputTooLarge)));
+            }
+        }
+        let mut reader = io::Cursor::new(b"abcdef");
+        assert!(matches!(read_bounded(&mut reader, 2), Err(Error::InputTooLarge)));
+        assert_eq!(reader.position(), 3, "must stop after the one-byte overflow probe");
+    }
 
     #[test]
     fn mcp_confinement_errors_preserve_codes_and_publication_details() {
