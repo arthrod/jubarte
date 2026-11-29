@@ -197,6 +197,7 @@ impl From<confinement::Error> for Failure {
         };
         let code = match &error {
             confinement::Error::Busy => "BUSY",
+            confinement::Error::Stalled => "STALLED",
             confinement::Error::Cancelled => "CANCELLED",
             confinement::Error::InputTooLarge => "TOO_LARGE",
             confinement::Error::Io(e) => io_code(e),
