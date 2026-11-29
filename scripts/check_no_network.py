@@ -157,11 +157,16 @@ def network_uses(src: Path) -> list[str]:
         text = path.read_text(encoding="utf-8")
         code = strip_comments(text)
         # Exact crate path, not a blanket tokio exception. Grouped/aliased
-        # imports still trip the guard; use explicit runtime/stdio paths.
-        if path.is_relative_to(src / "jubarte-mcp" / "src") or (
-            src.name == "src" and src.parent.name == "jubarte-mcp"
+        # imports still trip the guard; use explicit non-network runtime paths.
+        if path.is_relative_to(src / "jubarte-mcp") or (
+            src.name in {"src", "tests"} and src.parent.name == "jubarte-mcp"
         ):
-            code = re.sub(r"\btokio::(?:runtime\b|io::(?:stdin|stdout|stderr)\b)", "", code)
+            code = re.sub(
+                r"\btokio::(?:runtime\b|sync\b|select(?=!)|spawn\b|"
+                r"task::spawn_blocking\b|io::(?:stdin|stdout|stderr)\b)",
+                "",
+                code,
+            )
         code = code.splitlines()
         for number, (line, kept) in enumerate(zip(text.splitlines(), code), 1):
             if API.search(kept):

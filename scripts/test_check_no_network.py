@@ -64,6 +64,22 @@ class Sources(unittest.TestCase):
                 self.assertEqual(len(check_no_network.network_uses(src)), 1)
 
 
+    def test_mcp_confinement_runtime_apis_are_scoped(self):
+        # Filesystem integration: the scanner walks real temporary source trees.
+        safe = "\n".join([
+            "use tokio::sync::{OwnedSemaphorePermit, Semaphore};",
+            "tokio::select! { biased; }",
+            "tokio::spawn(async {});",
+            "tokio::task::spawn_blocking(move || {});",
+        ])
+        for location in ["jubarte-mcp/src/confinement.rs", "jubarte-mcp/tests/job_lifetime.rs"]:
+            with self.subTest(location=location):
+                self.assertEqual(check_no_network.network_uses(self.tree({location: safe})), [])
+                for bad in ["tokio::net::TcpStream", "use tokio::{sync, net};", "tokio::syncx::bad", "tokio::task::spawn_blocking_elsewhere()"]:
+                    self.assertEqual(len(check_no_network.network_uses(self.tree({location: bad}))), 1)
+        self.assertEqual(len(check_no_network.network_uses(self.tree({"jubarte-doc/src/lib.rs": safe}))), 4)
+
+
     def tree(self, files: dict[str, str]) -> Path:
         root = Path(tempfile.mkdtemp()) / "src"
         for name, text in files.items():
