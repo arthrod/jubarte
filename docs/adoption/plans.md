@@ -148,7 +148,7 @@ A skill that needs LibreOffice's pixels keeps LibreOffice.
 |---|---|---|
 | The pages called `occurrence` (S1), `--fail-on-substitution` (S9), `--page` (S7) and `LEGACY_DOC` (S18) pending; all four shipped in 0.11.2. | 04, 13, 14 | **done**: pages corrected. |
 | The OpenAI page wrote the `list` value as "bulleted"; the plan takes `bullet`. | 15 | **done**: page corrected. |
-| The pages named MCP tools `text`, `edit`, ...; the server's tools are `docx_text`, `docx_edit`, ... | 17 | **done**: pages corrected. |
+| The pages named MCP tools `text`, `edit`, ...; the server's tools are `docx_read`, `docx_edit_plan`, ... | 17 | **done**: pages corrected. |
 | `jubarte-mcp` answered `initialize` with an empty `serverInfo.version`. | 17 | **done**: the package version; asserted in `jubarte-python/tests/test_mcp_server.py`. |
 | The font report called a missing family placed by its name's class (`Fake Serif Pro` on Times, `Georgia Pro` on Georgia, `Helvetica` on Arial) an explicit match, so `--fail-on-substitution` passed. | 04 | **done**: reported `generic`, counted as substituted; layout unchanged. |
 | `convert -t md` drops headers and footers (as pandoc does); `jubarte read` keeps them. | 05 | plan: write each header and footer story after the body under a `<!-- header: default -->` comment, as `jubarte read` orders them. |

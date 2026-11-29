@@ -53,7 +53,7 @@ included), `3` edit plan refused (nothing written).
 | Comparing two versions | `jubarte a.docx b.docx -o redline.docx --author "Name"` | released |
 | Accept or reject | `jubarte accept FILE -o OUT` / `reject`, all at once or per change (`--id r12`, `--author`, `--kind`); `jubarte edit FILE -p r12 --accept` for one | released |
 | Legacy `.doc` (LibreOffice in the install section) | `jubarte convert old.doc` writes `old.docx`: text, headings, lists, bold, italic, tables ([plans.md](plans.md) §1 for the rest) | released |
-| Calling it as tools instead of a command line | `uvx --from 'jubarte-docx[mcp]' jubarte-mcp --root .` serves `docx_text`, `docx_inspect`, `docx_edit`, `docx_render`, `docx_compare`, `docx_changes`, `docx_accept`, `docx_reject` and more as MCP tools, every path confined to `--root`; see [mcp.md](mcp.md). | released |
+| Calling it as tools instead of a command line | The native `jubarte mcp --root /absolute/documents` server serves `docx_read`, `docx_edit_plan`, `docx_convert`, `docx_compare`, `docx_changes`, `docx_accept`, `docx_reject` and more as MCP tools, every path confined to `--root`; see [mcp.md](mcp.md). | released |
 
 ## 3. What you lose, or keep
 

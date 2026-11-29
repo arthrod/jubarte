@@ -23,7 +23,7 @@ No. The planned server is one executable invoked as `jubarte mcp --root DIR`. It
 
 ### What does the MCP server expose?
 
-Read tools such as `docx_capabilities`, `docx_text`, `docx_inspect`, `docx_changes`, `docx_comments`, and `docx_audit`; compare and edit tools such as `docx_compare` and `docx_edit`; resolution tools `docx_accept` and `docx_reject`; validation and rendering tools; and card tools `docx_view` and `docx_preview`. The current tool contract is documented in `docs/adoption/mcp.md`. [S4]
+Read tools such as `docx_capabilities`, `docx_read`, `docx_changes`, `docx_comments_list`; compare and edit tools such as `docx_compare` and `docx_edit_plan`; comment writing with `docx_comments`; resolution tools `docx_accept` and `docx_reject`; validation and rendering tools; and card tools `docx_view` and `docx_preview`. The current tool contract is documented in `docs/adoption/mcp.md`. [S4]
 
 ### What is the MCP Apps card?
 
@@ -31,7 +31,7 @@ On hosts that support MCP Apps, results can show as a paginated document card wi
 
 ### Can the agent edit a named clause and keep it as a tracked change?
 
-Yes. The skill describes exact edit plans and tracked-change output. The server exposes the edit tool with a plan and output directory. It writes a clean copy, a redline, a patch diff, and a report. [S2] [S4] [S14]
+Yes. The skill describes exact edit plans and tracked-change output. The server exposes `docx_edit_plan` with a source-hash-bound plan and a new output path. It writes a redline DOCX and returns a checked plan report. Use `docx_accept` for a clean copy and `docx_diff` for a paragraph patch. [S2] [S4] [S14]
 
 ### How does the user know the redline is correct?
 

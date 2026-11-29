@@ -39,7 +39,7 @@ I would value comments on the tool boundary, the skill packaging, and whether th
 
 A few details that tend to come up:
 
-- The MCP tool names are `docx_capabilities`, `docx_text`, `docx_inspect`, `docx_compare`, `docx_edit`, `docx_changes`, `docx_accept`, `docx_reject`, `docx_validate`, `docx_comments`, `docx_audit`, `docx_view`, and `docx_preview`. [S4]
+- The MCP tool names are `docx_capabilities`, `docx_read`, `docx_compare`, `docx_edit_plan`, `docx_changes`, `docx_accept`, `docx_reject`, `docx_validate`, `docx_comments`, `docx_view`, and `docx_preview`. [S4]
 - MCP Apps hosts get a card with paginated pages and Tracked/Original/Accepted views. Other hosts get text results. [S4]
 - The example workflow under `examples/adoption/08-accept-reject` records 9 revisions; accept leaves no tracked changes and reject restores the original text. [S13]
 - The first publication of the new crate needs a manual bootstrap because trusted publishing cannot create a new crate. One directory listing also needs partner allow-listing. `[DECIDE: confirm owner actions.] [S5]`

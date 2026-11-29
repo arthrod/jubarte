@@ -44,6 +44,20 @@ def test_crate_bootstrap_is_explicit_and_drafts_stay_drafts():
     assert '14,360,646' in (folder / 'SOURCES.md').read_text()
 
 
+def test_integration_documented_mcp_tools_are_registered():
+    import re
+    source = (ROOT / 'crates/jubarte-mcp/src/tools/mod.rs').read_text()
+    registered = set(re.findall(r'tool::<[^>]+>\(\s*"(docx_\w+)"', source))
+    assert registered
+    invalid = {}
+    for folder in ['docs/launch', 'docs/adoption']:
+        for path in (ROOT / folder).rglob('*.md'):
+            names = set(re.findall(r'\bdocx_\w+\b', path.read_text()))
+            if names - registered:
+                invalid[str(path.relative_to(ROOT))] = sorted(names - registered)
+    assert not invalid, invalid
+
+
 def test_readme_mcpb_download_uses_the_asset_platform_label():
     readme = (ROOT / 'README.md').read_text()
     assert '"jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb"' in readme
