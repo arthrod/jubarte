@@ -1,0 +1,27 @@
+{
+  "name": "jubarte-slim-macos-x86-64",
+  "version": "0.20.0",
+  "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
+  "author": {
+    "name": "Jandira Technologies, LLC"
+  },
+  "homepage": "https://jubarte.pro",
+  "repository": "https://github.com/jandira-tech/jubarte",
+  "license": "Apache-2.0",
+  "keywords": [
+    "docx",
+    "word",
+    "redline"
+  ],
+  "skills": "./skills/",
+  "mcpServers": {
+    "jubarte": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/skills/jubarte/bin/jubarte",
+      "args": [
+        "mcp",
+        "--root",
+        "${CLAUDE_PROJECT_DIR}"
+      ]
+    }
+  }
+}

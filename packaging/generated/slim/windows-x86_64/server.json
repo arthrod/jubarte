@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.jandira-tech/jubarte-slim-windows-x86_64",
+  "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
+  "version": "0.20.0",
+  "repository": {
+    "url": "https://github.com/jandira-tech/jubarte",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/jandira-tech/jubarte/releases/download/v0.20.0/jubarte-slim-0.20.0-windows-x86_64.mcpb",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}

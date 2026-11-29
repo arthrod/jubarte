@@ -54,9 +54,9 @@ class GeminiExtension(unittest.TestCase):
 
     def test_the_server_is_jubarte_mcp_contained_to_the_workspace(self) -> None:
         args = self.data["mcpServers"]["jubarte"]["args"]
-        self.assertIn("jubarte-mcp", args)
+        self.assertEqual(args[0], "mcp")
         self.assertEqual(args[args.index("--root") + 1], "${workspacePath}")
-        self.assertIn("jubarte-docx[mcp]", args)
+        self.assertEqual(self.data["mcpServers"]["jubarte"]["command"], "${extensionPath}/skills/jubarte/bin/jubarte")
 
     def test_context_file_and_skill_exist(self) -> None:
         self.assertTrue((ROOT / self.data["contextFileName"]).is_file())

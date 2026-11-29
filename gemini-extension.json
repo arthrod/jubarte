@@ -1,11 +1,15 @@
 {
   "name": "jubarte-redlines",
   "version": "0.20.0",
-  "description": "Read, edit as tracked changes, compare, accept/reject and render Word .docx files with one engine; no LibreOffice, pandoc or Poppler.",
+  "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
   "mcpServers": {
     "jubarte": {
-      "command": "uvx",
-      "args": ["--from", "jubarte-docx[mcp]", "jubarte-mcp", "--root", "${workspacePath}"]
+      "command": "${extensionPath}/skills/jubarte/bin/jubarte",
+      "args": [
+        "mcp",
+        "--root",
+        "${workspacePath}"
+      ]
     }
   },
   "contextFileName": "GEMINI.md"

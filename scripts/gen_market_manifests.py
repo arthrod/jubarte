@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+# SPDX-License-Identifier: Apache-2.0
+"""Generate committed market manifests from the single release target table."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+import sys
+import tomllib
+
+ROOT = Path(__file__).resolve().parent.parent
+# Sole target/variant authority for packaging and future release jobs.
+TARGETS = {
+    "macos-aarch64": {"rust": "aarch64-apple-darwin", "platform": "darwin", "arch": "arm64", "exe": "jubarte"},
+    "macos-x86_64": {"rust": "x86_64-apple-darwin", "platform": "darwin", "arch": "x64", "exe": "jubarte"},
+    "linux-musl-x86_64": {"rust": "x86_64-unknown-linux-musl", "platform": "linux", "arch": "x64", "exe": "jubarte"},
+    "linux-musl-aarch64": {
+        "rust": "aarch64-unknown-linux-musl",
+        "platform": "linux",
+        "arch": "arm64",
+        "exe": "jubarte",
+    },
+    "windows-x86_64": {"rust": "x86_64-pc-windows-msvc", "platform": "win32", "arch": "x64", "exe": "jubarte.exe"},
+}
+VARIANTS = {
+    "full": {"suffix": "", "features": "cli,mcp,fast-alloc,embedded-fonts,self-update"},
+    "slim": {"suffix": "-slim", "features": "cli,mcp,fast-alloc"},
+}
+DESCRIPTION = "Read, edit, compare, validate and render Word documents with a bundled native engine."
+REPO = "https://github.com/jandira-tech/jubarte"
+
+
+def version_at(root: Path) -> str:
+    return tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+
+
+def encode(value: object) -> bytes:
+    return (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode()
+
+
+def manifests(version: str, target: str, variant: str) -> dict[str, bytes]:
+    row = TARGETS[target]
+    name = f"jubarte-{variant}-{target}"
+    binary = "skills/jubarte/bin/" + row["exe"]
+    metadata = {
+        "name": name,
+        "version": version,
+        "description": DESCRIPTION,
+        "author": {"name": "Jandira Technologies, LLC"},
+        "homepage": "https://jubarte.pro",
+        "repository": REPO,
+        "license": "Apache-2.0",
+        "keywords": ["docx", "word", "redline"],
+    }
+    claude = {
+        **metadata,
+        "name": name.replace("_", "-"),
+        "skills": "./skills/",
+        "mcpServers": {
+            "jubarte": {
+                "command": "${CLAUDE_PLUGIN_ROOT}/" + binary,
+                "args": ["mcp", "--root", "${CLAUDE_PROJECT_DIR}"],
+            }
+        },
+    }
+    # Cached official Codex manifests establish skill loading. No guessed
+    # workspace substitution or unverified native MCP launch is advertised.
+    codex = {**metadata, "skills": "./skills/"}
+    gemini = {
+        "name": "jubarte-redlines",
+        "version": version,
+        "description": DESCRIPTION,
+        "mcpServers": {
+            "jubarte": {"command": "${extensionPath}/" + binary, "args": ["mcp", "--root", "${workspacePath}"]}
+        },
+        "contextFileName": "GEMINI.md",
+    }
+    command = "${__dirname}/" + binary
+    mcpb = {
+        "manifest_version": "0.4",
+        "name": name,
+        "display_name": "Jubarte",
+        "version": version,
+        "description": DESCRIPTION,
+        "author": metadata["author"],
+        "license": "Apache-2.0",
+        "repository": {"type": "git", "url": REPO},
+        "server": {
+            "type": "binary",
+            "entry_point": binary,
+            "mcp_config": {
+                "command": command,
+                "args": ["mcp", "--root", "${user_config.root}"],
+                "platform_overrides": {row["platform"]: {"command": command}},
+            },
+        },
+        "compatibility": {"platforms": [row["platform"]]},
+        "tools_generated": True,
+        "user_config": {
+            "root": {
+                "type": "directory",
+                "title": "Document folder",
+                "description": "Absolute folder Jubarte may read and write.",
+                "required": True,
+            }
+        },
+    }
+    registry = {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": f"io.github.jandira-tech/{name}",
+        "description": DESCRIPTION,
+        "version": version,
+        "repository": {"url": REPO, "source": "github"},
+        "packages": [
+            {
+                "registryType": "mcpb",
+                "identifier": f"{REPO}/releases/download/v{version}/jubarte-{variant}-{version}-{target}.mcpb",
+                "fileSha256": "0" * 64,
+                "transport": {"type": "stdio"},
+            }
+        ],
+    }
+    return {
+        path: encode(data)
+        for path, data in {
+            ".claude-plugin/plugin.json": claude,
+            ".codex-plugin/plugin.json": codex,
+            "gemini-extension.json": gemini,
+            "manifest.json": mcpb,
+            "server.json": registry,
+        }.items()
+    }
+
+
+def generate(version: str) -> dict[str, bytes]:
+    outputs = {}
+    plugins = []
+    for variant in VARIANTS:
+        for target in TARGETS:
+            folder = f"packaging/generated/{variant}/{target}"
+            outputs.update(
+                {f"{folder}/{path}": content for path, content in manifests(version, target, variant).items()}
+            )
+            plugins.append(
+                {
+                    "name": f"jubarte-{variant}-{target}".replace("_", "-"),
+                    "version": version,
+                    "description": DESCRIPTION,
+                    "source": {
+                        "source": "archive",
+                        "url": f"{REPO}/releases/download/v{version}/jubarte-plugin-{variant}-{version}-{target}.zip",
+                        "sha256": "0" * 64,
+                    },
+                }
+            )
+    # Source-tree defaults describe the first table target. Ship a generated,
+    # staged wrapper, never install this source checkout as a binary release.
+    defaults = manifests(version, next(iter(TARGETS)), "full")
+    for path in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json", "server.json"]:
+        outputs[path] = defaults[path]
+    outputs[".claude-plugin/marketplace.json"] = encode(
+        {
+            "name": "jubarte",
+            "owner": {"name": "Jandira Technologies, LLC"},
+            "metadata": {"description": DESCRIPTION, "version": version},
+            "plugins": plugins,
+        }
+    )
+    return outputs
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true")
+    parser.add_argument("--root", type=Path, default=ROOT)
+    args = parser.parse_args(argv)
+    outputs = generate(version_at(args.root))
+    drift = []
+    for rel, data in outputs.items():
+        path = args.root / rel
+        if args.check:
+            if not path.is_file() or path.read_bytes() != data:
+                drift.append(rel)
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+    generated = args.root / "packaging/generated"
+    if generated.exists():
+        drift.extend(
+            p.relative_to(args.root).as_posix()
+            for p in generated.rglob("*.json")
+            if p.relative_to(args.root).as_posix() not in outputs
+        )
+    if drift:
+        print("Manifest drift:\n" + "\n".join(drift), file=sys.stderr)
+        return 1
+    print(f"{len(outputs)} manifests {'checked' if args.check else 'generated'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
