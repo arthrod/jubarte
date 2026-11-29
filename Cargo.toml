@@ -368,10 +368,6 @@ js-sys = { workspace = true }
 name = "jubarte"
 required-features = ["cli"]
 
-[[test]]
-name = "it_mcp"
-required-features = ["mcp"]
-
 # scripts/cli_flags.sh: every flag from clap's model, as Markdown.
 [[example]]
 name = "cli_flags"

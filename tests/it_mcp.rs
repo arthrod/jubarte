@@ -3,6 +3,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Subprocess integration tests: deliberately independent of rmcp wire types.
+//!
+//! Gated here, not with a `[[test]]` entry in Cargo.toml: the Python sdist
+//! ships the root manifest without `tests/`, and cargo refuses a manifest
+//! whose named test file is missing (#298).
+
+#![cfg(feature = "mcp")]
 
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
