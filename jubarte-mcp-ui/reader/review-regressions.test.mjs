@@ -194,3 +194,22 @@ test("K16 preserves accepted br whitespace variants", () => {
     assert.equal(r.value[0].children[0].text, "\n");
   }
 });
+
+test('marks are found per segment, so many changes cost linear time', () => {
+  // Each character used to scan every change, highlight and comment: four
+  // times the changes took sixteen times as long (codeant on arthrod/jubarte#8).
+  const source = (n) => Array.from({ length: n }, (_, i) => `word${i} {++added${i}++} more text {--gone${i}--} tail`).join(' ') + '\n';
+  const time = (n) => { const t = performance.now(); parseJubarte(source(n)); return performance.now() - t; };
+  time(200);
+  const small = Math.min(time(600), time(600));
+  const large = Math.min(time(2400), time(2400));
+  assert.ok(large / small < 9, `4× the changes took ${(large / small).toFixed(1)}× the time`);
+});
+
+test('overlapping changes, highlights and comments still mark each character', () => {
+  const r = parseJubarte('a {==b {++c++} d==}{>>note<<} e\n');
+  const marked = [];
+  r.doc.descendants((node) => { if (node.isText) marked.push([node.text, node.marks.map((m) => m.type.name).sort().join('+')]); });
+  assert.deepEqual(marked.filter(([, m]) => m).map(([t]) => t).join(''), 'b c d');
+  assert.ok(marked.some(([t, m]) => t.includes('c') && m.includes('criticInsertion') && m.includes('commentAnchor')), JSON.stringify(marked));
+});

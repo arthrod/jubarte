@@ -924,10 +924,17 @@ pub fn fix_up_revision_ids_with_set(
         v
     };
     for rev in all {
-        let Some(old) = dom.attribute(rev, &W::id()).map(|s| s.to_string()) else {
+        let Some(raw) = dom.attribute(rev, &W::id()) else {
             continue;
         };
         let n = dom.name(rev).unwrap();
+        // A start and its end pair within one range family, by the id's
+        // decimal value: `01` and `1` are one id (the collision check reads
+        // them as numbers), and two families may each use the same id.
+        let number = raw
+            .parse::<u64>()
+            .map_or_else(|_| raw.to_string(), |v| v.to_string());
+        let old = format!("{}#{number}", range_family(&n).unwrap_or_default());
         let new_id = if ends.contains(&rev) {
             match old_to_new.get(&old) {
                 Some(&v) => v,
@@ -975,6 +982,20 @@ fn carried_range_end(name: &XName, carrier: &dyn Fn(&XName) -> bool) -> bool {
         return false;
     };
     REVISION_RANGE_STEMS.contains(&stem) && carrier(&W::name(&format!("{stem}Start")))
+}
+
+/// The range family a revision range marker belongs to (`moveFromRange`
+/// for `moveFromRangeStart` and `moveFromRangeEnd`), or `None` for any
+/// other carrier.
+fn range_family(name: &XName) -> Option<&'static str> {
+    if name.namespace_name() != W::URI {
+        return None;
+    }
+    let local = name.local_name();
+    let stem = local
+        .strip_suffix("Start")
+        .or_else(|| local.strip_suffix("End"))?;
+    REVISION_RANGE_STEMS.iter().copied().find(|s| *s == stem)
 }
 
 /// A revision range marker's start: it allocates the id its end reuses.

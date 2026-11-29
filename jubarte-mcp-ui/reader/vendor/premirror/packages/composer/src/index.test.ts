@@ -9,7 +9,7 @@ import "../../../../../test-support/environment";
 import type { LayoutInput, MeasuredDocumentSnapshot, PremirrorOptions } from "@premirror/core";
 import { createLayoutInputFromOptions, defaultPremirrorOptions } from "@premirror/core";
 
-import { composeLayout } from "./index";
+import { breakBlockIntoLineDrafts, composeLayout } from "./index";
 
 function makeInput(overrides?: Partial<PremirrorOptions>): LayoutInput {
   return createLayoutInputFromOptions(defaultPremirrorOptions(overrides));
@@ -110,5 +110,24 @@ describe("@premirror/composer", () => {
     if (!point) return;
     const back = out.mapping.layoutToPmPos(point);
     assert.equal(back, 2);
+  });
+
+  it("keeps every line of a word wider than the line non-empty", () => {
+    // A word with no boundary is broken mid-word; the word-boundary fixer
+    // must not move the whole previous line onto the next and leave it blank.
+    const word = "x".repeat(50);
+    const snapshot = makeSnapshot(word);
+    const lines = breakBlockIntoLineDrafts(snapshot.blocks[0]!, snapshot, 100);
+    assert.ok(lines.length > 1, "the word should need several lines");
+    for (const line of lines) assert.ok(line.runs.length > 0, "no line may be left empty");
+    assert.equal(lines.map((l) => l.runs.map((r) => r.text).join("")).join(""), word);
+  });
+
+  it("still moves a split word's start to the next line", () => {
+    const snapshot = makeSnapshot("aa bbbbbbbbbbbb");
+    const lines = breakBlockIntoLineDrafts(snapshot.blocks[0]!, snapshot, 70);
+    const texts = lines.map((l) => l.runs.map((r) => r.text).join(""));
+    assert.ok(texts.every((t) => t.length > 0), JSON.stringify(texts));
+    assert.equal(texts.join(""), "aa bbbbbbbbbbbb");
   });
 });

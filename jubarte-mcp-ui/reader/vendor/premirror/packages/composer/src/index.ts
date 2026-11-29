@@ -350,6 +350,10 @@ function fixWordBoundarySplits(
     if (nextFirstWord < 0) continue;
     const head = nextText[nextFirstWord];
     if (!isWordChar(tail) || !isWordChar(head)) continue;
+    // A line made only of word characters is a word wider than the line,
+    // broken by force: there is no boundary to move back to, and moving the
+    // whole line would leave it blank.
+    if (![...currentText].some((ch) => !isWordChar(ch))) continue;
 
     const moved: PlacedRun[] = [];
     while (current.runs.length > 0) {

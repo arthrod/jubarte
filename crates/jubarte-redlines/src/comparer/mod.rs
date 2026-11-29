@@ -149,7 +149,7 @@ pub fn compare_bodies_faithful_with_ids(
     body1: NodeId,
     body2: NodeId,
     settings: &WmlComparerSettings,
-    package_ids: &mut crate::revision_processor::RevisionIds,
+    package_ids: Option<&mut crate::revision_processor::RevisionIds>,
 ) -> NodeId {
     try_compare_bodies_faithful_with_context(
         dom,
@@ -160,7 +160,7 @@ pub fn compare_bodies_faithful_with_ids(
         settings,
         ComparisonPipeline {
             notes: None,
-            package_ids: Some(package_ids),
+            package_ids,
         },
     )
     .unwrap_or_else(|e| panic!("{e}"))
