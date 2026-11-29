@@ -67,6 +67,10 @@ pub mod markup_simplifier;
 pub mod numbering;
 /// Open Packaging Conventions adapter (`PartFs`).
 pub mod opc;
+/// Word's `w14:paraId`/`w14:textId` stamps, unique across a package.
+/// Private in the facade.
+#[doc(hidden)]
+pub mod para_ids;
 /// The pure option types of a DOCX -> PDF conversion. Private in the
 /// facade; the renderer re-exports its types publicly.
 #[doc(hidden)]

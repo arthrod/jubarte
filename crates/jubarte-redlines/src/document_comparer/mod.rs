@@ -2179,6 +2179,14 @@ fn compare_documents_impl(
     if settings.word_platform == WordPlatform::Windows {
         number_revision_ids_across_package(&mut out);
     }
+    // #310: what both Words write into every package they save, whatever
+    // the inputs left out: the implied default styles and a w14:paraId and
+    // w14:textId on each body paragraph and row. An edit leaves untouched
+    // content as the source has it.
+    if !settings.preserve_untouched {
+        materialize_implied_default_styles(&mut out);
+        crate::para_ids::stamp_story_para_ids(&mut out, &main1);
+    }
     out.to_zip()
 }
 
