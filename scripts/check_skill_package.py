@@ -11,8 +11,10 @@ import json
 from pathlib import Path, PureWindowsPath
 import re
 import stat
+import struct
 import sys
 import zipfile
+import zlib
 
 
 @dataclass(frozen=True)
@@ -154,6 +156,62 @@ def tree_entries(root: Path) -> list[Entry]:
     return entries
 
 
+def archive_content(archive: zipfile.ZipFile, info: zipfile.ZipInfo, budget: int) -> bytes:
+    """Decode raw STORE/DEFLATE bytes with a bound independent of ZIP's size.
+
+    ZipExtFile truncates at file_size, so reading it to EOF cannot detect a
+    forged size plus a matching prefix CRC. Other compression methods fail closed.
+    """
+    stream = archive.fp
+    if stream is None:
+        raise ValueError("archive is closed")
+    # Preserve the standard reader's overlap, encryption and local-header
+    # validation. Do not read from ZipExtFile: its decoded size is untrusted.
+    try:
+        with archive.open(info):
+            pass
+    except RuntimeError as error:
+        raise ValueError(f"archive encryption/flags refused: {error}") from error
+    stream.seek(info.header_offset)
+    header = stream.read(30)
+    if len(header) != 30 or header[:4] != b"PK\x03\x04":
+        raise ValueError("archive local header is invalid")
+    flags, method = struct.unpack_from("<HH", header, 6)
+    name_size, extra_size = struct.unpack_from("<HH", header, 26)
+    name = stream.read(name_size).decode("utf-8" if flags & 0x800 else "cp437")
+    if name != info.orig_filename or method != info.compress_type or flags != info.flag_bits or flags & 1:
+        raise ValueError("archive local header disagrees or is encrypted")
+    stream.seek(extra_size, 1)
+    if method not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED}:
+        raise ValueError("archive compression must be STORE or DEFLATE")
+    # Even a tiny declared size gets one extra decoded byte, exposing a lie.
+    limit = min(info.file_size, budget)
+    if limit < 0 or info.file_size > budget:
+        raise ValueError("archive size exceeds protocol budget")
+    decoder = zlib.decompressobj(-15) if method == zipfile.ZIP_DEFLATED else None
+    remaining = info.compress_size
+    output = bytearray()
+    while remaining:
+        chunk = stream.read(min(65536, remaining))
+        if not chunk:
+            raise ValueError("archive compressed size exceeds available bytes")
+        remaining -= len(chunk)
+        try:
+            decoded = decoder.decompress(chunk, limit + 1 - len(output)) if decoder else chunk
+        except zlib.error as error:
+            raise ValueError("archive compressed data is invalid") from error
+        output.extend(decoded)
+        if len(output) > limit:
+            raise ValueError("archive size header lies or protocol budget exceeded")
+    if decoder and (not decoder.eof or decoder.unused_data or decoder.unconsumed_tail):
+        raise ValueError("archive compressed size or stream is invalid")
+    if len(output) != info.file_size:
+        raise ValueError("archive size header lies")
+    if zlib.crc32(output) != info.CRC:
+        raise ValueError("archive CRC mismatch")
+    return bytes(output)
+
+
 def archive_entries(archive: zipfile.ZipFile) -> list[Entry]:
     entries = []
     for info in archive.infolist():
@@ -173,7 +231,20 @@ def archive_entries(archive: zipfile.ZipFile) -> list[Entry]:
             kind = "special"
         # Sizes come from the central directory before any decompression.
         entries.append(Entry(name, info.file_size, kind))
-    return entries
+    # Validate names/kinds and advertised sizes before touching payloads.
+    check_entries(
+        [Entry(e.name, e.size, e.kind, b"{}" if e.name.lower().endswith(".json") else b"") for e in entries],
+        "protocol",
+    )
+    verified = []
+    remaining = 16_777_215
+    by_name = {i.filename: i for i in archive.infolist()}
+    for entry in entries:
+        suffix = "/" if entry.kind == "directory" else ""
+        content = archive_content(archive, by_name["jubarte/" + entry.name + suffix], remaining)
+        remaining -= len(content)
+        verified.append(Entry(entry.name, len(content), entry.kind, content))
+    return verified
 
 
 def check_tree(root: Path, variant: str = "slim", archive_path: Path | None = None) -> dict:
@@ -186,17 +257,13 @@ def check_tree(root: Path, variant: str = "slim", archive_path: Path | None = No
     if archive_path is not None:
         with zipfile.ZipFile(archive_path) as archive:
             inventory = archive_entries(archive)
-            # Manifests are validated in the tree; avoid loading ZIP payloads here.
-            check_entries(
-                [Entry(e.name, e.size, e.kind, b"{}" if e.name.lower().endswith(".json") else b"") for e in inventory],
-                variant,
-            )
+            check_entries(inventory, variant)
             if {(e.name, e.size) for e in inventory if e.kind == "file"} != {
                 (e.name, e.size) for e in entries if e.kind == "file"
             }:
                 raise ValueError("archive and extracted inventory differ")
             for entry in inventory:
-                if entry.kind == "file" and archive.read("jubarte/" + entry.name) != (root / entry.name).read_bytes():
+                if entry.kind == "file" and entry.content != (root / entry.name).read_bytes():
                     raise ValueError(f"archive and extracted bytes differ: {entry.name}")
     return result
 

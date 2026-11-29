@@ -8,6 +8,47 @@ import pytest
 from check_skill_package import Entry, check_entries
 
 
+def test_archive_refuses_overlapping_member_payloads():
+    import io
+    import struct
+    import zipfile
+    import zlib
+    from check_skill_package import archive_entries
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("jubarte/a", b"A")
+        archive.writestr("jubarte/b", b"B")
+    data = bytearray(buffer.getvalue())
+    central = data.index(b"PK\x01\x02")
+    payload_start = 30 + len("jubarte/a")
+    payload = data[payload_start:central]
+    for offset in [14, central + 16]:
+        struct.pack_into("<I", data, offset, zlib.crc32(payload))
+    for offset in [18, 22, central + 20, central + 24]:
+        struct.pack_into("<I", data, offset, len(payload))
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with pytest.raises((ValueError, zipfile.BadZipFile), match=r"[Oo]verlap"):
+            archive_entries(archive)
+
+
+def test_archive_refuses_central_directory_encryption_flag():
+    import io
+    import struct
+    import zipfile
+    from check_skill_package import archive_entries
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("jubarte/a", b"A")
+    data = bytearray(buffer.getvalue())
+    central = data.index(b"PK\x01\x02")
+    struct.pack_into("<H", data, central + 8, 1)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with pytest.raises(ValueError, match=r"encrypt|flag"):
+            archive_entries(archive)
+
+
 @pytest.mark.parametrize(
     ("entries", "reason"),
     [
@@ -236,3 +277,64 @@ def test_integration_zip_links_and_special_files_are_refused(tmp_path, mode):
     with zipfile.ZipFile(archive) as zipped:
         with pytest.raises(ValueError, match=r"symlink|special"):
             check_entries(archive_entries(zipped))
+
+
+@pytest.mark.parametrize("compression", [0, 8])
+def test_archive_refuses_forged_uncompressed_size_and_prefix_crc(compression):
+    import io
+    import struct
+    import zipfile
+    import zlib
+    from check_skill_package import archive_entries
+
+    payload = b"B" * 400_000
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=compression) as archive:
+        archive.writestr("jubarte/bin/jubarte", payload)
+    data = bytearray(buffer.getvalue())
+    central = data.index(b"PK\x01\x02")
+    for offset in [14, central + 16]:
+        struct.pack_into("<I", data, offset, zlib.crc32(payload[:10]))
+    for offset in [22, central + 24]:
+        struct.pack_into("<I", data, offset, 10)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with pytest.raises(ValueError, match=r"archive.*size"):
+            archive_entries(archive)
+
+
+def test_archive_bounded_decompression_refuses_actual_protocol_overflow():
+    import io
+    import struct
+    import zipfile
+    import zlib
+    from check_skill_package import archive_entries
+
+    payload = b"x" * 16_777_216
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("jubarte/bin/jubarte", payload)
+    data = bytearray(buffer.getvalue())
+    central = data.index(b"PK\x01\x02")
+    for offset in [14, central + 16]:
+        struct.pack_into("<I", data, offset, zlib.crc32(payload[:1]))
+    for offset in [22, central + 24]:
+        struct.pack_into("<I", data, offset, 1)
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        with pytest.raises(ValueError, match=r"archive.*size"):
+            archive_entries(archive)
+
+
+@pytest.mark.parametrize("compression", [0, 8])
+def test_archive_measures_complete_valid_payloads(compression):
+    import io
+    import zipfile
+    from check_skill_package import archive_entries
+
+    buffer = io.BytesIO()
+    payload = b"valid data" * 10000
+    with zipfile.ZipFile(buffer, "w", compression=compression) as archive:
+        archive.writestr("jubarte/references/data.md", payload)
+    with zipfile.ZipFile(io.BytesIO(buffer.getvalue())) as archive:
+        [entry] = archive_entries(archive)
+    assert entry.size == len(payload)
+    assert entry.content == payload
