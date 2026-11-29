@@ -53,7 +53,8 @@ impl Root {
 
     /// Read regular input bytes without reopening the root by pathname.
     pub fn read(&self, path: &str) -> Result<Vec<u8>, Error> {
-        validate_path(path).map_err(Error::Io)?;
+        refuse_private_path(path).map_err(Error::Io)?;
+        OutputRoot::validate_read_path(Path::new(path)).map_err(Error::Io)?;
         let file = self.output.open_regular(Path::new(path)).map_err(Error::Io)?;
         if file.metadata().map_err(Error::Io)?.len() > MAX_INPUT_BYTES {
             return Err(Error::InputTooLarge);
@@ -81,10 +82,15 @@ impl Root {
     }
 }
 
-fn validate_path(path: &str) -> io::Result<()> {
+fn refuse_private_path(path: &str) -> io::Result<()> {
     if path.split('/').any(jubarte_edit::publication::is_staging_name) {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "private staging path"));
     }
+    Ok(())
+}
+
+fn validate_path(path: &str) -> io::Result<()> {
+    refuse_private_path(path)?;
     OutputRoot::validate_path(Path::new(path))
 }
 

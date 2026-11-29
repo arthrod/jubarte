@@ -476,3 +476,20 @@ fn mcp_confinement_read_rejects_oversized_input() {
     assert!(error.to_string().starts_with("INPUT_TOO_LARGE:"));
     assert!(matches!(error, jubarte_mcp::confinement::Error::InputTooLarge));
 }
+
+#[test]
+fn mcp_confinement_read_accepts_ordinary_host_names() {
+    let sandbox = Sandbox::new();
+    let root = Root::open(&sandbox.root).unwrap();
+    for name in ["Q3 report (final).docx", "100%.docx", "合同 résumé.docx"] {
+        fs::write(sandbox.root.join(name), name).unwrap();
+        assert_eq!(root.read(name).unwrap(), name.as_bytes());
+    }
+    #[cfg(unix)]
+    {
+        let name = "Report: Q3.docx";
+        fs::write(sandbox.root.join(name), b"report").unwrap();
+        assert_eq!(root.read(name).unwrap(), b"report");
+    }
+    assert!(root.prepare_new("new%.docx", b"export").is_err());
+}

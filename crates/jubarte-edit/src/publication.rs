@@ -205,11 +205,17 @@ impl OutputRoot {
         validate_relative(relative)
     }
 
+    /// Validate a host input name, retaining traversal, device and Windows
+    /// namespace refusals while allowing ordinary punctuation and Unicode.
+    pub fn validate_read_path(relative: &Path) -> io::Result<()> {
+        validate_relative_policy(relative, false)
+    }
+
     /// Open only a regular file through this capability. The preflight avoids
     /// opening known devices; the handle check rejects a raced replacement.
     /// On Unix a raced FIFO cannot block the open (O_NONBLOCK).
     pub fn open_regular(&self, relative: &Path) -> io::Result<std::fs::File> {
-        validate_relative(relative)?;
+        Self::validate_read_path(relative)?;
         let regular = |is_file| {
             if is_file {
                 Ok(())
@@ -382,14 +388,18 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
 }
 
 fn validate_relative(path: &Path) -> io::Result<()> {
+    validate_relative_policy(path, true)
+}
+
+fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
     let bad = || {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("unsafe export path: {}", path.display()),
+            format!("unsafe {} path: {}", if export { "export" } else { "input" }, path.display()),
         )
     };
     let text = path.to_str().ok_or_else(bad)?;
-    if text.is_empty() {
+    if text.is_empty() || (text.as_bytes().get(1) == Some(&b':') && text.as_bytes()[0].is_ascii_alphabetic()) {
         return Err(bad());
     }
     for part in text.split('/') {
@@ -397,21 +407,17 @@ fn validate_relative(path: &Path) -> io::Result<()> {
             || part == "."
             || part == ".."
             || part.len() > 255
-            || part.ends_with(['.', ' '])
+            || ((export || cfg!(windows)) && part.ends_with(['.', ' ']))
             || part.chars().any(|c| {
-                c.is_control()
-                    || matches!(
-                        c,
-                        '\\' | ':' | '%' | '<' | '>' | '"' | '|' | '?' | '*'
-                            | '\u{061c}' | '\u{200e}' | '\u{200f}'
-                            | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
-                            | '\u{feff}'
-                    )
+                c.is_control() || c == '\\'
+                    || ((export || cfg!(windows)) && matches!(c, ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+                    || (export && matches!(c, '%' | '\u{061c}' | '\u{200e}' | '\u{200f}'
+                        | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}'))
             })
         {
             return Err(bad());
         }
-        let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
+        let stem = part.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
         if matches!(
             stem.as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
