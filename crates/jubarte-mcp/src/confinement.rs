@@ -58,10 +58,8 @@ impl Root {
                 "MCP root must be absolute",
             ));
         }
-        let started = std::time::SystemTime::now();
         let canonical = path.canonicalize()?;
-        let output = OutputRoot::open(&canonical)?;
-        output.sweep_stale_staging(started)?;
+        let output = OutputRoot::open_confined(&canonical)?;
         Ok(Self {
             output,
             jobs: JobGate::default(),

@@ -174,6 +174,13 @@ fn transaction<B: Backend>(
 /// A caller-granted directory held open across all operations. Relative path
 /// resolution cannot follow a symlink outside this capability, even if a
 /// pathname checked earlier is concurrently replaced.
+/// Cleanup is a startup operation, unavailable to consumers with arbitrary cutoffs.
+/// ```compile_fail
+/// use jubarte_edit::publication::OutputRoot;
+/// fn sweep_live(root: &OutputRoot) {
+///     root.sweep_stale_staging(std::time::SystemTime::now()).unwrap();
+/// }
+/// ```
 pub struct OutputRoot {
     dir: cap_std::fs::Dir,
 }
@@ -186,10 +193,18 @@ impl OutputRoot {
         })
     }
 
+    /// Open a server root and recover staging before accepting requests.
+    pub fn open_confined(root: &Path) -> io::Result<Self> {
+        let started = std::time::SystemTime::now();
+        let output = Self::open(root)?;
+        output.sweep_stale_staging(started)?;
+        Ok(output)
+    }
+
     /// Remove abandoned private staging older than this server's startup.
     /// Walk through held handles and refuse symlinks at every directory open.
     /// Unknown contents and non-staging directories are never removed.
-    pub fn sweep_stale_staging(&self, before: std::time::SystemTime) -> io::Result<()> {
+    fn sweep_stale_staging(&self, before: std::time::SystemTime) -> io::Result<()> {
         sweep_staging(&self.dir, before)
     }
 
