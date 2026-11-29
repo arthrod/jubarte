@@ -3,6 +3,11 @@
 """Check emitted host contracts, using literal independent target expectations."""
 
 import json
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
 import pytest
 from gen_market_manifests import generate
 
@@ -109,3 +114,91 @@ def test_integration_generator_refuses_unexpected_non_json_files(tmp_path, name)
     extra.parent.mkdir(parents=True, exist_ok=True)
     extra.write_bytes(b"unexpected")
     assert main([*args, "--check"]) == 1
+
+
+# These are filesystem/subprocess integration tests. No runtime installation or
+# schema download is performed; offline developer/CI installations opt in.
+ROOT = Path(__file__).resolve().parents[1]
+MCPB = os.environ.get("MCPB_CLI") or shutil.which("mcpb")
+CLAUDE = shutil.which("claude")
+REGISTRY_SCHEMA = Path(os.environ.get("MCP_REGISTRY_SCHEMA", "packaging/schemas/2025-12-11/server.schema.json"))
+
+
+@pytest.mark.skipif(not MCPB, reason="mcpb CLI unavailable (set MCPB_CLI)")
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("variant", ["slim", "full"])
+def test_integration_installed_validator_mcpb(tmp_path, target, variant):
+    prefix = f"packaging/generated/{variant}/{target}/"
+    path = tmp_path / "manifest.json"
+    path.write_bytes(generate("1.2.3")[prefix + "manifest.json"])
+    result = subprocess.run([MCPB, "validate", str(path)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    invalid = json.loads(path.read_text())
+    invalid["server"]["type"] = "not-a-server-type"
+    path.write_text(json.dumps(invalid))
+    result = subprocess.run([MCPB, "validate", str(path)], capture_output=True, text=True)
+    assert result.returncode != 0, "validator must reject an invalid server type"
+
+
+@pytest.mark.skipif(not CLAUDE, reason="Claude CLI unavailable")
+@pytest.mark.parametrize("target", TARGETS)
+@pytest.mark.parametrize("variant", ["slim", "full"])
+def test_integration_installed_validator_claude(tmp_path, target, variant):
+    prefix = f"packaging/generated/{variant}/{target}/"
+    path = tmp_path / ".claude-plugin/plugin.json"
+    path.parent.mkdir()
+    path.write_bytes(generate("1.2.3")[prefix + ".claude-plugin/plugin.json"])
+    shutil.copytree(ROOT / "skills", tmp_path / "skills")
+    env = dict(
+        os.environ,
+        CLAUDE_CONFIG_DIR=str(tmp_path / "config"),
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+        DISABLE_TELEMETRY="1",
+        DISABLE_ERROR_REPORTING="1",
+    )
+    result = subprocess.run(
+        [CLAUDE, "plugin", "validate", "--strict", str(tmp_path)], capture_output=True, text=True, env=env
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    invalid = json.loads(path.read_text())
+    invalid["userConfig"]["root"]["type"] = "not-a-config-type"
+    path.write_text(json.dumps(invalid))
+    result = subprocess.run(
+        [CLAUDE, "plugin", "validate", "--strict", str(tmp_path)], capture_output=True, text=True, env=env
+    )
+    assert result.returncode != 0, "validator must reject an invalid userConfig type"
+
+
+@pytest.mark.skipif(not CLAUDE, reason="Claude CLI unavailable")
+def test_integration_installed_validator_marketplace(tmp_path):
+    path = tmp_path / ".claude-plugin/marketplace.json"
+    path.parent.mkdir()
+    path.write_bytes(generate("1.2.3")[".claude-plugin/marketplace.json"])
+    env = dict(
+        os.environ,
+        CLAUDE_CONFIG_DIR=str(tmp_path / "config"),
+        CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
+        DISABLE_TELEMETRY="1",
+        DISABLE_ERROR_REPORTING="1",
+    )
+    result = subprocess.run(
+        [CLAUDE, "plugin", "validate", "--strict", str(path)], capture_output=True, text=True, env=env
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(
+    not REGISTRY_SCHEMA.is_file() or importlib.util.find_spec("jsonschema") is None,
+    reason="offline pinned Registry schema/jsonschema unavailable (set MCP_REGISTRY_SCHEMA)",
+)
+def test_integration_installed_validator_registry():
+    from jsonschema import Draft202012Validator
+    from referencing import Registry
+
+    schema = json.loads(REGISTRY_SCHEMA.read_text())
+    assert schema["$id"] == "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json"
+    # Empty registry deliberately prevents remote reference retrieval.
+    validator = Draft202012Validator(schema, registry=Registry())
+    for path, data in generate("1.2.3").items():
+        if path.endswith("/server.json"):
+            validator.validate(json.loads(data))
