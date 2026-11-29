@@ -1843,6 +1843,18 @@ describe("pictures take their extent on the page (#95)", () => {
     expect(lineOf(composed, "BELOW").y - line.y).toBeCloseTo(200 + BELOW + 8 * PX, 2);
     done();
   });
+  it("a picture whose alt text mixes scripts is one picture, not one per direction (CodeRabbit on #121)", () => {
+    const { composed, done } = compose(
+      doc(
+        "<!-- p0 -->\nABOVE\n\n<!-- p1 -->\n![Aא][image1]\n\n<!-- p2 -->\nBELOW\n",
+        `[image1]: <image/png, 2 KB>\n${drawing("image1", 40, 30)}`,
+      ),
+    );
+    const line = lineOf(composed, "א");
+    const pictures = line.runs.filter((r) => r.picture);
+    expect(pictures.map((r) => [r.text, r.x, r.width])).toEqual([["Aא", 0, 40]]);
+    done();
+  });
   it("a picture a little wider than the column keeps its extent, into the right margin, as Word draws it", () => {
     // 074's chart: 691px in a 672px column; Word draws it 691px wide (#95).
     const { composed, done } = compose(PICTURE(700, 360));

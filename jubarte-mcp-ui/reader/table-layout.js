@@ -403,6 +403,8 @@ export function composeWithTables(snapshot, runtime, input) {
   // line, so a sign or separator next to a number in another run joins it); neutral text
   // between two pieces of one class stays with them.
   function splitByClass(run, classes) {
+    // A picture is one inline object, neutral in a line: its alt text has no direction.
+    if (run.picture) return [{ run, cls: null }];
     const text = run.text || "",
       chars = [...text];
     if (new Set(classes.filter(Boolean)).size < 2)
