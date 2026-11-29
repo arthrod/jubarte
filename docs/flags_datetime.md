@@ -568,6 +568,15 @@ What this binary can do, for agents choosing an operation
 | `--matrix` |  |  | false |  | conflicts --field --operation | Publish operation × target × policy edit support |
 | `-q, --quiet` |  |  | false |  | global | No status on success: no `wrote` lines, SUCCESS block or edit summary. Files are still written; a reading task (`read`, `changes`, `compare` without -o, `diff`, `capabilities`) still prints what it read, and warnings and errors still print. `read`, `changes` and `comments` drop their stderr validity status (JSON under `changes --json` and `comments --json`). `read --json` and `read --for-edit` keep validity counts in their output, -q or not |
 
+## jubarte doctor
+
+Report what this build can draw with: the fonts compiled in, the folders searched, and the open substitute faces found on this machine
+
+| Flag | Aliases | Value | Default | Possible values | Notes | Help |
+|-|-|-|-|-|-|-|
+| `--json` |  |  | false |  |  | The report as JSON instead of text |
+| `-q, --quiet` |  |  | false |  | global | No status on success: no `wrote` lines, SUCCESS block or edit summary. Files are still written; a reading task (`read`, `changes`, `compare` without -o, `diff`, `capabilities`) still prints what it read, and warnings and errors still print. `read`, `changes` and `comments` drop their stderr validity status (JSON under `changes --json` and `comments --json`). `read --json` and `read --for-edit` keep validity counts in their output, -q or not |
+
 ## jubarte self-update
 
 Check or install a release from GitHub
@@ -773,7 +782,7 @@ A long name whose short, value, default or possible values differ between tasks 
 | `--id` | accept, reject | `<ID> default= values=` |
 | `--ignore-case` | (shorthand), __edit-template template, compare, read | `default=false values=` |
 | `--in-place` | __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, accept, reject, edit, add | `default=false values=` |
-| `--json` | (shorthand), __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, __edit-template template, compare, changes, read, capabilities, visual-diff, comments, validate, check | `default=false values=` |
+| `--json` | (shorthand), __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, __edit-template template, compare, changes, read, capabilities, doctor, visual-diff, comments, validate, check | `default=false values=` |
 | `--jsonl` | __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, __edit-template template | `default=false values=` |
 | `--keep-nested-comment` | accept, reject, convert | `default=false values=` |
 | `--keep-others` | __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, __edit-template template, edit, add | `default=false values=` |
@@ -807,7 +816,7 @@ A long name whose short, value, default or possible values differ between tasks 
 | `--png` | convert, edit | `default=false values=` |
 | `--position` | __edit-v2 insert | `<POSITION> default= values=before, after` |
 | `--powertools-faithful` | (shorthand), compare | `default=false values=` |
-| `--quiet` | (shorthand), __edit-v2, __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, __edit-template, __edit-template template, compare, changes, accept, reject, convert, diff, read, edit, add, capabilities, self-update, debug, debug diff, visual-diff, comments, append, validate, check, scrub | `-q default=false values=` |
+| `--quiet` | (shorthand), __edit-v2, __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, __edit-template, __edit-template template, compare, changes, accept, reject, convert, diff, read, edit, add, capabilities, doctor, self-update, debug, debug diff, visual-diff, comments, append, validate, check, scrub | `-q default=false values=` |
 | `--raw` | debug diff | `default=false values=` |
 | `--reference-doc` | (shorthand), compare, convert | `<FILE> default= values=` |
 | `--refresh-plan` | __edit-template template | `<PLAN.json> default= values=` |
@@ -869,7 +878,7 @@ A letter that stands for more than one long name is marked **several**.
 | `-n` | `--limit` on debug, debug diff |
 | `-o` | `--output` on (shorthand), __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, __edit-template template, compare, accept, reject, convert, diff, read, edit, add, append, scrub |
 | `-p` | **several**: `--location` on edit, add; `--paragraphs` on (shorthand), compare, read; `--part` on debug, debug diff |
-| `-q` | `--quiet` on (shorthand), __edit-v2, __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, __edit-template, __edit-template template, compare, changes, accept, reject, convert, diff, read, edit, add, capabilities, self-update, debug, debug diff, visual-diff, comments, append, validate, check, scrub |
+| `-q` | `--quiet` on (shorthand), __edit-v2, __edit-v2 replace, __edit-v2 rewrite, __edit-v2 insert, __edit-v2 delete, __edit-v2 apply, __edit-template, __edit-template template, compare, changes, accept, reject, convert, diff, read, edit, add, capabilities, doctor, self-update, debug, debug diff, visual-diff, comments, append, validate, check, scrub |
 | `-t` | `--to` on convert, diff |
 | `-y` | `--yes` on self-update |
 

@@ -31,6 +31,10 @@ default = []
 # Layout needs the renderer (plan A4): page_texts, with_page_markers and
 # page markers in reads.
 render = ["dep:jubarte-render", "jubarte-doc/render"]
+# The renderer's 16 embedded font programs (#196), forwarded down: the
+# `render` feature alone lays out with whatever faces the machine has,
+# and refuses a document it cannot draw with `FONT_UNAVAILABLE`.
+embedded-fonts = ["jubarte-render/embedded-fonts"]
 # Cross-crate test helpers (A4), forwarded down.
 test-support = ["jubarte-doc/test-support"]
 

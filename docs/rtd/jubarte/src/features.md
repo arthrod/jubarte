@@ -14,6 +14,7 @@ The `jubarte` crate's features, from its `Cargo.toml`:
 | `mcp` | no | the stdio MCP adapter and `jubarte mcp`; enables `cli` |
 | `fast-alloc` | yes | the mimalloc global allocator, installed by the binary only |
 | `self-update` | yes | `jubarte self-update` and `jubarte::update` |
+| `embedded-fonts` | yes | the renderer's 16 embedded font programs, forwarded to jubarte-cli, jubarte-doc, jubarte-markdown, jubarte-edit and jubarte-render. `cli` alone does not turn it on: `--no-default-features --features cli` is a build without them, whose renders take their faces from the machine and refuse a family on no source with `FONT_UNAVAILABLE` (`jubarte doctor` reports both) |
 | `perf-profile` | no | compiled-out stage counters and timers, forwarded to every crate that has them; diagnostic only, never for timing claims |
 
 A library consumer writes `default-features = false`: with the defaults

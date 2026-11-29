@@ -46,10 +46,12 @@ Minimum supported Rust version: 1.94.
 
 ## Cargo features
 
-None is on by default.
+`embedded-fonts` is on by default. Set `default-features = false` to
+use only document-embedded and installed fonts.
 
 | Feature | What it adds |
 |---|---|
+| `embedded-fonts` | The 16 embedded font programs (Carlito, Liberation Sans, Serif and Mono, 6.8 MB). Without them a render takes its faces from the machine and refuses a family neither installed nor covered by an open substitute with `FONT_UNAVAILABLE`; `convert::font_doctor` says what the machine has. |
 | `perf-profile` | Forwards to `jubarte-opc/perf-profile`: stage counters and timers. Diagnostic only. |
 | `test-support` | Hidden helpers for jubarte's own tests; not a public API. |
 
@@ -93,10 +95,25 @@ in this crate that keeps the original's metrics (Carlito for Calibri,
 Liberation Sans for Arial, Liberation Serif for Times New Roman, Liberation
 Mono for Courier New). A substitute can change the layout, so install the
 fonts your documents name for output closest to Word's. `JUBARTE_FONT_DIR` adds a font folder, and `JUBARTE_FONT_INDEX` moves
-the persistent font index (`off` disables it).
+the persistent font index (`off` disables it). `JUBARTE_SYSTEM_FONTS=off`
+skips the system, Word and cloud-font folders: a render then uses the
+embedded faces and `JUBARTE_FONT_DIR` alone.
 
 The crate bundles 16 font programs under `assets/fonts/`: Carlito and the
-Liberation Sans, Serif and Mono families, each in four styles. They keep
+Liberation Sans, Serif and Mono families, each in four styles. They are
+compiled in by the `embedded-fonts` feature. A build without it takes each
+face the programs stood for from the machine instead, and refuses a family
+neither installed nor covered by its open substitute with
+`FONT_UNAVAILABLE` (`ConvertError::FontUnavailable`) before writing a
+page. `convert::font_doctor` reports what such a build finds on a machine.
+The `FONT_UNAVAILABLE` guarantee covers missing catalogue faces, not missing
+script glyphs. CJK/Thai/Devanagari/Thaana without a covering document or
+installed fallback face paint `.notdef` blanks, even if a Latin substitute
+is available. `doctor` lists the installed styles of the known script
+fallback candidates in `script_families`; an empty `host` means missing.
+Neither this list nor the substitute list proves coverage of every glyph.
+
+The fonts keep
 their own licence: both families are under the SIL Open Font License 1.1,
 with their copyright notices in
 [`LICENSE-Carlito`](assets/fonts/LICENSE-Carlito) and
