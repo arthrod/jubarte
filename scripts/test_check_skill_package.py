@@ -391,3 +391,32 @@ def test_integration_tree_refuses_crlf_references(tmp_path):
     (tmp_path / "references/guide.md").write_bytes(b"text\r\n")
     with pytest.raises(ValueError, match="LF"):
         check_entries(tree_entries(tmp_path))
+
+
+def _deflated_zeros(size):
+    import io
+    import zipfile
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("jubarte/bin/jubarte", bytes(size))
+    return buffer
+
+
+def test_full_archive_past_the_protocol_ceiling_is_read(tmp_path):
+    # A full skill zip is ~22.9 MB extracted (#270); its archive must be readable.
+    import zipfile
+    from check_skill_package import archive_entries
+
+    with zipfile.ZipFile(_deflated_zeros(20_000_000)) as archive:
+        [entry] = archive_entries(archive, "full")
+    assert entry.size == 20_000_000
+
+
+def test_full_archive_still_has_a_decompression_bound():
+    import zipfile
+    from check_skill_package import archive_entries
+
+    with zipfile.ZipFile(_deflated_zeros(67_108_865)) as archive:
+        with pytest.raises(ValueError):
+            archive_entries(archive, "full")

@@ -220,7 +220,12 @@ def archive_content(archive: zipfile.ZipFile, info: zipfile.ZipInfo, budget: int
     return bytes(output)
 
 
-def archive_entries(archive: zipfile.ZipFile) -> list[Entry]:
+# Bytes an archive may expand to before reading stops. Full is exempt from the
+# 16 MiB ceiling (#270) but still gets a bound against decompression bombs.
+FULL_ARCHIVE_BOUND = 67_108_864
+
+
+def archive_entries(archive: zipfile.ZipFile, variant: str = "protocol") -> list[Entry]:
     entries = []
     for info in archive.infolist():
         # Require exactly one top-level skill folder, never normalize untrusted names.
@@ -242,10 +247,12 @@ def archive_entries(archive: zipfile.ZipFile) -> list[Entry]:
     # Validate names/kinds and advertised sizes before touching payloads.
     check_entries(
         [Entry(e.name, e.size, e.kind, b"{}" if e.name.lower().endswith(".json") else b"") for e in entries],
-        "protocol",
+        "full" if variant == "full" else "protocol",
     )
+    if variant == "full" and sum(e.size for e in entries) > FULL_ARCHIVE_BOUND:
+        raise ValueError(f"full archive bytes: over {FULL_ARCHIVE_BOUND}")
     verified = []
-    remaining = 16_777_215
+    remaining = FULL_ARCHIVE_BOUND if variant == "full" else 16_777_215
     by_name = {i.filename: i for i in archive.infolist()}
     for entry in entries:
         suffix = "/" if entry.kind == "directory" else ""
@@ -264,7 +271,7 @@ def check_tree(root: Path, variant: str = "slim", archive_path: Path | None = No
         raise ValueError("missing required package files or ambiguous executable")
     if archive_path is not None:
         with zipfile.ZipFile(archive_path) as archive:
-            inventory = archive_entries(archive)
+            inventory = archive_entries(archive, variant)
             check_entries(inventory, variant)
             if {(e.name, e.size) for e in inventory if e.kind == "file"} != {
                 (e.name, e.size) for e in entries if e.kind == "file"
