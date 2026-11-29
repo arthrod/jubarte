@@ -193,6 +193,39 @@ impl OutputRoot {
         self.dir.read(relative)
     }
 
+    /// Validate a portable relative input/output name without touching disk.
+    pub fn validate_path(relative: &Path) -> io::Result<()> {
+        validate_relative(relative)
+    }
+
+    /// Open only a regular file through this capability. The preflight avoids
+    /// opening known devices; the handle check rejects a raced replacement.
+    /// On Unix a raced FIFO cannot block the open (O_NONBLOCK).
+    pub fn open_regular(&self, relative: &Path) -> io::Result<std::fs::File> {
+        validate_relative(relative)?;
+        let regular = |is_file| {
+            if is_file {
+                Ok(())
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "input is not a regular file",
+                ))
+            }
+        };
+        regular(self.dir.metadata(relative)?.is_file())?;
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        let file = self.dir.open_with(relative, &options)?;
+        regular(file.metadata()?.is_file())?;
+        Ok(file.into_std())
+    }
+
     /// Stage and verify every file before committing any. Replacement is atomic
     /// per file, not across the set. Existing outputs survive all staging errors.
     ///

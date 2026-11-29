@@ -381,3 +381,6 @@ fn mcp_protocol_timeout_still_rejects_bad_cli_limits() {
     );
     server.eof();
 }
+
+#[path = "mcp/confinement.rs"]
+mod confinement;

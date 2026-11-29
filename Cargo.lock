@@ -1801,6 +1801,7 @@ dependencies = [
  "jubarte-opc",
  "jubarte-redlines",
  "jubarte-render",
+ "libc",
  "pulldown-cmark",
  "quick-xml 0.42.0",
  "regex",
@@ -1844,6 +1845,7 @@ dependencies = [
 name = "jubarte-mcp"
 version = "0.20.0"
 dependencies = [
+ "jubarte-edit",
  "rmcp",
  "tokio",
 ]

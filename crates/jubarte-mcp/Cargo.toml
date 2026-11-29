@@ -27,3 +27,4 @@ workspace = true
 [dependencies]
 rmcp = { workspace = true }
 tokio = { workspace = true }
+jubarte-edit = { workspace = true }

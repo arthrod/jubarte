@@ -29,7 +29,7 @@ pub struct ServeOptions {
 }
 
 struct Server {
-    _root: PathBuf,
+    _root: confinement::Root,
 }
 
 impl ServerHandler for Server {
@@ -79,7 +79,13 @@ pub fn resolve_root(path: &Path) -> Result<PathBuf, Error> {
 /// Only rmcp's transport writes stdout. The caller may report returned failures
 /// to stderr. EOF is successful both during discovery and after initialization.
 pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
-    let root = resolve_root(&opts.root)?;
+    let resolved = resolve_root(&opts.root)?;
+    let root = confinement::Root::open(&resolved).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("MCP root {}: {error}", resolved.display()),
+        )
+    })?;
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -98,3 +104,5 @@ pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
         }
     })
 }
+
+pub mod confinement;
