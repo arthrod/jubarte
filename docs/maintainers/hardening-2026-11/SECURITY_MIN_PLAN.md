@@ -3,6 +3,13 @@
 Date: 2026-11-25. Basis: `main` at f4766d707, plus the live settings of jandira-tech/jubarte read with `gh api` today.
 Status: Arthur decided 2026-11-29: **public issues**, and **`'self-hosted'` stays the first-option fallback** (SC2 is an accepted, documented risk; no runner-default change).
 
+> **As built, 2026-11-29.** Read this before the rest. Where the sections below disagree with this box, this box is right.
+>
+> - **SC5 / L1 withdrawn: my finding was wrong.** The verifier has 17 tests (`tests/it_cli/self_update_signature.rs`, fixtures in `tests/data/self_update/`, signed by zipsign 0.2.2). My grep missed the repo-root `tests/`. Evidence: the suite passes 17/17. All fixtures re-signed with zipsign 0.2.1 and fresh keys also pass 17/17. Mutating the verifier to always return Ok fails 12/17. #2557 is closed as not planned. "An empty key set returns Err" was also dropped: an empty set returning Ok is deliberate, because the caller verifies only when a key is shipped.
+> - **L2 (#2558) → arthrod/jubarte#204, branch `sec/01-ci-hygiene`.** It is not the step split below. Processes are reaped when the job ends, not between steps, so a leftover build process could read a later step's `/proc/<pid>/environ`. zipsign is therefore built by its own secret-free `zipsign` job and handed over as an artifact. `sign` runs `scripts/sign_archives.sh` on `ubuntu-latest` in environment `signing`. `ci_policy.py` was not written: the measurers are a `Signing` class in the existing `scripts/test_release_workflow.py`, with RED 9 → GREEN 57/57. `scripts/release.sh` step 0 refuses a repository-level `ZIPSIGN_PRIVATE_KEY` and an unprotected `signing` environment.
+> - **L3 (#2559) → arthrod/jubarte#205, branch `sec/02-build-pins`.** The rustup-init checksum was **already on main** (13518d656), so that half of the issue was wrong too. Its hashes match static.rust-lang.org. The images were also not all as I listed: the musllinux wheels build in `ghcr.io/rust-cross/rust-musl-cross:{x86_64,aarch64}-musl`, not musllinux images. The five build images are now digest-pinned, the wheel rows pass the action's own default image as `container:`, and `maturin-version: v1.16.0` is pinned (it used to float within `>=1.14,<2.0`). The measurer is `BuildPins` in the same test file: RED 3 → GREEN 61/61, plus a registry check of all 5 digests. **Still unpinned:** inside the wheel containers, maturin-action pipes `sh.rustup.rs`, the uv installer, patchelf and cffi. Closing that means replacing the action, which is out of the minimum and documented in `docs/maintainers/build-images.md`.
+> - **A1–A6 (#2560) and L4 (#2561) are waiting on Arthur.** L4 needs `keys/release-signing.pub`. L4's AC2 uses the existing `tests/data/self_update/signed-a.*` fixtures, since there are no L1 fixtures. Until A1/A2 are done, the next release run creates `signing` with no protection.
+
 This plan is the smallest set of changes that closes the four release-chain findings. It replaces Tasks 2 and 3 of `PLAN.md` for these items. F11 and F12 (the updater decoy and its size cap) stay in Task 3 as hardening. They are not in the minimum: once signatures are enforced, a decoy or swapped archive fails the signature check anyway.
 
 ---
@@ -68,7 +75,7 @@ Every layer follows the same steps:
 
 There is no CI wait except after the release.
 
-### L1 · `sec/01-verifier-tests`: test the verifier (SC5)
+### L1 · `sec/01-verifier-tests`: test the verifier (SC5) — WITHDRAWN 2026-11-29, see the box at the top
 
 **Change.**
 - Add test fixtures under `crates/jubarte-cli/tests/fixtures/zipsign/`, generated once with the **real** `zipsign 0.2.1` CLI and a throwaway key that is committed as a *test* key:
@@ -92,7 +99,7 @@ There is no CI wait except after the release.
 - [ ] **AC2:** The fixtures come from the real CLI. Measure: `scripts/make_zipsign_fixtures.sh .scratch/zs && zipsign verify tar .scratch/zs/signed.tar.gz .scratch/zs/test.pub` exits 0, and the same command on `tampered.tar.gz` exits non-zero. This is an independent check that the fixtures mean what the tests claim.
 - [ ] **AC3:** The tests in AC1 must fail if verification is broken. Measure: temporarily make `verify_signature` return `Ok(())` and run AC1. At least 4 tests must fail. Revert the change afterwards; the reviewer runs this.
 
-### L2 · `sec/02-ci-hygiene`: keep the key away from untrusted code (SC3)
+### L2 · `sec/02-ci-hygiene`: keep the key away from untrusted code (SC3) — built differently, see the box at the top
 
 **Change.**
 - `release.yml` "Sign archives":
@@ -117,7 +124,7 @@ There is no CI wait except after the release.
 - [ ] **AC4:** `actionlint` exits 0.
 - [ ] **AC5:** Signing works end to end without CI. Measure: `scripts/sign_archives.sh` with a throwaway key generated into `.scratch/sig/`, over a dummy tar.gz and zip, then `zipsign verify` on both, exits 0. Tamper with one byte and it must fail.
 
-### L3 · `sec/03-pin-build-inputs`: build from pinned inputs (SC4)
+### L3 · `sec/03-pin-build-inputs`: build from pinned inputs (SC4) — built, see the box at the top
 
 Pin only the inputs that end up in **shipped** artifacts. The smoke-test images (`ubuntu:20.04`, `debian:10`, `ubuntu:24.04`, `alpine`, `python:3.12-alpine`) only run the finished binary. They are out of the minimum.
 
