@@ -50,6 +50,16 @@ class Crates(unittest.TestCase):
 
 
 class Sources(unittest.TestCase):
+    def test_whitespace_qualified_network_paths(self):
+        for code in ["tokio :: net :: lookup_host(address)", "socket2 :: Socket :: new_dgram_ipv4()",
+                     "tokio \n :: net :: lookup_host(address)"]:
+            with self.subTest(code=code):
+                src = self.tree({"jubarte-mcp/src/confinement.rs": code})
+                self.assertEqual(len(check_no_network.network_uses(src)), 1)
+        src = self.tree({"jubarte-mcp/src/confinement.rs": "tokio :: sync :: Semaphore;\nlet x = 1;\nuse socket2 :: Socket;"})
+        self.assertEqual(check_no_network.network_uses(src),
+                         ["src/jubarte-mcp/src/confinement.rs:3: use socket2 :: Socket;"])
+
     def test_mcp_runtime_and_stdio_only(self):
         safe = "tokio::runtime::Builder::new_current_thread();\ntokio::io::stdin();\ntokio::io::stdout();\n"
         src = self.tree({"jubarte-mcp/src/lib.rs": safe})

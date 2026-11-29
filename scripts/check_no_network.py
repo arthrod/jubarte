@@ -156,6 +156,13 @@ def network_uses(src: Path) -> list[str]:
             continue
         text = path.read_text(encoding="utf-8")
         code = strip_comments(text)
+        # Rust permits whitespace (including newlines) around path separators.
+        # Keep original offsets so diagnostics still name the source line.
+        offsets = list(range(len(code)))
+        for match in reversed(list(re.finditer(r"\s*::\s*", code))):
+            start, end = match.span()
+            code = code[:start] + "::" + code[end:]
+            offsets[start:end] = [start, start]
         # Exact crate path, not a blanket tokio exception. Grouped/aliased
         # imports still trip the guard; use explicit non-network runtime paths.
         if path.is_relative_to(src / "jubarte-mcp") or (
@@ -164,13 +171,15 @@ def network_uses(src: Path) -> list[str]:
             code = re.sub(
                 r"\btokio::(?:runtime\b|sync\b|select(?=!)|spawn\b|"
                 r"task::spawn_blocking\b|io::(?:stdin|stdout|stderr)\b)",
-                "",
+                lambda match: " " * len(match.group()),
                 code,
             )
-        code = code.splitlines()
-        for number, (line, kept) in enumerate(zip(text.splitlines(), code), 1):
-            if API.search(kept):
-                uses.append(f"{path.relative_to(src.parent).as_posix()}:{number}: {line.strip()}")
+        source_lines = text.splitlines()
+        numbers = sorted({text.count("\n", 0, offsets[match.start()]) + 1
+                          for match in API.finditer(code)})
+        for number in numbers:
+            line = source_lines[number - 1]
+            uses.append(f"{path.relative_to(src.parent).as_posix()}:{number}: {line.strip()}")
     return uses
 
 
