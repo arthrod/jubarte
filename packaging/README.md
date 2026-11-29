@@ -19,13 +19,14 @@ python3 scripts/gen_market_manifests.py
 python3 scripts/gen_market_manifests.py --check
 python3 scripts/package_skill.py --variant slim --target macos-aarch64 \
   --binary target/skill/jubarte --output .scratch/l7/dist \
-  --market-dir .scratch/l7/market-slim
+  --market-dir .scratch/l7/market-slim \
+  --mcpb-dir .scratch/l7/desktop-slim
 unzip .scratch/l7/dist/jubarte-skill-slim-0.20.0-macos-aarch64.zip -d .scratch/l7/clean
 python3 scripts/check_skill_package.py .scratch/l7/clean/jubarte --variant slim \
   --archive .scratch/l7/dist/jubarte-skill-slim-0.20.0-macos-aarch64.zip
 claude plugin validate --strict .scratch/l7/market-slim
-mcpb validate .scratch/l7/market-slim/manifest.json
-mcpb pack .scratch/l7/market-slim .scratch/l7/dist/jubarte-slim-0.20.0-macos-aarch64.mcpb
+mcpb validate .scratch/l7/desktop-slim/manifest.json
+mcpb pack .scratch/l7/desktop-slim .scratch/l7/dist/jubarte-slim-0.20.0-macos-aarch64.mcpb
 ```
 
 For full, build with `cargo build --locked --profile skill --features mcp`
@@ -141,3 +142,10 @@ used in generated plugins. Hosts without the documented user configuration
 support must configure the native server directly with
 `jubarte mcp --root /absolute/documents`. Schema validation is not evidence
 of an interactive marketplace installation.
+
+
+Market wrappers contain a short end-user README with the release install
+command and direct MCP configuration. This maintainer guide stays in the
+repository. Pack Desktop bundles only from `--mcpb-dir`: that separate stage
+contains `manifest.json`, `README.md` and `skills/jubarte/`, without Claude
+Code/Codex/Registry/Gemini manifests or Gemini context.

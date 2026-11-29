@@ -173,3 +173,24 @@ def test_integration_truncated_or_unknown_binary_is_refused(tmp_path, data):
     binary.write_bytes(data)
     with pytest.raises(ValueError, match="binary.*target"):
         package(Path(__file__).resolve().parents[1], "slim", "macos-aarch64", binary, tmp_path / "out")
+
+
+def test_integration_mcpb_stage_contains_only_desktop_payload_and_user_readme(tmp_path):
+    from pathlib import Path
+    from package_skill import main
+
+    binary = tmp_path / "native"
+    binary.write_bytes(native_header("macos-aarch64"))
+    market = tmp_path / "market"
+    desktop = tmp_path / "desktop"
+    assert main(["--variant", "slim", "--target", "macos-aarch64", "--binary", str(binary),
+                 "--output", str(tmp_path / "out"), "--market-dir", str(market),
+                 "--mcpb-dir", str(desktop)]) == 0
+    assert {p.name for p in desktop.iterdir()} == {"README.md", "manifest.json", "skills"}
+    assert (desktop / "skills/jubarte/bin/jubarte").read_bytes() == binary.read_bytes()
+    user_readme = (market / "README.md").read_text()
+    assert "/plugin install jubarte-slim-macos-aarch64 --marketplace jandira-tech/jubarte" in user_readme
+    assert "jubarte mcp --root" in user_readme
+    assert "Layer 8" not in user_readme
+    assert "Document folder" in (desktop / "README.md").read_text()
+    assert (Path(__file__).resolve().parents[1] / "packaging/README.md").read_text() != user_readme

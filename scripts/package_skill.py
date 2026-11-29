@@ -15,7 +15,7 @@ import sys
 import zipfile
 
 from check_skill_package import Entry, check_entries, check_tree, tree_entries
-from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, version_at
+from gen_market_manifests import ROOT, TARGETS, VARIANTS, manifests, slug, version_at
 from sync_license_files import bundle
 
 
@@ -57,7 +57,50 @@ def zip_bytes(files: dict[str, bytes]) -> bytes:
     return output.getvalue()
 
 
-def package(root: Path, variant: str, target: str, binary: Path, output: Path, market_dir: Path | None = None) -> Path:
+
+def user_readme(variant: str, target: str, desktop: bool) -> bytes:
+    executable = TARGETS[target]["exe"]
+    install = (
+        "Open the .mcpb file in Claude Desktop and select an existing absolute "
+        "Document folder when prompted."
+        if desktop else
+        f"Install in Claude Code after this release is published:\n\n"
+        f"/plugin install {slug(variant, target)} --marketplace jandira-tech/jubarte\n\n"
+        "Choose an existing absolute Document folder when prompted."
+    )
+    return (
+        "# Jubarte\n\n" + install + "\n\n"
+        f"For another MCP client, configure the bundled executable directly:\n\n"
+        f"skills/jubarte/bin/{executable} mcp --root /absolute/documents\n\n"
+        "Jubarte reads and writes documents within that folder. "
+        "Use new output paths to preserve your originals.\n\n"
+        + ("Slim uses installed fonts for PDF/PNG rendering; run the bundled executable "
+           "with doctor --json to inspect available fonts.\n" if variant == "slim" else "")
+    ).encode()
+
+
+def stage_wrapper(root: Path, folder: Path, files: dict[str, bytes], version: str,
+                  target: str, variant: str, archive: Path, desktop: bool) -> None:
+    if folder.exists():
+        raise ValueError("market directory must be new (refusing stale files)")
+    staged = folder / "skills/jubarte"
+    for name, data in files.items():
+        path = staged / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(0o755 if name.startswith("bin/") else 0o644)
+    for name, data in manifests(version, target, variant).items():
+        if desktop and name != "manifest.json":
+            continue
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    if not desktop:
+        (folder / "GEMINI.md").write_bytes((root / "GEMINI.md").read_bytes())
+    (folder / "README.md").write_bytes(user_readme(variant, target, desktop))
+    check_tree(staged, variant, archive)
+
+def package(root: Path, variant: str, target: str, binary: Path, output: Path, market_dir: Path | None = None, mcpb_dir: Path | None = None) -> Path:
     version = version_at(root)
     if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
         raise ValueError("unsafe version")
@@ -83,21 +126,9 @@ def package(root: Path, variant: str, target: str, binary: Path, output: Path, m
     archive = output / f"jubarte-skill{VARIANTS[variant]['suffix']}-{version}-{target}.zip"
     archive.write_bytes(zip_bytes(files))
     if market_dir is not None:
-        if market_dir.exists():
-            raise ValueError("market directory must be new (refusing stale files)")
-        staged = market_dir / "skills/jubarte"
-        for name, data in files.items():
-            path = staged / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-            path.chmod(0o755 if name.startswith("bin/") else 0o644)
-        for name, data in manifests(version, target, variant).items():
-            path = market_dir / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(data)
-        (market_dir / "GEMINI.md").write_bytes((root / "GEMINI.md").read_bytes())
-        (market_dir / "README.md").write_bytes((root / "packaging/README.md").read_bytes())
-        check_tree(staged, variant, archive)
+        stage_wrapper(root, market_dir, files, version, target, variant, archive, False)
+    if mcpb_dir is not None:
+        stage_wrapper(root, mcpb_dir, files, version, target, variant, archive, True)
     return archive
 
 
@@ -108,10 +139,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--market-dir", type=Path, help="new directory for Claude/Gemini/Codex/MCPB wrapper")
+    parser.add_argument("--market-dir", type=Path, help="new directory for Claude/Gemini/Codex wrapper")
+    parser.add_argument("--mcpb-dir", type=Path, help="new directory containing only the Claude Desktop bundle")
     args = parser.parse_args(argv)
     try:
-        print(package(args.root, args.variant, args.target, args.binary, args.output, args.market_dir))
+        print(package(args.root, args.variant, args.target, args.binary, args.output, args.market_dir, args.mcpb_dir))
     except (ValueError, OSError) as error:
         print(f"REFUSED: {error}", file=sys.stderr)
         return 1
