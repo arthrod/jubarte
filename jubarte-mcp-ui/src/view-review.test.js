@@ -43,3 +43,46 @@ for(const transition of ['empty result','file list','tool input','current previe
  if(transition==='file list')expect(document.getElementById('files').hidden).toBe(false);
  else expect(document.getElementById('empty-title').textContent).toBe(expected);
 });
+
+it('#286 hiding a column closes its discussion drawer when the column returns', async () => {
+  vi.resetModules();
+  const { App } = await import('@modelcontextprotocol/ext-apps');
+  document.documentElement.innerHTML = markup;
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  vi.stubGlobal('requestAnimationFrame', () => 0);
+  vi.stubGlobal('OffscreenCanvas', class {
+    getContext() { return { font: '', measureText: text => ({ width: text.length * 7 }) }; }
+  });
+  const [client, host] = InMemoryTransport.createLinkedPair();
+  bridge = new AppBridge(null, { name: 'test-host', version: '1' }, { serverTools: {} });
+  bridge.oncalltool = async ({ arguments: { path } }) => ({
+    content: [], structuredContent: { path, markdown: '---\nview: tracked\n---\n\n<!-- p0 -->\nReview {==word==}{>>c1 @Ann: Please check this.<<}\n' },
+  });
+  await bridge.connect(host);
+  const connect = App.prototype.connect;
+  vi.spyOn(App.prototype, 'connect').mockImplementation(function () {
+    app = this;
+    return connect.call(this, client);
+  });
+  await import('./view.js');
+  const calls = vi.spyOn(app, 'callServerTool');
+  await bridge.sendToolResult({ content: [], structuredContent: { paths: ['a.docx', 'b.docx'] } });
+  await Promise.all(calls.mock.results.map(call => call.value));
+  await Promise.resolve();
+  const column = document.querySelector('[data-path="a.docx"]');
+  const drawer = column.querySelector('[id$="embed-discussions"]');
+  const toggle = column.querySelector('[id$="show-discussions"]');
+  expect(toggle.hidden).toBe(false);
+  toggle.click();
+  expect(column.hidden).toBe(false);
+  expect(drawer.hidden).toBe(false);
+  expect(toggle.getAttribute('aria-expanded')).toBe('true');
+  document.getElementById('view-single').click();
+  expect(column.hidden).toBe(true);
+  expect(drawer.hidden).toBe(true);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+  document.getElementById('view-2').click();
+  expect(column.hidden).toBe(false);
+  expect(drawer.hidden).toBe(true);
+  expect(toggle.getAttribute('aria-expanded')).toBe('false');
+});

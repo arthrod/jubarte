@@ -380,10 +380,13 @@ function createColumn(column, prefix = "") {
       if (previews.size) showView(mode);
     };
   }
-  $("show-discussions").onclick = () => showThreads();
-  $("close-discussions").onclick = () => {
+  function closeThreads() {
     $("embed-discussions").hidden = true;
     $("show-discussions").setAttribute("aria-expanded", "false");
+  }
+  $("show-discussions").onclick = () => showThreads();
+  $("close-discussions").onclick = () => {
+    closeThreads();
     $("show-discussions").focus();
   };
   $("back").onclick = $("empty-back").onclick = () => {
@@ -393,7 +396,7 @@ function createColumn(column, prefix = "") {
   const observer = new ResizeObserver(fit);
   observer.observe($("pages-fit"));
   return {
-    column, open, onInput, onResult, fit,
+    column, open, onInput, onResult, fit, closeThreads,
     fail,
     destroy() { generation++; clearPages(); observer.disconnect(); },
   };
@@ -426,7 +429,10 @@ function updateLayout() {
   const shown = [...besides.slice(0, count - 1), main];
   const container = $("document-columns");
   container.style.setProperty("--columns", String(shown.length));
-  for (const pane of columns) pane.column.hidden = !shown.includes(pane);
+  for (const pane of columns) {
+    pane.column.hidden = !shown.includes(pane);
+    if (pane.column.hidden) pane.closeThreads();
+  }
   // Actual DOM order follows reading and keyboard order, not just CSS order.
   for (const pane of [...shown, ...columns.filter(p => !shown.includes(p))]) container.append(pane.column);
   for (const n of [1, 2, 3]) {
