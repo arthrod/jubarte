@@ -71,7 +71,8 @@ finished publication. One job runs and four wait; the fifth waiter receives
 losing an async request does not release a permit owned by its running worker.
 Synchronous engine work has no cooperative cancellation hook: cancelling its
 request token does not stop the worker or free its permit. While that cancelled
-worker remains alive, queued and newly arriving jobs receive `BUSY` immediately.
+worker remains alive, queued and newly arriving jobs receive `STALLED` immediately. `BUSY` means only queue saturation; do not retry a
+`STALLED` worker in a tight loop.
 The gate recovers when the worker exits. If it never exits, the client must
 restart the server; timing out a `spawn_blocking` join cannot kill its thread.
 The async handler must pass the request token unchanged and move its permit
