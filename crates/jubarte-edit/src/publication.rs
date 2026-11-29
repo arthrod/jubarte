@@ -375,6 +375,7 @@ const STAGING_CONTAINER: &str = ".jubarte-staging";
 
 struct PrivateStaging {
     dir: cap_std::fs::Dir,
+    _lock: std::fs::File,
 }
 
 impl PrivateStaging {
@@ -393,11 +394,80 @@ impl PrivateStaging {
                 return Err(io::Error::new(io::ErrorKind::PermissionDenied, "staging container must have mode 0700"));
             }
         }
-        if let Err(error) = sweep_staging(&dir, std::time::SystemTime::now()) {
+        let cleanup_error = sweep_owners(&dir).err();
+        let name = staging_suffix();
+        dir.create_dir_with(&name, &builder)?;
+        let owner = open_dir_nofollow(&dir, Path::new(&name))?;
+        let mut options = private_file_options();
+        options.read(true).write(true).create_new(true);
+        let lock = owner.open_with("lock", &options)?.into_std();
+        lock.try_lock()?;
+        // Publish ownership only after locking. A concurrent startup ignores
+        // partially initialized owner directories and can never steal them.
+        {
+            use std::io::Write;
+            owner.open_with(STAGING_MARKER, &options)?.write_all(STAGING_MAGIC)?;
+        }
+        if let Some(error) = cleanup_error {
             eprintln!("jubarte: staging cleanup incomplete: {error}");
         }
-        Ok(Self { dir })
+        Ok(Self { dir: owner, _lock: lock })
     }
+}
+
+fn private_file_options() -> cap_std::fs::OpenOptions {
+    let mut options = cap_std::fs::OpenOptions::new();
+    options._cap_fs_ext_follow(cap_primitives::fs::FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NONBLOCK);
+    }
+    options
+}
+
+// Only startup can invoke recovery. One total budget covers all dead owners;
+// lock errors and cleanup errors are best effort and reported once by the caller.
+fn sweep_owners(container: &cap_std::fs::Dir) -> io::Result<()> {
+    let mut remaining = 4096;
+    let mut first_error = None;
+    for entry in container.entries()? {
+        if let Err(error) = sweep_entry(&mut remaining) {
+            first_error.get_or_insert(error);
+            break;
+        }
+        let result = (|| {
+            let entry = entry?;
+            let owner = match open_dir_nofollow(container, Path::new(&entry.file_name())) {
+                Ok(owner) => owner,
+                Err(_) => return Ok(()),
+            };
+            if !marked_staging(&owner) { return Ok(()); }
+            let mut options = private_file_options();
+            options.read(true).write(true);
+            let lock = owner.open_with("lock", &options)?.into_std();
+            if !lock.metadata()?.is_file() { return Ok(()); }
+            match lock.try_lock() {
+                Ok(()) => (),
+                Err(std::fs::TryLockError::WouldBlock) => return Ok(()),
+                Err(std::fs::TryLockError::Error(error)) => return Err(error),
+            }
+            if !marked_staging(&owner) { return Ok(()); }
+            sweep_staging(&owner, &mut remaining)?;
+            // Preserve unfamiliar entries and retain the marker for later recovery.
+            for entry in owner.entries()? {
+                sweep_entry(&mut remaining)?;
+                let name = entry?.file_name();
+                if name != "lock" && name != STAGING_MARKER { return Ok(()); }
+            }
+            owner.remove_file(STAGING_MARKER)?;
+            owner.remove_file("lock")?;
+            drop(lock);
+            remove_empty_owned(owner)
+        })();
+        if let Err(error) = result { first_error.get_or_insert(error); }
+    }
+    first_error.map_or(Ok(()), Err)
 }
 
 fn private_dir_builder() -> cap_std::fs::DirBuilder {
@@ -417,9 +487,8 @@ const STAGING_MAGIC: &[u8] = b"jubarte private staging v1\n";
 
 fn marked_staging(dir: &cap_std::fs::Dir) -> bool {
     use std::io::Read;
-    let mut options = cap_std::fs::OpenOptions::new();
+    let mut options = private_file_options();
     options.read(true);
-    options._cap_fs_ext_follow(cap_primitives::fs::FollowSymlinks::No);
     let Ok(file) = dir.open_with(STAGING_MARKER, &options) else { return false; };
     if !file.metadata().is_ok_and(|m| m.is_file() && m.len() == STAGING_MAGIC.len() as u64) {
         return false;
@@ -428,8 +497,7 @@ fn marked_staging(dir: &cap_std::fs::Dir) -> bool {
     file.take(STAGING_MAGIC.len() as u64 + 1).read_to_end(&mut bytes).is_ok() && bytes == STAGING_MAGIC
 }
 
-fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::Result<()> {
-    let mut remaining = 4096usize;
+fn sweep_staging(dir: &cap_std::fs::Dir, remaining: &mut usize) -> io::Result<()> {
     let mut work = vec![(dir.try_clone()?, 0usize)];
     while let Some((dir, depth)) = work.pop() {
     // Inaccessible, vanished or virtual directories cannot contain staging we
@@ -449,7 +517,7 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
         Err(e) => return Err(e),
     };
     for entry in entries {
-        sweep_entry(&mut remaining)?;
+        sweep_entry(remaining)?;
         let entry = entry?;
         let Ok(metadata) = entry.metadata() else {
             continue;
@@ -463,14 +531,11 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
         };
         if name.to_str().is_some_and(is_staging_name) {
             if !marked_staging(&child) { continue; }
-            if child.dir_metadata()?.modified()?.into_std() >= before {
-                continue;
-            }
             for item in child.entries()? {
-                sweep_entry(&mut remaining)?;
+                sweep_entry(remaining)?;
                 let item = item?;
                 let metadata = item.metadata()?;
-                if metadata.is_symlink() || metadata.modified()?.into_std() >= before {
+                if metadata.is_symlink() {
                     continue;
                 }
                 if item.file_name() == "bytes" && metadata.is_file() {
@@ -478,12 +543,11 @@ fn sweep_staging(dir: &cap_std::fs::Dir, before: std::time::SystemTime) -> io::R
                 } else if item.file_name() == "names" && metadata.is_dir() {
                     let names = open_dir_nofollow(&child, Path::new("names"))?;
                     for claim in names.entries()? {
-                        sweep_entry(&mut remaining)?;
+                        sweep_entry(remaining)?;
                         let claim = claim?;
                         let metadata = claim.metadata()?;
                         if metadata.is_file()
                             && !metadata.is_symlink()
-                            && metadata.modified()?.into_std() < before
                         {
                             claim.remove_file()?;
                         }
@@ -1083,6 +1147,42 @@ mod tests {
     use std::collections::BTreeMap;
 
     #[test]
+    fn dead_owner_is_recovered_but_live_and_unmarked_owners_survive() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = OutputRoot::open_confined(temp.path()).unwrap();
+        let owner = &first.staging.as_ref().unwrap().dir;
+        let name = ".jubarte-0123456789abcdef0123456789abcdef.partial";
+        owner.create_dir(name).unwrap();
+        let abandoned = owner.open_dir(name).unwrap();
+        abandoned.write(STAGING_MARKER, STAGING_MAGIC).unwrap();
+        abandoned.write("bytes", b"abandoned").unwrap();
+        let foreign = temp.path().join(STAGING_CONTAINER).join("foreign");
+        std::fs::create_dir(&foreign).unwrap();
+        std::fs::write(foreign.join("bytes"), b"keep").unwrap();
+        let second = OutputRoot::open_confined(temp.path()).unwrap();
+        assert_eq!(abandoned.read("bytes").unwrap(), b"abandoned");
+        drop(abandoned);
+        let owned_name = std::fs::read_dir(temp.path().join(STAGING_CONTAINER)).unwrap()
+            .map(Result::unwrap).find(|e| e.path().join(name).exists()).unwrap().path();
+        drop(first);
+        let _third = OutputRoot::open_confined(temp.path()).unwrap();
+        assert!(!owned_name.exists(), "dead owner survived recovery");
+        assert_eq!(std::fs::read(foreign.join("bytes")).unwrap(), b"keep");
+        assert!(second.staging.as_ref().unwrap().dir.read(STAGING_MARKER).is_ok());
+    }
+
+    #[test]
+    fn second_server_preserves_live_staging_even_after_root_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let first = OutputRoot::open_confined(temp.path()).unwrap();
+        let pending = first.prepare_new(Path::new("out"), b"live").unwrap();
+        drop(first);
+        let second = OutputRoot::open_confined(temp.path()).unwrap();
+        pending.commit().unwrap();
+        assert_eq!(second.read(Path::new("out")).unwrap(), b"live");
+    }
+
+    #[test]
     fn server_staging_is_central_and_never_walks_user_tree() {
         let temp = tempfile::tempdir().unwrap();
         let legacy = temp.path().join("user/.jubarte-0123456789abcdef0123456789abcdef.partial");
@@ -1106,7 +1206,11 @@ mod tests {
         let container = temp.path().join(STAGING_CONTAINER);
         std::fs::create_dir(&container).unwrap();
         std::fs::set_permissions(&container, std::fs::Permissions::from_mode(0o700)).unwrap();
-        let stale = container.join(".jubarte-0123456789abcdef0123456789abcdef.partial");
+        let owner = container.join("dead");
+        std::fs::create_dir(&owner).unwrap();
+        std::fs::write(owner.join(STAGING_MARKER), STAGING_MAGIC).unwrap();
+        std::fs::write(owner.join("lock"), b"").unwrap();
+        let stale = owner.join(".jubarte-0123456789abcdef0123456789abcdef.partial");
         std::fs::create_dir(&stale).unwrap();
         std::fs::write(stale.join(STAGING_MARKER), STAGING_MAGIC).unwrap();
         std::fs::write(stale.join("bytes"), b"stale").unwrap();
@@ -1126,13 +1230,13 @@ mod tests {
             path.push("d");
             std::fs::create_dir(&path).unwrap();
         }
-        assert!(sweep_staging(&root.dir, std::time::SystemTime::now()).is_err(), "depth limit missing");
+        assert!(sweep_staging(&root.dir, &mut 4096).is_err(), "depth limit missing");
         let wide = tempfile::tempdir().unwrap();
         for n in 0..4097 {
             std::fs::write(wide.path().join(n.to_string()), b"").unwrap();
         }
         let root = OutputRoot::open(wide.path()).unwrap();
-        assert!(sweep_staging(&root.dir, std::time::SystemTime::now()).is_err(), "entry limit missing");
+        assert!(sweep_staging(&root.dir, &mut 4096).is_err(), "entry limit missing");
     }
 
     // Filesystem integration: ownership markers gate crash recovery.
@@ -1144,7 +1248,7 @@ mod tests {
         std::fs::create_dir(&fake).unwrap();
         std::fs::write(fake.join("bytes"), b"user data").unwrap();
         let root = OutputRoot::open(temp.path()).unwrap();
-        sweep_staging(&root.dir, std::time::SystemTime::now() + std::time::Duration::from_secs(60)).unwrap();
+        sweep_staging(&root.dir, &mut 4096).unwrap();
         assert_eq!(std::fs::read(fake.join("bytes")).unwrap(), b"user data");
     }
 
