@@ -270,6 +270,16 @@ pub fn splice_trailing_short_pure_dels_midstream(dom: &mut Dom, root: NodeId) {
         if !dom.name_is(node, &W::tbl()) {
             return false;
         }
+        // A row inside a wrapper (`w:sdt`, `w:customXml`) is none of the
+        // direct rows read below, and may survive rejection: such a table
+        // is not shown to disappear (CodeAnt on arthrod/jubarte#172).
+        if dom.elements(node, None).into_iter().any(|child| {
+            !dom.name_is(child, &W::tbl_pr())
+                && !dom.name_is(child, &W::tbl_grid())
+                && !dom.name_is(child, &W::tr())
+        }) {
+            return false;
+        }
         let rows = dom.elements(node, Some(&W::tr()));
         !rows.is_empty()
             && rows.iter().all(|&row| {

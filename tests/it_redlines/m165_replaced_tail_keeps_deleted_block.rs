@@ -482,3 +482,37 @@ fn a_structurally_inserted_paragraph_still_nests_the_short_title() {
         );
     }
 }
+
+/// A table whose direct rows are all inserted can still hold a row that
+/// survives rejection inside a wrapper (`w:sdt`, `w:customXml`): the table
+/// does not disappear, so the deleted block stays whole (CodeAnt on
+/// arthrod/jubarte#172).
+#[test]
+fn a_kept_row_inside_a_wrapper_keeps_the_deleted_block_whole() {
+    let row = |text: &str, ins: bool| {
+        let properties = if ins {
+            "<w:trPr><w:ins w:id=\"3\" w:author=\"Review\"/></w:trPr>"
+        } else {
+            ""
+        };
+        format!("<w:tr>{properties}<w:tc>{}</w:tc></w:tr>", para(text))
+    };
+    for wrapper in ["w:sdt", "w:customXml"] {
+        let wrapped = if wrapper == "w:sdt" {
+            format!(
+                "<w:sdt><w:sdtContent>{}</w:sdtContent></w:sdt>",
+                row("Kept", false)
+            )
+        } else {
+            format!(
+                "<w:customXml w:element=\"r\">{}</w:customXml>",
+                row("Kept", false)
+            )
+        };
+        let first = format!(
+            "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr><w:tblGrid/>{}{wrapped}</w:tbl>",
+            row("New", true)
+        );
+        keeps_the_block_whole(&format!("a kept row inside {wrapper}"), &first);
+    }
+}
