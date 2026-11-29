@@ -20,19 +20,17 @@ import os
 import re
 import stat
 import sys
-import zipfile
 from collections.abc import Generator, Sequence
 from dataclasses import asdict
 from datetime import datetime, timezone
 from importlib import resources
-from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal
 
 try:
     from mcp.server import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
-    from mcp.types import CallToolResult, TextContent, ToolAnnotations
+    from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 except ImportError as exc:  # pragma: no cover - exercised only without the extra
     raise ImportError("jubarte-mcp needs the MCP SDK: pip install 'jubarte-docx[mcp]'") from exc
 
@@ -84,6 +82,8 @@ _VIEW_META = {
 # The serialized UTF-8 JSON of one preview; hosts persist tool results of a
 # few MiB at most.
 _PREVIEW_LIMIT = 2 * 1024 * 1024
+# One picture's bytes, sent to the card on its own (#95).
+_IMAGE_LIMIT = 8 * 1024 * 1024
 # A picture's reference definition as the engine writes it. The card draws a
 # picture as a chip whose tooltip is this address, so it is sent its type and
 # size, not its bytes (a document's pictures can pass the limit alone).
@@ -91,36 +91,107 @@ _IMAGE_DEFINITION = re.compile(r"^(\[[^\]\n]+\]: )<data:([\w.+-]+/[\w.+-]+);base
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
-def _image_stand_ins(markdown: str) -> str:
-    """`[image1]: <data:image/png;base64,…>` as `[image1]: <image/png, 412 KB>`.
+def _outside_code(markdown: str) -> Generator[tuple[str, bool], None, None]:
+    """Each line of `markdown` with whether it sits outside fenced code.
 
-    Only a definition outside fenced code: inside one the shape is the
-    document's text, and the card draws it as written (#31).
+    Inside a fence a picture definition's shape is the document's text, and
+    the card draws it as written (#31). Lines end at \n only, as the Markdown
+    reader reads them; str.splitlines would also end one at U+2028, U+2029 or
+    U+0085 inside a code line (#91).
     """
-
-    def stand_in(found: re.Match[str]) -> str:
-        payload = found.group(3)
-        size = len(payload) * 3 // 4 - payload[-2:].count("=")
-        return f"{found.group(1)}<{found.group(2)}, {round(size / 1024)} KB>"
-
-    out: list[str] = []
     fence: str | None = None
-    for line in markdown.splitlines(keepends=True):
+    for line in re.split(r"(?<=\n)", markdown):
         opener = _FENCE.match(line.rstrip("\r\n"))
         if fence is None:
             if opener and not (opener.group(1)[0] == "`" and "`" in opener.group(2)):
                 fence = opener.group(1)
+                yield line, False
             else:
-                line = _IMAGE_DEFINITION.sub(stand_in, line)
-        elif (
+                yield line, True
+            continue
+        if (
             opener
             and opener.group(1)[0] == fence[0]
             and len(opener.group(1)) >= len(fence)
             and not opener.group(2).strip()
         ):
             fence = None
-        out.append(line)
-    return "".join(out)
+        yield line, False
+
+
+def _decoded_size(payload: str) -> int:
+    """The byte count a standard base64 payload decodes to.
+
+    One formula for the preview's stand-in and docx_image's limit, so the size the
+    card advertises is the size the tool checks (#120 K123).
+    """
+    return len(payload) * 3 // 4 - payload[-2:].count("=")
+
+
+def _image_stand_ins(markdown: str) -> str:
+    """`[image1]: <data:image/png;base64,…>` as `[image1]: <image/png, 412 KB>`.
+
+    The label stays: it is the id docx_image takes to send the bytes (#95).
+    """
+
+    def stand_in(found: re.Match[str]) -> str:
+        payload = found.group(3)
+        size = _decoded_size(payload)
+        pixels = _raster_size(found.group(2), payload)
+        extent = f", {pixels[0]}x{pixels[1]} px" if pixels else ""
+        return f"{found.group(1)}<{found.group(2)}, {round(size / 1024)} KB{extent}>"
+
+    return "".join(_IMAGE_DEFINITION.sub(stand_in, line) if live else line for line, live in _outside_code(markdown))
+
+
+def _raster_size(mime: str, payload: str) -> tuple[int, int] | None:
+    """A PNG, GIF, BMP or JPEG's pixel width and height from its header (#122).
+
+    A picture the engine regenerates carries no drawing comment; the card
+    sizes it as the engine writes it, one pixel to a px, from this.
+    """
+    import base64
+    import struct
+
+    try:
+        raw = base64.b64decode(payload if mime == "image/jpeg" else payload[:64], validate=False)
+    except ValueError:
+        return None
+    size: tuple[int, int] | None = None
+    if mime == "image/png" and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR" and len(raw) >= 24:
+        size = struct.unpack(">II", raw[16:24])
+    elif mime == "image/gif" and raw[:4] == b"GIF8" and len(raw) >= 10:
+        size = struct.unpack("<HH", raw[6:10])
+    elif mime == "image/bmp" and raw[:2] == b"BM" and len(raw) >= 26:
+        # An OS/2 core header (12 bytes) holds 16-bit sizes; the later ones 32-bit, signed (#125).
+        if struct.unpack("<I", raw[14:18])[0] == 12:
+            size = struct.unpack("<HH", raw[18:22])
+        else:
+            width, height = struct.unpack("<ii", raw[18:26])
+            size = (abs(width), abs(height))
+    elif mime == "image/jpeg" and raw[:2] == b"\xff\xd8":
+        at = 2
+        while at + 9 <= len(raw) and raw[at] == 0xFF:
+            # Any number of 0xFF fill bytes may come before a marker (ITU T.81 B.1.1.2, #125).
+            if raw[at + 1] == 0xFF:
+                at += 1
+                continue
+            marker, length = raw[at + 1], struct.unpack(">H", raw[at + 2 : at + 4])[0]
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                height, width = struct.unpack(">HH", raw[at + 5 : at + 9])
+                size = (width, height)
+                break
+            at += 2 + length
+    return size if size and size[0] > 0 and size[1] > 0 else None
+
+
+def _image_definition(markdown: str, label: str) -> tuple[str, str] | None:
+    """The mime type and base64 payload of picture `label`, outside code."""
+    want = f"[{label}]: "
+    for line, live in _outside_code(markdown):
+        if live and (found := _IMAGE_DEFINITION.match(line)) and found.group(1) == want:
+            return found.group(2), found.group(3)
+    return None
 
 
 # docx_view's listing: files returned, directory entries visited, depth.
@@ -128,28 +199,6 @@ _LIST_FILES = 200
 _LIST_VISITS = 5000
 _LIST_DEPTH = 6
 _LIST_SKIP = frozenset({".scratch", "node_modules", "target", "__pycache__"})
-# A story's moved runs, as jubarte-app's desk keys them for the reader.
-_STORIES = (("body", None), ("footnotes", "word/footnotes.xml"), ("endnotes", "word/endnotes.xml"))
-_MOVE = re.compile(r"<(?:[A-Za-z_][\w.-]*:)?(moveTo|moveFrom)(?=[\s/>])([^>]*)>")
-_ID = re.compile(r"""(?:^|\s)(?:[A-Za-z_][\w.-]*:)?id\s*=\s*(?:"([^"]*)"|'([^']*)')""")
-_XML_REF = re.compile(r"&(?:#x([0-9A-Fa-f]+)|#([0-9]+)|(amp|lt|gt|quot|apos));")
-_XML_NAMED = {"amp": "&", "lt": "<", "gt": ">", "quot": '"', "apos": "'"}
-
-
-def _xml_text(value: str) -> str:
-    """An attribute's value as an XML reader sees it: the five named
-    entities and numeric character references decoded (#41)."""
-
-    def one(m: re.Match[str]) -> str:
-        if m.group(3):
-            return _XML_NAMED[m.group(3)]
-        code = int(m.group(1), 16) if m.group(1) else int(m.group(2))
-        return chr(code) if 0 < code <= 0x10FFFF else m.group(0)
-
-    return _XML_REF.sub(one, value)
-
-
-_PART_LIMIT = 64 * 1024 * 1024
 
 
 def resolve_action(action: str) -> str:
@@ -168,72 +217,37 @@ def _plain(value: Any) -> Any:
     return value
 
 
-def _main_part(package: zipfile.ZipFile) -> str:
-    """The officeDocument part named by the package relationships."""
-    try:
-        rels = package.read("_rels/.rels").decode("utf-8", "replace")
-    except KeyError:
-        return "word/document.xml"
-    for rel in re.findall(r"<(?:[\w.-]+:)?Relationship\b[^>]*>", rels):
-        if "/officeDocument" in rel:
-            target = re.search(r"""Target\s*=\s*["']([^"']+)""", rel)
-            if target:
-                return target.group(1).lstrip("/")
-    return "word/document.xml"
-
-
-_HIDDEN = {"<!--": "-->", "<![CDATA[": "]]>"}
-_HIDDEN_OPEN = re.compile("|".join(re.escape(opener) for opener in _HIDDEN))
-
-
-def _without_comments(xml: str) -> str:
-    """`xml` without its comments and CDATA sections (text that only looks
-    like markup), in one pass: an unclosed opener drops the rest, as a
-    parser would refuse it."""
-    out: list[str] = []
-    at = 0
-    while True:
-        found = _HIDDEN_OPEN.search(xml, at)
-        if found is None:
-            break
-        start, opener = found.start(), found.group()
-        out.append(xml[at:start])
-        end = xml.find(_HIDDEN[opener], start + len(opener))
-        if end < 0:
-            return "".join(out)
-        at = end + len(_HIDDEN[opener])
-    out.append(xml[at:])
-    return "".join(out)
+def revision_kinds(changes: Sequence[Any]) -> dict[str, str]:
+    """`{story}:rev:{w:id}` to `moveins`/`movedel` for every moved run the
+    engine reports, in every story: the map jubarte-app's desk gives its
+    reader, which renders moves as plain ins/del without it. The engine
+    reads the package as XML does (comments, processing instructions,
+    namespaces, entities) and finds each story through its relationship
+    (#55), so this map is the engine's, not a scan of the text."""
+    kinds: dict[str, str] = {}
+    for change in changes:
+        if change.kind != "move" or change.move_side not in ("from", "to"):
+            continue
+        kind = "moveins" if change.move_side == "to" else "movedel"
+        for ident in _canonical_ids(change.id):
+            kinds[ident] = kind
+    return kinds
 
 
 def move_kinds(docx: bytes) -> dict[str, str]:
-    """`{story}:rev:{w:id}` to `moveins`/`movedel` for every w:moveTo and
-    w:moveFrom in the body, footnotes and endnotes: the map jubarte-app's
-    desk gives its reader, which renders moves as plain ins/del without it.
-    A scan of the raw XML, so no entity is ever expanded; a part larger than
-    64 MiB uncompressed is skipped."""
-    kinds: dict[str, str] = {}
-    try:
-        with zipfile.ZipFile(BytesIO(docx)) as package:
-            for story, name in _STORIES:
-                part = name or _main_part(package)
-                try:
-                    info = package.getinfo(part)
-                except KeyError:
-                    continue
-                if info.file_size > _PART_LIMIT:
-                    continue
-                # A commented-out element is no move: drop comments first.
-                xml = _without_comments(package.read(info).decode("utf-8", "replace"))
-                for m in _MOVE.finditer(xml):
-                    ident = _ID.search(m.group(2))
-                    if ident:
-                        raw = ident.group(1) if ident.group(1) is not None else ident.group(2)
-                        value = _xml_text(raw)
-                        kinds[f"{story}:rev:{value}"] = "moveins" if m.group(1) == "moveTo" else "movedel"
-    except (zipfile.BadZipFile, OSError, ValueError):
-        return {}
-    return kinds
+    """`revision_kinds` of a package's changes."""
+    return revision_kinds(Document(docx).changes())
+
+
+def _canonical_ids(ident: str) -> list[str]:
+    """The reader's `{story}:rev:{w:id}` keys for an engine change id:
+    `r7` and `r7+8` in the body, `footnotes.r3` in a story, a long id
+    `notes-custom:rev:7` as it is."""
+    if ":rev:" in ident:
+        return [ident]
+    story = _story(ident)
+    short = ident.rsplit(".", 1)[-1] if "." in ident else ident
+    return [f"{story}:rev:{wid}" for wid in short.removeprefix("r").split("+")]
 
 
 def _story(ident: str) -> str:
@@ -357,7 +371,7 @@ def list_documents(root: Path) -> tuple[list[dict[str, Any]], bool]:
                     continue
                 path = f"{rel}/{name}" if rel else name
                 if stat.S_ISDIR(st.st_mode):
-                    if depth + 1 < _LIST_DEPTH:
+                    if depth + 1 <= _LIST_DEPTH:
                         subfolders.append((path, depth + 1))
                     else:
                         truncated = True
@@ -740,6 +754,10 @@ def build_server(*, root: Path) -> MCPServer:
             text = (
                 f"{len(files)} .docx files under the root{more}:\n" + "\n".join(lines)
                 if files
+                # A spent budget is not proof of absence (#64).
+                else "The search stopped before it found a .docx file (too many entries under the root); "
+                "name a file with path."
+                if truncated
                 else "No .docx files under the root."
             )
             return CallToolResult(
@@ -767,6 +785,7 @@ def build_server(*, root: Path) -> MCPServer:
         track = {"tracked": None, "accepted": "accept", "original": "reject"}[view]
         markdown, warnings = engine(lambda: _native.read_view(data, track_changes=track, page_markers=False))
         markdown = _image_stand_ins(markdown)
+        changes = engine(doc.changes)
         preview = {
             "path": relative(p),
             "name": p.name,
@@ -774,14 +793,37 @@ def build_server(*, root: Path) -> MCPServer:
             "view": view,
             "markdown": markdown,
             "warnings": list(warnings),
-            "revision_kinds": move_kinds(data) if view == "tracked" else {},
-            "counts": change_counts(engine(doc.changes)),
+            "revision_kinds": revision_kinds(changes) if view == "tracked" else {},
+            "counts": change_counts(changes),
         }
         if len(json.dumps(preview, ensure_ascii=False).encode()) > _PREVIEW_LIMIT:
             raise ToolError(f"{p.name} is too large to preview; read it with docx_text")
         c = preview["counts"]
         text = f"{p.name}: {c['inserted']} inserted, {c['deleted']} deleted, {c['moved']} moved, {c['formatted']} formatted."
         return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=preview)
+
+    @mcp.tool(annotations=_READ, meta=_APP_ONLY)
+    def docx_image(
+        path: str,
+        id: str,
+        view: Literal["tracked", "accepted", "original"] = "tracked",
+        sha256: str | None = None,
+    ) -> CallToolResult:
+        """The document card's picture fetch (hidden from the model in MCP Apps hosts): the bytes of picture `id` (the label docx_preview's stand-in keeps, such as image1) as image content. With `sha256`, the preview's, a document changed since is refused."""
+        from . import _native
+
+        data = load(path).to_bytes()
+        if sha256 is not None and engine(lambda: _native.source_sha256(data)) != sha256:
+            raise ToolError(f"{Path(path).name} changed since its preview")
+        track = {"tracked": None, "accepted": "accept", "original": "reject"}[view]
+        markdown, _ = engine(lambda: _native.read_view(data, track_changes=track, page_markers=False))
+        found = _image_definition(markdown, id)
+        if found is None:
+            raise ToolError(f"no picture {id} in {Path(path).name}")
+        mime, payload = found
+        if _decoded_size(payload) > _IMAGE_LIMIT:
+            raise ToolError(f"picture {id} is too large to send")
+        return CallToolResult(content=[ImageContent(type="image", data=payload, mime_type=mime)])
 
     return mcp
 

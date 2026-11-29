@@ -7,8 +7,10 @@
   "type": "module",
   "scripts": {
     "build": "vite build",
-    "test": "vitest run && node --import tsx --test --experimental-test-coverage --test-coverage-exclude='**/*.test.*' reader/*.test.mjs",
-    "dev": "vite --host 127.0.0.1"
+    "test": "vitest run --coverage && node --import tsx --experimental-test-coverage --test-coverage-include='reader/*' --test-coverage-exclude='**/*.test.*' --test-coverage-exclude='**/vendor/**' --test reader/*.test.mjs",
+    "dev": "vite --host 127.0.0.1",
+    "e2e": "node --test --experimental-test-coverage e2e/*.e2e.mjs",
+    "e2e:line-box": "node --test --experimental-test-coverage e2e/line-box.e2e.mjs"
   },
   "dependencies": {
     "@chenglou/pretext": "0.0.5",
@@ -45,6 +47,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitest/coverage-v8": "5.1.1",
     "jsdom": "26.1.0",
+    "playwright": "1.65.1",
     "tsx": "^4.23.15",
     "typescript": "5.9.3",
     "vite": "7.3.8",

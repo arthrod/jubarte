@@ -8,6 +8,7 @@ the app-only docx_preview it reads documents through."""
 from __future__ import annotations
 
 import os
+import re
 import time
 from importlib import resources
 from io import BytesIO
@@ -73,7 +74,25 @@ def package(body: str, notes: dict[str, str] | None = None) -> bytes:
         ),
         "word/document.xml": f'<w:document xmlns:w="{W}"><w:body>{body}<w:sectPr/></w:body></w:document>',
     }
-    parts.update(notes or {})
+    # Each notes part is a story only through its relationship, as in Word.
+    rels = []
+    for i, (path, content) in enumerate((notes or {}).items()):
+        kind = "footnotes" if "<w:footnotes" in content else "endnotes"
+        target = path.removeprefix("word/")
+        rels.append(
+            f'<Relationship Id="rN{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{kind}" Target="{target}"/>'
+        )
+        parts["[Content_Types].xml"] = parts["[Content_Types].xml"].replace(
+            "</Types>",
+            f'<Override PartName="/{path}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.{kind}+xml"/></Types>',
+        )
+        parts[path] = content
+    if rels:
+        parts["word/_rels/document.xml.rels"] = (
+            '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            + "".join(rels)
+            + "</Relationships>"
+        )
     data = BytesIO()
     with ZipFile(data, "w") as zf:
         for path, content in parts.items():
@@ -236,6 +255,99 @@ def test_move_kinds_decode_character_references_in_the_id() -> None:
     assert server.move_kinds(package(MOVE.replace('w:id="7"', 'w:id="&amp;7"'))).get("body:rev:&7") == "movedel"
 
 
+def test_move_kinds_find_the_main_part_past_a_commented_relationship() -> None:
+    # #51: a relationship inside an XML comment names no part.
+    import zipfile
+    from io import BytesIO
+
+    source = BytesIO(package(MOVE))
+    out = BytesIO()
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(out, "w") as new:
+        for item in old.infolist():
+            data = old.read(item)
+            if item.filename == "_rels/.rels":
+                text = data.decode()
+                decoy = (
+                    '<!-- <Relationship Id="x" Type="http://schemas.openxmlformats.org/officeDocument/2006/'
+                    'relationships/officeDocument" Target="decoy.xml"/> -->'
+                )
+                at = text.index("<Relationship ")
+                data = (text[:at] + decoy + text[at:]).encode()
+            new.writestr(item, data)
+    assert b"decoy.xml" in out.getvalue()
+    assert server.move_kinds(out.getvalue()) == {"body:rev:7": "movedel", "body:rev:8": "moveins"}
+
+
+def test_move_kinds_read_attributes_as_xml_does() -> None:
+    # #52: a quoted ">" does not end the tag, and text that only looks like
+    # an id inside another attribute's value is no id.
+    body = MOVE.replace('<w:moveFrom w:id="7" w:author="A"', '<w:moveFrom w:author="A > B" w:id="7"').replace(
+        '<w:moveTo w:id="8" w:author="A"', '<w:moveTo w:author="A > B" w:id="8"'
+    )
+    assert body.count("A > B") == 2
+    assert server.move_kinds(package(body)) == {"body:rev:7": "movedel", "body:rev:8": "moveins"}
+    decoy = MOVE.replace('<w:moveFrom w:id="7" w:author="A"', '<w:moveFrom w:author="x w:id=\'9\'" w:id="7"')
+    assert "w:id='9'" in decoy
+    assert server.move_kinds(package(decoy)) == {"body:rev:7": "movedel", "body:rev:8": "moveins"}
+
+
+def test_move_kinds_decode_the_main_part_target() -> None:
+    # #52: Target="word/doc&amp;ument.xml" names the part word/doc&ument.xml.
+    import zipfile
+    from io import BytesIO
+
+    out = BytesIO()
+    with zipfile.ZipFile(BytesIO(package(MOVE))) as old, zipfile.ZipFile(out, "w") as new:
+        for item in old.infolist():
+            data = old.read(item)
+            name = item.filename
+            if name == "_rels/.rels":
+                data = data.replace(b'Target="word/document.xml"', b'Target="word/doc&amp;ument.xml"')
+            elif name == "[Content_Types].xml":
+                data = data.replace(b'PartName="/word/document.xml"', b'PartName="/word/doc&amp;ument.xml"')
+            elif name == "word/document.xml":
+                name = "word/doc&ument.xml"
+            new.writestr(name, data)
+    assert server.move_kinds(out.getvalue()) == {"body:rev:7": "movedel", "body:rev:8": "moveins"}
+
+
+def test_move_kinds_skip_processing_instructions() -> None:
+    # #53: a processing instruction's data is no element.
+    body = (
+        '<?probe <w:moveTo w:id="7">?><w:p><w:ins w:id="7" w:author="A"><w:r><w:t>INSERTED</w:t></w:r></w:ins></w:p>'
+    )
+    assert server.move_kinds(package(body)) == {}
+
+
+def test_move_kinds_ignore_an_element_of_another_namespace() -> None:
+    # #55: <x:moveTo> in an ignorable namespace is no WordprocessingML move.
+    body = '<w:p><w:ins w:id="7" w:author="A"><w:r><w:t>REAL</w:t></w:r></w:ins><x:moveTo x:id="7"/></w:p>'
+    import zipfile
+    from io import BytesIO
+
+    out = BytesIO()
+    with zipfile.ZipFile(BytesIO(package(body))) as old, zipfile.ZipFile(out, "w") as new:
+        for item in old.infolist():
+            data = old.read(item)
+            if item.filename == "word/document.xml":
+                data = data.replace(
+                    b"<w:document ",
+                    b'<w:document xmlns:x="urn:example" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" mc:Ignorable="x" ',
+                )
+                assert b"urn:example" in data
+            new.writestr(item, data)
+    assert server.move_kinds(out.getvalue()) == {}
+
+
+def test_move_kinds_read_notes_wherever_the_relationship_puts_them() -> None:
+    # #55: a footnotes part need not be word/footnotes.xml.
+    notes = {
+        "word/notes-custom.xml": f'<w:footnotes xmlns:w="{W}"><w:footnote w:id="1"><w:p><w:moveTo w:id="7" w:author="A"><w:r><w:t>NOTE</w:t></w:r></w:moveTo></w:p></w:footnote></w:footnotes>'
+    }
+    body = '<w:p><w:r><w:t>BODY</w:t></w:r><w:r><w:footnoteReference w:id="1"/></w:r></w:p>'
+    assert server.move_kinds(package(body, notes)) == {"notes-custom:rev:7": "moveins"}
+
+
 def test_preview_refuses_a_path_outside_root_and_a_preview_too_big(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -298,6 +410,20 @@ def test_view_without_a_path_lists_the_roots_documents(tmp_path: Path) -> None:
     assert s["truncated"] is False
     assert all(f["size"] > 0 for f in s["files"])
     assert "a.docx" in listed.content[0].text
+
+
+def test_view_listing_cut_short_before_any_document_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A spent budget is not proof of absence (#64)."""
+    for i in range(5):
+        (tmp_path / f"noise-{i}.txt").write_bytes(b"")
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "visible.docx").write_bytes(make_document("VISIBLE"))
+    monkeypatch.setattr(server, "_LIST_VISITS", 3)
+    (listed,) = call(tmp_path, ("docx_view", {}))
+    assert listed.structured_content == {"files": [], "truncated": True}
+    text = listed.content[0].text
+    assert "No .docx files under the root." not in text
+    assert "stopped" in text and "path" in text
 
 
 def test_view_listing_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -398,9 +524,6 @@ def test_move_kinds_ignore_moves_inside_xml_comments() -> None:
     body = MOVE + '<!-- <w:moveTo w:id="7"/> -->'
     kinds = server.move_kinds(package(body))
     assert kinds == {"body:rev:7": "movedel", "body:rev:8": "moveins"}
-    # One pass: many unclosed openers cost a linear scan, not a quadratic one.
-    assert server._without_comments("a<!--b" + "<!--" * 200_000) == "a"
-    assert server._without_comments("x<!--c-->y<!--d-->z") == "xyz"
 
 
 def _open_fds() -> int:
@@ -541,7 +664,7 @@ def test_a_stdio_client_reads_the_card_and_its_metadata(tmp_path: Path) -> None:
             if "id" in reply:
                 replies[reply["id"]] = reply
             # The server answers concurrently: tools/list can overtake the read.
-            if {2, 3} <= replies.keys():
+            if {1, 2, 3} <= replies.keys():
                 break
         proc.stdin.close()
         stderr = proc.stderr.read()
@@ -550,7 +673,13 @@ def test_a_stdio_client_reads_the_card_and_its_metadata(tmp_path: Path) -> None:
         watchdog.cancel()
         if proc.poll() is None:
             proc.kill()
-    assert 2 in replies and 3 in replies, stderr
+    assert {1, 2, 3} <= replies.keys(), stderr
+    assert "error" not in replies[1], replies[1]
+    initialized = replies[1].get("result", {})
+    assert initialized.get("protocolVersion") == "2025-06-18", initialized
+    assert isinstance(initialized.get("capabilities"), dict), initialized
+    assert initialized.get("serverInfo", {}).get("name"), initialized
+    assert initialized.get("serverInfo", {}).get("version"), initialized
     (item,) = replies[2]["result"]["contents"]
     assert item["uri"] == UI_URI and item["mimeType"] == UI_MIME
     assert item["text"].startswith("<!doctype html>")
@@ -564,12 +693,11 @@ def test_a_stdio_client_reads_the_card_and_its_metadata(tmp_path: Path) -> None:
 def test_hidden_sections_are_stripped_in_linear_time() -> None:
     """#25: 200,000 CDATA sections (2.6 MB) took minutes when each pass
     searched the rest of the part again for both openers."""
-    xml = "<w:t>" + "<![CDATA[x]]>" * 200_000 + "<!-- c -->y</w:t>"
+    body = "<w:p><w:r><w:t>" + "<![CDATA[x]]>" * 200_000 + "<!-- c -->y</w:t></w:r></w:p>" + MOVE
+    data = package(body)
     started = time.perf_counter()
-    assert server._without_comments(xml) == "<w:t>y</w:t>"
+    assert server.move_kinds(data) == {"body:rev:7": "movedel", "body:rev:8": "moveins"}
     assert time.perf_counter() - started < 2.0
-    assert server._without_comments("a<!-- <![CDATA[ -->b<![CDATA[ <!-- ]]>c") == "abc"
-    assert server._without_comments("a<![CDATA[open") == "a"
 
 
 def _png(side: int) -> bytes:
@@ -603,7 +731,7 @@ def test_preview_sends_an_images_type_and_size_not_its_bytes(tmp_path: Path, mon
     markdown = preview.structured_content["markdown"]
     assert "base64" not in markdown
     kb = round(len(picture) / 1024)
-    assert f"[image1]: <image/png, {kb} KB>" in markdown, markdown
+    assert f"[image1]: <image/png, {kb} KB, 300x300 px>" in markdown, markdown
     assert "Before ![logo][image1] after" in markdown
 
 
@@ -617,6 +745,19 @@ def test_image_stand_ins_leave_code_blocks_as_written(tmp_path: Path) -> None:
     view = _native.read_view(data, page_markers=False)[0]
     assert view.count(literal) == 2, view
     assert preview.structured_content["markdown"] == view
+
+
+def test_image_stand_ins_split_lines_at_newlines_only() -> None:
+    # #91: str.splitlines also ends a line at U+2028, U+2029 and U+0085, so a
+    # fence looked closed inside a code line and its literal text was rewritten.
+    from jubarte.mcp_server import _image_stand_ins
+
+    for sep in ("\u2028", "\u2029", "\x85"):
+        literal = "[image1]: <data:image/png;base64,QUJD>"
+        code = f"```\nhello{sep}```{sep}{literal}\n```\n"
+        assert _image_stand_ins(code) == code, repr(sep)
+    outside = "[image1]: <data:image/png;base64,QUJD>\n"
+    assert _image_stand_ins(outside) == "[image1]: <image/png, 0 KB>\n"
 
 
 def test_preview_serves_the_engines_accepted_and_original_views(tmp_path: Path) -> None:
@@ -644,3 +785,281 @@ def test_preview_serves_the_engines_accepted_and_original_views(tmp_path: Path) 
     assert "OneTwo" in accepted.structured_content["markdown"]
     assert "{--" not in original.structured_content["markdown"]
     assert bad.is_error
+
+
+def test_k61_listing_includes_six_nested_folders(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An in-memory scan tree covers the documented boundary and its truncation."""
+    import stat
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    def entry(name: str, directory: bool) -> Any:
+        return SimpleNamespace(
+            name=name,
+            stat=lambda **_: SimpleNamespace(
+                st_mode=stat.S_IFDIR if directory else stat.S_IFREG, st_size=1, st_mtime=0
+            ),
+        )
+
+    @contextmanager
+    def scan(_root: Path, _top: Any, rel: str) -> Any:
+        depth = len(rel.split("/")) if rel else 0
+        yield iter(
+            ([entry("file.docx", False)] if depth in (5, 6, 7) else []) + ([entry("d", True)] if depth < 7 else [])
+        )
+
+    monkeypatch.setattr(server, "_FD_WALK", False)
+    monkeypatch.setattr(server, "_scan", scan)
+    files, truncated = server.list_documents(Path("/virtual"))
+    assert [f["path"] for f in files] == ["d/d/d/d/d/d/file.docx", "d/d/d/d/d/file.docx"]
+    assert truncated
+
+
+@pytest.mark.parametrize(
+    "initialize", [None, {"id": 1, "error": {"code": -1, "message": "no"}}, {"id": 1, "result": {}}]
+)
+def test_k83_stdio_check_rejects_an_invalid_initialize(
+    initialize: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The existing protocol integration check must reject a bad transcript."""
+    import json
+    import subprocess
+    from io import StringIO
+
+    replies = [
+        {
+            "id": 2,
+            "result": {
+                "contents": [
+                    {
+                        "uri": UI_URI,
+                        "mimeType": UI_MIME,
+                        "text": "<!doctype html>",
+                        "_meta": {"ui": {"csp": {}, "prefersBorder": True}},
+                    }
+                ]
+            },
+        },
+        {
+            "id": 3,
+            "result": {
+                "tools": [
+                    {"name": "docx_compare", "_meta": {"ui": {"resourceUri": UI_URI, "visibility": ["model"]}}},
+                    {"name": "docx_preview", "_meta": {"ui": {"visibility": ["app"]}}},
+                ]
+            },
+        },
+    ]
+    if initialize is not None:
+        replies.insert(0, initialize)
+
+    class TranscriptProcess:
+        stdin = StringIO()
+        stdout = StringIO("".join(json.dumps(r) + "\n" for r in replies))
+        stderr = StringIO()
+
+        def wait(self, **_: Any) -> int:
+            return 0
+
+        def poll(self) -> int:
+            return 0
+
+        def kill(self) -> None:
+            pass
+
+    import threading
+
+    class NoTimer:
+        def start(self) -> None:
+            pass
+
+        def cancel(self) -> None:
+            pass
+
+    monkeypatch.setattr(threading, "Timer", lambda *a, **kw: NoTimer())
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: TranscriptProcess())
+    with pytest.raises(AssertionError):
+        test_a_stdio_client_reads_the_card_and_its_metadata(tmp_path)
+
+
+# -- docx_image: the card draws a picture from its bytes (#95) --------------
+
+
+def _two_pictures(root: Path) -> tuple[bytes, bytes]:
+    import base64
+
+    first, second = _png(40), _png(60)
+    uri = [f"data:image/png;base64,{base64.b64encode(p).decode()}" for p in (first, second)]
+    docx = _native.markdown_to_docx(f"One ![a]({uri[0]}) two ![b]({uri[1]})\n")
+    (root / "p.docx").write_bytes(bytes(docx[0] if isinstance(docx, tuple) else docx))
+    return first, second
+
+
+def test_docx_image_is_the_cards_own_tool(tmp_path: Path) -> None:
+    tool = tools(tmp_path)["docx_image"]
+    assert ui_meta(tool).get("visibility") == ["app"]
+    assert tool.annotations.read_only_hint
+
+
+def test_docx_image_returns_the_pictures_bytes_as_image_content(tmp_path: Path) -> None:
+    import base64
+
+    first, second = _two_pictures(tmp_path)
+    preview, one, two = call(
+        tmp_path,
+        ("docx_preview", {"path": "p.docx"}),
+        ("docx_image", {"path": "p.docx", "id": "image1"}),
+        ("docx_image", {"path": "p.docx", "id": "image2"}),
+    )
+    # The ids the tool takes are the labels the preview's stand-ins carry.
+    markdown = preview.structured_content["markdown"]
+    assert "[image1]: <image/png," in markdown and "[image2]: <image/png," in markdown
+    for result, want in ((one, first), (two, second)):
+        assert not result.is_error, result.content[0].text
+        (content,) = result.content
+        assert content.type == "image" and content.mime_type == "image/png"
+        assert base64.b64decode(content.data) == want
+    # The same bytes as the package's media parts.
+    with ZipFile(tmp_path / "p.docx") as zf:
+        media = sorted(zf.read(n) for n in zf.namelist() if n.startswith("word/media/"))
+    assert sorted([first, second]) == media
+
+
+def test_docx_image_refuses_an_unknown_id_a_path_outside_and_a_picture_too_big(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    _two_pictures(root)
+    (tmp_path / "out.docx").write_bytes((root / "p.docx").read_bytes())
+    unknown, outside = call(
+        root,
+        ("docx_image", {"path": "p.docx", "id": "image9"}),
+        ("docx_image", {"path": "../out.docx", "id": "image1"}),
+    )
+    assert unknown.is_error and "image9" in unknown.content[0].text
+    assert outside.is_error and "outside root" in outside.content[0].text
+    monkeypatch.setattr(server, "_IMAGE_LIMIT", 1024)
+    (big,) = call(root, ("docx_image", {"path": "p.docx", "id": "image2"}))
+    assert big.is_error and "too large" in big.content[0].text
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("size", [8_388_607, 8_388_608, 8_388_609])
+def test_docx_image_limit_counts_decoded_bytes(tmp_path: Path, size: int) -> None:
+    """K123: padding must not reject pictures at or just below 8 MiB."""
+    import base64
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    # A deterministic, valid one-pixel PNG. An ancillary text chunk sets its
+    # exact byte length without relying on random pixels or compression ratios.
+    header = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    pixels = chunk(b"IDAT", zlib.compress(b"\x00\x00\x00\x00"))
+    end = chunk(b"IEND", b"")
+    fixed = b"\x89PNG\r\n\x1a\n" + header
+    text_size = size - len(fixed + pixels + end) - 12
+    picture = fixed + chunk(b"tEXt", b"Comment\x00" + b"x" * (text_size - 8)) + pixels + end
+    assert len(picture) == size
+    payload = base64.b64encode(picture).decode()
+    docx = _native.markdown_to_docx(f"![boundary](data:image/png;base64,{payload})\n")
+    data = bytes(docx[0] if isinstance(docx, tuple) else docx)
+    # Confirm the engine preserved the fixture before exercising the limit.
+    markdown = _native.read_view(data, page_markers=False)[0]
+    assert server._image_definition(markdown, "image1") == ("image/png", payload)
+    (tmp_path / "boundary.docx").write_bytes(data)
+
+    (result,) = call(tmp_path, ("docx_image", {"path": "boundary.docx", "id": "image1"}))
+    if size > 8 * 1024 * 1024:
+        assert result.is_error
+        assert "too large" in result.content[0].text
+    else:
+        assert not result.is_error, result.content[0].text
+        (content,) = result.content
+        assert content.type == "image" and content.mime_type == "image/png"
+        assert base64.b64decode(content.data, validate=True) == picture
+
+
+def test_docx_image_ignores_a_definition_inside_code(tmp_path: Path) -> None:
+    # The shape inside a fence is the document's text, not a picture (#31).
+    literal = "[image1]: <data:image/png;base64,QUJD>"
+    docx = _native.markdown_to_docx(f"```\n{literal}\n```\n")
+    (tmp_path / "c.docx").write_bytes(bytes(docx[0] if isinstance(docx, tuple) else docx))
+    (result,) = call(tmp_path, ("docx_image", {"path": "c.docx", "id": "image1"}))
+    assert result.is_error
+
+
+def test_image_stand_ins_carry_the_rasters_pixel_size(tmp_path: Path) -> None:
+    # #122: a picture the engine regenerates has no drawing comment; the card
+    # sizes it from the raster (1 px per pixel), so the stand-in says the size.
+    _two_pictures(tmp_path)
+    (preview,) = call(tmp_path, ("docx_preview", {"path": "p.docx"}))
+    markdown = preview.structured_content["markdown"]
+    assert re.search(r"\[image1\]: <image/png, \d+ KB, 40x40 px>", markdown), markdown
+    assert re.search(r"\[image2\]: <image/png, \d+ KB, 60x60 px>", markdown), markdown
+
+
+def test_raster_size_reads_png_gif_bmp_and_jpeg_headers() -> None:
+    import base64
+    import struct
+
+    from jubarte.mcp_server import _raster_size
+
+    b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
+    assert _raster_size("image/png", b64(_png(7))) == (7, 7)
+    assert _raster_size("image/gif", b64(b"GIF89a" + struct.pack("<HH", 300, 20) + b"\x00" * 8)) == (300, 20)
+    bmp = b"BM" + b"\x00" * 16 + struct.pack("<ii", 120, -45) + b"\x00" * 30
+    assert _raster_size("image/bmp", b64(bmp)) == (120, 45)
+    jpeg = (
+        b"\xff\xd8"
+        + b"\xff\xe0"
+        + struct.pack(">H", 202)
+        + b"J" * 200
+        + b"\xff\xc0"
+        + struct.pack(">HBHH", 17, 8, 90, 160)
+        + b"\x00" * 12
+    )
+    assert _raster_size("image/jpeg", b64(jpeg)) == (160, 90)
+    assert _raster_size("image/png", b64(b"not a png")) is None
+    assert _raster_size("image/x-emf", b64(_png(7))) is None
+
+
+def test_raster_size_skips_jpeg_fill_bytes_and_reads_core_bmp_headers() -> None:
+    # #125: a marker may follow any number of 0xFF fill bytes (ITU T.81 B.1.1.2),
+    # and an OS/2 core BMP (12-byte BITMAPCOREHEADER) holds 16-bit sizes.
+    import base64
+    import struct
+
+    from jubarte.mcp_server import _raster_size
+
+    b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
+    sof = b"\xff\xc2" + struct.pack(">HBHH", 17, 8, 30, 40) + b"\x00" * 12
+    app = b"\xff\xe0" + struct.pack(">H", 16) + b"J" * 14
+    assert _raster_size("image/jpeg", b64(b"\xff\xd8\xff" + app + b"\xff\xff" + sof)) == (40, 30)
+    core = b"BM" + struct.pack("<IHHI", 26, 0, 0, 26) + struct.pack("<IHHHH", 12, 40, 30, 1, 24)
+    assert _raster_size("image/bmp", b64(core)) == (40, 30)
+
+
+def test_docx_image_refuses_a_document_changed_since_its_preview(tmp_path: Path) -> None:
+    # #122: the card caches a picture under the preview's sha256; bytes from a
+    # changed file must not land under the old hash.
+    _two_pictures(tmp_path)
+    (preview,) = call(tmp_path, ("docx_preview", {"path": "p.docx"}))
+    sha = preview.structured_content["sha256"]
+    (same,) = call(tmp_path, ("docx_image", {"path": "p.docx", "id": "image1", "sha256": sha}))
+    assert not same.is_error, same.content[0].text
+    _two_pictures(tmp_path)  # new random pixels: a different file
+    (stale,) = call(tmp_path, ("docx_image", {"path": "p.docx", "id": "image1", "sha256": sha}))
+    assert stale.is_error and "changed" in stale.content[0].text
+
+
+@pytest.mark.parametrize(("payload", "size"), [("", 0), ("QQ==", 1), ("QUI=", 2), ("QUJD", 3), ("QUJDRA==", 4)])
+def test_decoded_size_is_the_one_size_both_the_stand_in_and_docx_image_use(payload: str, size: int) -> None:
+    import base64
+
+    from jubarte import mcp_server
+
+    assert mcp_server._decoded_size(payload) == size == len(base64.b64decode(payload))

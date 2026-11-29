@@ -163,15 +163,17 @@ test("K17 parses compact reply bodies containing colons and dated replies", () =
   }
 });
 test("K18 second substitution author uses own fallback date", () => {
+  // The engine writes a revision note's date with its time (write.rs is_date),
+  // so the tag carries one; a bare day is not a tag the engine reads.
   const options = { agentView: true, date: "2026-11-01" };
-  const r = prepareCritic("{~~old~>new~~}{>>r1 @A 2026-10-01<<}{>>r2 @B<<}", options);
-  assert.equal(r.changes[0].date, "2026-10-01");
+  const r = prepareCritic("{~~old~>new~~}{>>r1 @A 2026-10-01T09:00Z<<}{>>r2 @B<<}", options);
+  assert.equal(r.changes[0].date, "2026-10-01T09:00Z");
   assert.equal(r.changes[1].date, "2026-11-01");
   assert.equal(r.changes[1].author, "B");
-  const shared = prepareCritic("{~~old~>new~~}{>>r1 @A 2026-10-01<<}", options);
+  const shared = prepareCritic("{~~old~>new~~}{>>r1 @A 2026-10-01T09:00Z<<}", options);
   assert.deepEqual(
     shared.changes.map((c) => c.date),
-    ["2026-10-01", "2026-10-01"],
+    ["2026-10-01T09:00Z", "2026-10-01T09:00Z"],
   );
 });
 test("K19 nested replies retain direct parents inside one discussion", () => {

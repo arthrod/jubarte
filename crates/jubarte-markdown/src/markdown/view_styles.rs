@@ -346,6 +346,10 @@ pub struct StyleSpec {
     pub font: String,
     pub bold: bool,
     pub italic: bool,
+    /// The `w:u` kind (`single`, `double`, …), #96.
+    pub underline: Option<String>,
+    pub strike: bool,
+    pub dstrike: bool,
     /// Half points.
     pub size: u32,
     /// Twips.
@@ -387,22 +391,56 @@ pub(super) fn twips_in(value: &str) -> Option<i64> {
     (twips.is_finite() && twips.abs() <= 31680.0).then_some(twips as i64)
 }
 
-/// `Times New Roman bold italic 11pt`: the font, bold, italic and size.
-fn font_clause(clause: &str) -> Option<(String, bool, bool, u32)> {
+/// A font clause's parts.
+#[derive(Debug, PartialEq, Eq)]
+struct FontLook {
+    font: String,
+    bold: bool,
+    italic: bool,
+    underline: Option<String>,
+    strike: bool,
+    dstrike: bool,
+    /// Half points.
+    size: u32,
+}
+
+/// `Times New Roman bold italic underline strike 11pt`: the font, its
+/// marks in that order (`underline-double` for another kind of line,
+/// `dstrike` after `strike`, #96) and the size.
+fn font_clause(clause: &str) -> Option<FontLook> {
     let (rest, size) = clause.rsplit_once(' ')?;
     let size = points(size, 2.0)?;
     let mut rest = rest;
-    let mut italic = false;
-    let mut bold = false;
-    if let Some(r) = rest.strip_suffix(" italic") {
-        italic = true;
-        rest = r;
-    }
-    if let Some(r) = rest.strip_suffix(" bold") {
-        bold = true;
-        rest = r;
-    }
-    (!rest.is_empty()).then(|| (rest.to_string(), bold, italic, size))
+    let mut mark = |word: &str| {
+        let found = rest.strip_suffix(word).filter(|r| r.ends_with(' '));
+        if let Some(r) = found {
+            rest = &r[..r.len() - 1];
+        }
+        found.is_some()
+    };
+    let dstrike = mark("dstrike");
+    let strike = mark("strike");
+    let underline = if mark("underline") {
+        Some("single".to_string())
+    } else {
+        rest.rsplit_once(" underline-")
+            .filter(|(_, kind)| !kind.is_empty() && kind.chars().all(|c| c.is_ascii_alphanumeric()))
+            .map(|(r, kind)| {
+                rest = r;
+                kind.to_string()
+            })
+    };
+    let italic = rest.strip_suffix(" italic").inspect(|r| rest = r).is_some();
+    let bold = rest.strip_suffix(" bold").inspect(|r| rest = r).is_some();
+    (!rest.is_empty()).then(|| FontLook {
+        font: rest.to_string(),
+        bold,
+        italic,
+        underline,
+        strike,
+        dstrike,
+        size,
+    })
 }
 
 /// The style a legend value describes; `heading` is the `#` count.
@@ -415,17 +453,20 @@ fn spec(id: &str, heading: Option<u32>, default: bool, value: &str) -> Option<St
     // A character style leads with its kind, before the look. The default
     // style is a paragraph one: for it, `character` is no clause we know.
     let character = !default && clauses.next_if(|c| *c == "character").is_some();
-    let (font, bold, italic, size) = font_clause(clauses.next()?)?;
+    let look = font_clause(clauses.next()?)?;
     let mut spec = StyleSpec {
         id: id.to_string(),
         name,
         character,
         heading,
         default,
-        font,
-        bold,
-        italic,
-        size,
+        font: look.font,
+        bold: look.bold,
+        italic: look.italic,
+        underline: look.underline,
+        strike: look.strike,
+        dstrike: look.dstrike,
+        size: look.size,
         before: None,
         after: None,
         line: None,
@@ -542,6 +583,63 @@ pub struct BorderSide {
 pub(crate) const TABLE_BORDER_SIDES: [&str; 6] =
     ["top", "left", "bottom", "right", "insideH", "insideV"];
 
+/// Eighths of a point as the legend prints them. `format!("{pt:.2}")`
+/// rounds an exact half to even: `1/8` is `0.12pt`, `3/8` `0.38pt`,
+/// `5/8` `0.62pt`, `7/8` `0.88pt`. Trailing zeroes are dropped. The
+/// writer, the shared fixture and the differential corpus all use this
+/// one spelling, so a reader cannot disagree with the engine's own.
+pub(crate) fn border_points(eighths: f64) -> String {
+    let pt = format!("{:.2}", eighths / 8.0);
+    format!("{}pt", pt.trim_end_matches('0').trim_end_matches('.'))
+}
+
+/// One canonical `borders …` clause for a parsed table border, used by
+/// the differential corpus's typed expected values.
+#[cfg(test)]
+pub(crate) fn border_clause(borders: &TableBorders) -> String {
+    match borders {
+        TableBorders::All(eighths) => format!("all borders {}", border_points(*eighths as f64)),
+        TableBorders::Sides(sides) => format!(
+            "borders {}",
+            sides
+                .iter()
+                .map(|s| {
+                    border_side_clause(
+                        &s.side,
+                        &s.val,
+                        s.size.map(|size| size as f64),
+                        s.color.as_deref(),
+                        s.space,
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+    }
+}
+
+/// One side in the same canonical spelling, shared with the view writer
+/// (`from_docx/header.rs`).
+pub(crate) fn border_side_clause(
+    side: &str,
+    val: &str,
+    size: Option<f64>,
+    color: Option<&str>,
+    space: Option<u32>,
+) -> String {
+    let mut out = format!("{side} {val}");
+    if let Some(eighths) = size {
+        let _ = write!(out, " {}", border_points(eighths));
+    }
+    if let Some(color) = color {
+        let _ = write!(out, " #{color}");
+    }
+    if let Some(space) = space {
+        let _ = write!(out, " space {space}pt");
+    }
+    out
+}
+
 /// A `borders …` clause's sides (`borders bottom double 0.75pt`): a side
 /// name, its value, then a size in points, a `#RRGGBB` colour and a
 /// `space Npt`, each optional. A side the grammar does not know, or one
@@ -591,7 +689,7 @@ fn border_sides(clause: &str) -> Option<Vec<BorderSide>> {
 
 /// The legend's `table:` style, which every table takes: its id, the
 /// borders its entry states and the name it gives the style.
-pub(super) fn table_style(yaml: &str) -> Option<(String, Option<TableBorders>, Option<String>)> {
+pub(super) fn table_style(yaml: &str) -> Option<(String, TableLook)> {
     legend_line(yaml, "table: ")
         .as_deref()
         .and_then(table_style_entry)
@@ -601,16 +699,14 @@ pub(super) fn table_style(yaml: &str) -> Option<(String, Option<TableBorders>, O
 /// The `tables:` legend's entries, keyed by their style id: the styles of
 /// a document whose tables differ, each with the border and the name its
 /// entry states.
-pub(super) fn table_legend(
-    yaml: &str,
-) -> std::collections::BTreeMap<String, (Option<TableBorders>, Option<String>)> {
+pub(super) fn table_legend(yaml: &str) -> std::collections::BTreeMap<String, TableLook> {
     let mut out = std::collections::BTreeMap::new();
     let Some(value) = legend_line(yaml, "tables: ") else {
         return out;
     };
     let mut rest = value.as_str();
-    while let Some(((id, border, name), next)) = table_style_entry(rest) {
-        out.insert(id, (border, name));
+    while let Some(((id, look), next)) = table_style_entry(rest) {
+        out.insert(id, look);
         rest = next;
     }
     out
@@ -641,15 +737,43 @@ fn legend_line(yaml: &str, key: &str) -> Option<String> {
 /// its id, the border it states and the name it gives the style, with
 /// the rest of the line after it (the `tables:` legend holds one entry
 /// per style). A clause that is none of the grammar's ends the entry.
-type TableStyleEntry = (String, Option<TableBorders>, Option<String>);
+/// What a legend entry says of a table style: its borders, its name, and
+/// the spacing it gives its cells' paragraphs (`cell paragraphs after 0pt
+/// line 1`, #124) as `w:spacing` attributes.
+pub(crate) type TableLook = (Option<TableBorders>, Option<String>, Option<String>);
+
+type TableStyleEntry = (String, TableLook);
 
 fn table_style_entry(value: &str) -> Option<(TableStyleEntry, &str)> {
-    let (id, mut rest) = take_clause(value);
-    let id = unquote(id.trim()).filter(|id| !id.is_empty())?;
+    let mut rest = value;
+    let id = loop {
+        let (clause, next) = take_clause(rest);
+        rest = next;
+        let Some(id) = unquote(clause.trim()).filter(|id| !id.is_empty()) else {
+            if rest.is_empty() {
+                return None;
+            }
+            continue;
+        };
+        // A cell-paragraphs clause belongs to a style entry; at the front,
+        // with no style id, it is dropped and never becomes a style id (R2-F2).
+        if id.starts_with("cell paragraphs ") {
+            if rest.is_empty() {
+                return None;
+            }
+            continue;
+        }
+        break id;
+    };
     let mut border = None;
     let mut name = None;
+    let mut cells = None;
     while !rest.is_empty() {
         let (clause, next) = take_clause(rest);
+        if clause.trim().is_empty() {
+            rest = next;
+            continue;
+        }
         if border.is_none()
             && let Some(pt) = clause
                 .strip_prefix("all borders ")
@@ -668,12 +792,87 @@ fn table_style_entry(value: &str) -> Option<(TableStyleEntry, &str)> {
                 .and_then(|named| unquote(named.trim()))
         {
             name = Some(named);
+        } else if let Some(words) = clause.strip_prefix("cell paragraphs ") {
+            // A cell-paragraphs clause is consumed whole: malformed, duplicated,
+            // or repeated, it is dropped and never becomes a style id (R2-F1/F2).
+            if cells.is_none()
+                && let Some(attrs) = cell_spacing_attrs(words)
+            {
+                cells = Some(attrs);
+            }
         } else if clause != "borders vary" {
-            return Some(((id, border, name), rest));
+            return Some(((id, (border, name, cells)), rest));
         }
         rest = next;
     }
-    Some(((id, border, name), ""))
+    Some(((id, (border, name, cells)), ""))
+}
+
+/// The `w:spacing` attributes of a `cell paragraphs` clause's words, the
+/// ones `spacing_clauses` writes (`before 6pt`, `after auto`, `before 1.5
+/// lines`, `line 1.15`, `line 12pt exact`): None unless every word reads.
+fn cell_spacing_attrs(words: &str) -> Option<String> {
+    let words: Vec<&str> = words.split_whitespace().collect();
+    let mut attrs = String::new();
+    let mut assigned = std::collections::HashSet::new();
+    let mut at = 0;
+    while at < words.len() {
+        let value = *words.get(at + 1)?;
+        // Different units set distinct attributes; repeating the same one
+        // would serialize malformed XML. Reject that entire clause.
+        let attribute = match (words[at], value, words.get(at + 2)) {
+            (side @ ("before" | "after"), "auto", _) => (side, "Autospacing"),
+            (side @ ("before" | "after"), _, Some(&"lines")) => (side, "Lines"),
+            (side @ ("before" | "after"), _, _) => (side, ""),
+            ("line", _, _) => ("line", ""),
+            _ => return None,
+        };
+        if !assigned.insert(attribute) {
+            return None;
+        }
+        match words[at] {
+            side @ ("before" | "after") if value == "auto" => {
+                let _ = write!(attrs, " w:{side}Autospacing=\"1\"");
+                at += 2;
+            }
+            side @ ("before" | "after") if words.get(at + 2) == Some(&"lines") => {
+                let count: f64 = value.parse().ok().filter(|c: &f64| c.is_finite())?;
+                if !(0.0..=100.0).contains(&count) {
+                    return None;
+                }
+                let _ = write!(
+                    attrs,
+                    " w:{side}Lines=\"{}\"",
+                    (count * 100.0).round() as u32
+                );
+                at += 3;
+            }
+            side @ ("before" | "after") => {
+                let twips = points(value, 20.0)?;
+                let _ = write!(attrs, " w:{side}=\"{twips}\"");
+                at += 2;
+            }
+            "line" => match words.get(at + 2) {
+                Some(rule @ (&"exact" | &"atLeast")) => {
+                    let twips = points(value, 20.0)?;
+                    let _ = write!(attrs, " w:line=\"{twips}\" w:lineRule=\"{rule}\"");
+                    at += 3;
+                }
+                _ => {
+                    let ratio: f64 = value.parse().ok()?;
+                    if !(ratio.is_finite() && (0.0..=132.0).contains(&ratio)) {
+                        return None;
+                    }
+                    // `as` cannot overflow: the bound is checked first.
+                    let line = (ratio * 240.0).round() as u32;
+                    let _ = write!(attrs, " w:line=\"{line}\" w:lineRule=\"auto\"");
+                    at += 2;
+                }
+            },
+            _ => return None,
+        }
+    }
+    (!attrs.is_empty()).then_some(attrs)
 }
 
 /// The value's first `, `-separated clause, a quoted one whole (a `"`
@@ -904,6 +1103,9 @@ struct Given {
     size: Option<u32>,
     bold: bool,
     italic: bool,
+    underline: Option<String>,
+    strike: bool,
+    dstrike: bool,
     before: u32,
     after: u32,
     line_twips: u32,
@@ -926,6 +1128,9 @@ impl Given {
             size: None,
             bold: false,
             italic: false,
+            underline: None,
+            strike: false,
+            dstrike: false,
             before: 0,
             after: 0,
             line_twips: 240,
@@ -951,6 +1156,9 @@ fn effective(spec: &StyleSpec) -> Given {
         size: Some(spec.size),
         bold: spec.bold,
         italic: spec.italic,
+        underline: spec.underline.clone(),
+        strike: spec.strike,
+        dstrike: spec.dstrike,
         before: spec.before.unwrap_or(0),
         after: spec.after.unwrap_or(0),
         line_twips,
@@ -1009,6 +1217,16 @@ fn document_defaults(styles: &str) -> Given {
         }
         if let Some(italic) = rpr.toggle("i") {
             given.italic = italic;
+        }
+        if let Some(u) = rpr.child("u") {
+            // No `w:val` is no line, as Word draws it.
+            given.underline = Some(u.attr("val").unwrap_or("none").to_string());
+        }
+        if let Some(strike) = rpr.toggle("strike") {
+            given.strike = strike;
+        }
+        if let Some(dstrike) = rpr.toggle("dstrike") {
+            given.dstrike = dstrike;
         }
     }
     if let Some(ppr) = defaults.path(&["pPrDefault", "pPr"]) {
@@ -1215,7 +1433,8 @@ fn definition(spec: &StyleSpec, base: Option<&str>, inherited: &Given) -> String
     if !ppr.is_empty() {
         out.push_str(&format!("<w:pPr>{ppr}</w:pPr>"));
     }
-    // rPr children in schema order: rFonts, b, bCs, i, iCs, sz, szCs.
+    // rPr children in schema order: rFonts, b, bCs, i, iCs, strike,
+    // dstrike, sz, szCs, u.
     let mut rpr = String::new();
     if inherited.font.as_deref() != Some(spec.font.as_str()) {
         let font = escape(&spec.font);
@@ -1236,11 +1455,30 @@ fn definition(spec: &StyleSpec, base: Option<&str>, inherited: &Given) -> String
     if spec.italic != inherited.italic {
         rpr.push_str(&toggle(spec.italic, "i"));
     }
+    let single = |on: bool, name: &str| {
+        if on {
+            format!("<w:{name}/>")
+        } else {
+            format!("<w:{name} w:val=\"0\"/>")
+        }
+    };
+    if spec.strike != inherited.strike {
+        rpr.push_str(&single(spec.strike, "strike"));
+    }
+    if spec.dstrike != inherited.dstrike {
+        rpr.push_str(&single(spec.dstrike, "dstrike"));
+    }
     if inherited.size != Some(spec.size) {
         rpr.push_str(&format!(
             "<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>",
             size = spec.size
         ));
+    }
+    // An omitted `w:u` and `none` are both no line (#96).
+    let line = |u: &Option<String>| u.clone().filter(|kind| kind != "none");
+    if line(&spec.underline) != line(&inherited.underline) {
+        let kind = line(&spec.underline).unwrap_or_else(|| "none".to_string());
+        rpr.push_str(&format!("<w:u w:val=\"{}\"/>", escape(&kind)));
     }
     if !rpr.is_empty() {
         out.push_str(&format!("<w:rPr>{rpr}</w:rPr>"));
@@ -2071,6 +2309,16 @@ mod branch_tests {
     }
 
     #[test]
+    fn border_points_rounds_exact_halves_to_even() {
+        assert_eq!(border_points(0.0), "0pt");
+        assert_eq!(border_points(1.0), "0.12pt");
+        assert_eq!(border_points(3.0), "0.38pt");
+        assert_eq!(border_points(5.0), "0.62pt");
+        assert_eq!(border_points(7.0), "0.88pt");
+        assert_eq!(border_points(8.0), "1pt");
+    }
+
+    #[test]
     fn legend_values_refuse_what_word_cannot_hold() {
         assert_eq!(points("2000pt", 20.0), None);
         assert_eq!(points("-1pt", 20.0), None);
@@ -2079,9 +2327,31 @@ mod branch_tests {
         assert_eq!(twips_in("30in"), None);
         assert_eq!(twips_in("-0.5in"), Some(-720));
         assert_eq!(font_clause(" bold 11pt"), None);
+        let look = font_clause("Arial bold italic 11pt").expect("a font clause");
         assert_eq!(
-            font_clause("Arial bold italic 11pt"),
-            Some(("Arial".to_string(), true, true, 22))
+            (look.font.as_str(), look.bold, look.italic, look.size),
+            ("Arial", true, true, 22)
+        );
+        let marked = font_clause("Arial Narrow italic underline-double strike dstrike 9pt")
+            .expect("a marked font clause");
+        assert_eq!(
+            (
+                marked.font.as_str(),
+                marked.italic,
+                marked.underline.as_deref(),
+                marked.strike,
+                marked.dstrike
+            ),
+            ("Arial Narrow", true, Some("double"), true, true)
+        );
+        assert_eq!(
+            font_clause("Calibri underline 11pt").and_then(|l| l.underline),
+            Some("single".to_string())
+        );
+        // A family that only ends in a mark's letters keeps them.
+        assert_eq!(
+            font_clause("Restrike 11pt").map(|l| (l.font, l.strike)),
+            Some(("Restrike".to_string(), false))
         );
         for bad in [
             "Arial 11pt, line 200",
@@ -2102,6 +2372,594 @@ mod branch_tests {
             "text: \"a  # b\\\" c\"  "
         );
         assert_eq!(unquote("\"bad"), None);
+    }
+
+    /// A legend entry's `cell paragraphs` clause is the spacing its
+    /// style's `w:pPr` gives cell paragraphs, in `spacing_clauses`' words,
+    /// and no new style id (#124).
+    #[test]
+    fn a_table_entry_carries_its_cell_paragraph_spacing() {
+        let yaml = "styles:\n  tables: A, borders vary, cell paragraphs after 0pt line 1, B, cell paragraphs before auto after 1.5 lines line 12pt exact, C, cell paragraphs line 18pt atLeast\n";
+        let legend = table_legend(yaml);
+        let keys: Vec<&str> = legend.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["A", "B", "C"]);
+        assert_eq!(
+            legend["A"].2.as_deref(),
+            Some(" w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"")
+        );
+        assert_eq!(
+            legend["B"].2.as_deref(),
+            Some(
+                " w:beforeAutospacing=\"1\" w:afterLines=\"150\" w:line=\"240\" w:lineRule=\"exact\""
+            )
+        );
+        assert_eq!(
+            legend["C"].2.as_deref(),
+            Some(" w:line=\"360\" w:lineRule=\"atLeast\"")
+        );
+        for bad in [
+            "after",
+            "after 0",
+            "after 0pt line",
+            "line 1.5x",
+            "line 200",
+            "after -1pt",
+            "after 0pt extra",
+            "before 101 lines",
+            "",
+        ] {
+            assert_eq!(cell_spacing_attrs(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn review128_rejected_spacing_keeps_parsed_table_legend_entries() {
+        let yaml = "styles:\n  tables: Custom, cell paragraphs after 0pt after 6pt, Other, cell paragraphs after 0pt\n";
+        assert_eq!(
+            table_legend(yaml),
+            std::collections::BTreeMap::from([
+                ("Custom".to_string(), (None, None, None)),
+                (
+                    "Other".to_string(),
+                    (None, None, Some(" w:after=\"0\"".to_string()))
+                ),
+            ])
+        );
+        assert_eq!(
+            table_style("styles:\n  table: Custom, cell paragraphs after 0pt after 6pt\n"),
+            Some(("Custom".to_string(), (None, None, None)))
+        );
+    }
+
+    /// R2-F1: a rejected spacing clause is consumed, but the same style's
+    /// later clauses still parse (a border here), in plural and singular form.
+    #[test]
+    fn r2_f1_rejected_spacing_keeps_same_style_border_clause() {
+        let border = TableBorders::Sides(vec![BorderSide {
+            side: "top".into(),
+            val: "single".into(),
+            size: None,
+            color: None,
+            space: None,
+        }]);
+        let yaml =
+            "styles:\n  tables: Custom, cell paragraphs after 0pt after 6pt, borders top single\n";
+        assert_eq!(
+            table_legend(yaml),
+            std::collections::BTreeMap::from([(
+                "Custom".to_string(),
+                (Some(border.clone()), None, None)
+            )])
+        );
+        assert_eq!(
+            table_style(
+                "styles:\n  table: Custom, cell paragraphs after 0pt after 6pt, borders top single\n"
+            ),
+            Some(("Custom".to_string(), (Some(border), None, None)))
+        );
+    }
+
+    /// R2-F2: a repeated `cell paragraphs` clause is dropped like a repeated
+    /// attribute - the style keeps its first spacing, no spurious id.
+    #[test]
+    fn r2_f2_repeated_cell_paragraphs_clause_is_dropped() {
+        let yaml = "styles:\n  tables: A, cell paragraphs after 6pt, cell paragraphs after 0pt\n";
+        assert_eq!(
+            table_legend(yaml),
+            std::collections::BTreeMap::from([(
+                "A".to_string(),
+                (None, None, Some(" w:after=\"120\"".to_string()))
+            )])
+        );
+        assert_eq!(
+            table_style(
+                "styles:\n  table: A, cell paragraphs after 6pt, cell paragraphs after 0pt\n"
+            ),
+            Some((
+                "A".to_string(),
+                (None, None, Some(" w:after=\"120\"".to_string()))
+            ))
+        );
+    }
+
+    /// R2-F3: shared legend cases - Rust and JS read the same fixture so the
+    /// two parsers cannot drift on malformed, duplicated, or repeated clauses.
+    #[test]
+    fn r2_f3_shared_table_legend_cases() {
+        let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/table_legend_cases.json"
+        ))
+        .expect("fixture parses");
+        for case in &cases {
+            let name = case["name"].as_str().unwrap_or("<unnamed>");
+            let legend = case["legend"].as_str().expect("legend");
+            let expected = case["styles"].as_object().expect("styles object");
+            let kind = case["kind"].as_str().unwrap_or("tables");
+            let actual: std::collections::BTreeMap<String, (Option<String>, Option<String>)> =
+                if kind == "table" {
+                    let yaml = format!("styles:\n  table: {legend}\n");
+                    table_style(&yaml)
+                        .into_iter()
+                        .map(|(id, (border, _name, spacing))| {
+                            (id, (border.as_ref().map(border_clause), spacing))
+                        })
+                        .collect()
+                } else {
+                    let yaml = format!("styles:\n  tables: {legend}\n");
+                    table_legend(&yaml)
+                        .into_iter()
+                        .map(|(id, (border, _name, spacing))| {
+                            (id, (border.as_ref().map(border_clause), spacing))
+                        })
+                        .collect()
+                };
+            let wanted: std::collections::BTreeMap<String, (Option<String>, Option<String>)> =
+                expected
+                    .iter()
+                    .map(|(id, v)| {
+                        let border = v["border"].as_str().map(str::to_string);
+                        let spacing = v["spacingAttrs"].as_str().map(str::to_string);
+                        (id.clone(), (border, spacing))
+                    })
+                    .collect();
+            assert_eq!(actual, wanted, "{name}");
+        }
+    }
+
+    /// Differential corpus: Rust is the authority, JS must match it on every
+    /// entry, border included. Regenerate with JUBARTE_REGEN_FIXTURES=1.
+    #[test]
+    fn table_legend_differential_corpus() {
+        fn rng(state: &mut u64) -> u64 {
+            let mut x = *state;
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *state = x;
+            x
+        }
+        fn pick<'a>(state: &mut u64, items: &'a [&'a str]) -> &'a str {
+            items[(rng(state) as usize) % items.len()]
+        }
+        /// The expected spacing is the typed value Rust stores, not the
+        /// legend's decimal spelling: twips/20 for points, hundredths/100
+        /// for line counts, 240ths/240 for line multiples. A reader that
+        /// rounds the same way as `cell_spacing_attrs` agrees even on the
+        /// writer's four-decimal `line 1.038` (`w:line="249"`).
+        fn cell_spacing_json(attrs: &str) -> serde_json::Value {
+            let mut obj = serde_json::Map::new();
+            let tokens: Vec<&str> = attrs.split_whitespace().collect();
+            let mut i = 0;
+            while i < tokens.len() {
+                let t = tokens[i];
+                if let Some(val) = t
+                    .strip_prefix("w:before=\"")
+                    .and_then(|v| v.strip_suffix('"'))
+                {
+                    obj.insert(
+                        "beforePt".into(),
+                        serde_json::json!(val.parse::<f64>().unwrap() / 20.0),
+                    );
+                } else if let Some(val) = t
+                    .strip_prefix("w:after=\"")
+                    .and_then(|v| v.strip_suffix('"'))
+                {
+                    obj.insert(
+                        "afterPt".into(),
+                        serde_json::json!(val.parse::<f64>().unwrap() / 20.0),
+                    );
+                } else if t == "w:beforeAutospacing=\"1\"" {
+                    obj.insert("beforeAuto".into(), serde_json::json!(true));
+                } else if t == "w:afterAutospacing=\"1\"" {
+                    obj.insert("afterAuto".into(), serde_json::json!(true));
+                } else if let Some(val) = t
+                    .strip_prefix("w:beforeLines=\"")
+                    .and_then(|v| v.strip_suffix('"'))
+                {
+                    obj.insert(
+                        "beforeLines".into(),
+                        serde_json::json!(val.parse::<f64>().unwrap() / 100.0),
+                    );
+                } else if let Some(val) = t
+                    .strip_prefix("w:afterLines=\"")
+                    .and_then(|v| v.strip_suffix('"'))
+                {
+                    obj.insert(
+                        "afterLines".into(),
+                        serde_json::json!(val.parse::<f64>().unwrap() / 100.0),
+                    );
+                } else if let Some(val) = t
+                    .strip_prefix("w:line=\"")
+                    .and_then(|v| v.strip_suffix('"'))
+                {
+                    let rule = tokens
+                        .get(i + 1)
+                        .and_then(|r| r.strip_prefix("w:lineRule=\""))
+                        .and_then(|r| r.strip_suffix('"'))
+                        .unwrap_or("auto");
+                    let n = val.parse::<f64>().unwrap();
+                    let line = if rule == "auto" {
+                        serde_json::json!({"rule": "auto", "multiple": n / 240.0})
+                    } else {
+                        serde_json::json!({"rule": rule, "points": n / 20.0})
+                    };
+                    obj.insert("line".into(), line);
+                    i += 1; // skip lineRule
+                }
+                i += 1;
+            }
+            serde_json::Value::Object(obj)
+        }
+        fn style_entry_json(
+            border: Option<&TableBorders>,
+            name: Option<String>,
+            spacing: Option<&str>,
+        ) -> serde_json::Value {
+            let mut entry = serde_json::Map::new();
+            entry.insert(
+                "border".into(),
+                border
+                    .map(border_clause)
+                    .map(serde_json::Value::String)
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            // `named` changes the writer's choice of TableGrid template, so
+            // the reader must carry it too (#128 review finding 1).
+            entry.insert(
+                "name".into(),
+                name.map(serde_json::Value::String)
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            entry.insert(
+                "cellSpacing".into(),
+                spacing
+                    .map(cell_spacing_json)
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            serde_json::Value::Object(entry)
+        }
+        fn expected_for(legend: &str) -> serde_json::Value {
+            let mut map = serde_json::Map::new();
+            let mut rest = legend.trim();
+            while let Some(((id, (border, name, spacing)), next)) = table_style_entry(rest) {
+                map.insert(
+                    id,
+                    style_entry_json(border.as_ref(), name, spacing.as_deref()),
+                );
+                rest = next;
+            }
+            serde_json::Value::Object(map)
+        }
+        /// The singular `table:` line reads only its first entry, as
+        /// `table_style` does; the plural `tables:` line is `expected_for`.
+        fn expected_for_singular(legend: &str) -> serde_json::Value {
+            let yaml = format!("styles:\n  table: {legend}\n");
+            let mut map = serde_json::Map::new();
+            if let Some((id, (border, name, spacing))) = table_style(&yaml) {
+                map.insert(
+                    id,
+                    style_entry_json(border.as_ref(), name, spacing.as_deref()),
+                );
+            }
+            serde_json::Value::Object(map)
+        }
+
+        // The alphabet covers both the engine's own spelling and the
+        // hand-written legends a reader must refuse exactly as Rust does.
+        // Unicode White_Space keys use \u{0085}/\u{00A0}/\u{3000}; U+FEFF is
+        // deliberately *not* whitespace, as in Rust. The escaped surrogate
+        // ids are quoted JSON strings: serde_json refuses the lone one.
+        let ids = [
+            "A",
+            "B",
+            "Custom",
+            "TableNormal",
+            "Plain",
+            "\"A, B\"",
+            "'A, B'",
+            "\"\"",
+            "''",
+            "\"A\\\"B\"",
+            "A B",
+            "__proto__",
+            "constructor",
+            "5",
+            "0",
+            "\"5\"",
+            "\u{0085}A",
+            "\u{FEFF}A",
+            "\u{3000}A",
+            "\u{00A0}A",
+            r#""\ud800""#,
+            r#""\ud83d\ude00""#,
+        ];
+        let spacing_kinds = [
+            "cell paragraphs after 6pt",
+            "cell paragraphs after 0pt",
+            "cell paragraphs before 6pt",
+            "cell paragraphs after 0pt line 1",
+            "cell paragraphs line 12pt exact",
+            "cell paragraphs before auto",
+            "cell paragraphs after auto line 20pt atLeast",
+            "cell paragraphs before 1.5 lines",
+            "cell paragraphs after +6pt",
+            "cell paragraphs after 6e0pt",
+            "cell paragraphs after 1.5E1pt",
+            "cell paragraphs after -0pt",
+            "cell paragraphs line 1e0",
+            "cell paragraphs line +1",
+            "cell paragraphs after 1e1 lines",
+            "cell paragraphs after\u{0085}6pt",
+            "cell paragraphs after\u{00A0}6pt",
+            "cell paragraphs after\u{3000}6pt",
+            "cell paragraphs after\t6pt",
+            "cell paragraphs after\u{FEFF}6pt",
+            "cell paragraphs after 1638pt",
+            "cell paragraphs after 1638.5pt",
+            "cell paragraphs line 132",
+            "cell paragraphs line 132.1",
+            "cell paragraphs before 100 lines",
+            "cell paragraphs before 101 lines",
+            "cell paragraphs line 1.038",
+            "cell paragraphs line 1.0375",
+            "cell paragraphs after 6.0004pt",
+            "cell paragraphs contextual spacing",
+            "cell paragraphs contextual spacing off",
+            "cell paragraphs after 0pt after 6pt",
+            "cell paragraphs before auto before 6pt",
+            "cell paragraphs bogus",
+            "cell paragraphs after 6pt, cell paragraphs after 0pt",
+        ];
+        let border_kinds = [
+            "borders top single",
+            "borders bottom double 0.75pt #FF0000 space 4pt",
+            "all borders 0.5pt",
+            "all borders 0.125pt",
+            "all borders 0.375pt",
+            "all borders 0.625pt",
+            "all borders 0.875pt",
+            "all borders 0.03pt",
+            "all borders 0.06pt",
+            "all borders 0pt",
+            "all borders 1e0pt",
+            "all borders 6pt",
+            "all borders 9pt",
+            "borders top double 1.5pt #abcdef space +2pt",
+            "borders top double 1e0pt",
+            "borders top single 0.125pt",
+            "borders bottom double 0.375pt #ABCDEF",
+            "borders left dashed 0.625pt",
+            "borders right dotted 0.875pt space 0pt",
+            "borders insideH thick 0.03pt space 2pt",
+            "borders insideV nil 0.06pt",
+            "borders top single 0.03pt 3pt",
+            "borders top single 0.06pt 0.06pt",
+            "borders top single 0pt",
+            "borders top single 0.5pt 0.75pt",
+            "borders top single space 4pt #A1B2C3",
+            "borders top single 0.5pt\t#FFFFFF",
+            "borders top dashDot bottom dashDotDot",
+            "borders left inSet right outSet",
+            "borders insideH 3d insideV dot3D",
+            "borders top wavy bottom doubleWave",
+            "borders top single 1pt left single 2pt bottom single 3pt right single 4pt insideH single 5pt insideV single 6pt",
+            "borders middle single",
+            "borders top s!ngle",
+            "borders top single 300pt",
+            "borders top single #FF00",
+            "borders vary",
+        ];
+        // Every `w:val` spelling the grammar accepts (an ASCII-alphanumeric
+        // word), on all six sides, with size, colour and space together.
+        let border_values = [
+            "single",
+            "double",
+            "nil",
+            "none",
+            "dotted",
+            "dashed",
+            "dotDash",
+            "dotDotDash",
+            "triple",
+            "thinThickSmallGap",
+            "thinThickMediumGap",
+            "thinThickLargeGap",
+            "thickThinSmallGap",
+            "thickThinMediumGap",
+            "thickThinLargeGap",
+            "thinThickThinSmallGap",
+            "thinThickThinMediumGap",
+            "thinThickThinLargeGap",
+            "wave",
+            "doubleWave",
+            "dashSmallGap",
+            "dashDotStroked",
+            "threeDEmboss",
+            "threeDEngrave",
+            "outset",
+            "inset",
+        ];
+        let clause_kinds: Vec<&str> = spacing_kinds
+            .iter()
+            .chain(border_kinds.iter())
+            .copied()
+            .chain([
+                "named \"X\"",
+                "named \"A, B\"",
+                "unknown clause",
+                "",
+                "\"\"",
+                "\u{0085}",
+                "\u{FEFF}",
+            ])
+            .collect();
+        let seps = [", ", ",", " , ", ",,", ", ", "\u{0085}, ", "\t, "];
+
+        let mut cases: Vec<serde_json::Value> = Vec::new();
+        // Review cases must be present.
+        let review_cases = [
+            "A, cell paragraphs after 6pt, ",
+            "A, borders top single, A, cell paragraphs after 6pt",
+            "A, cell paragraphs after 6pt, A, borders top single",
+            "A, borders top double 1.5pt #abcdef space +2pt",
+            "A, borders top double 1e0pt",
+            "A,borders top single",
+            "A, \"\", cell paragraphs after 6pt",
+            "A, borders top single , cell paragraphs after 6pt",
+            "A, cell paragraphs after 6pt,,B, cell paragraphs after 0pt",
+            "A, borders top single 0.03pt 3pt, B, cell paragraphs after 6pt",
+            "A, borders bottom single 0.125pt #999999, B, cell paragraphs line 1.038",
+            "A, \u{0085}, borders top single",
+            "A, \u{FEFF}, borders top single",
+            "\u{0085}A, cell paragraphs after 6pt",
+            "\u{FEFF}A, cell paragraphs after 6pt",
+            "cell paragraphs after\u{0085}6pt, A, cell paragraphs after 6pt",
+            r#""\ud800", A, cell paragraphs after 6pt"#,
+            r#""\ud83d\ude00", A, cell paragraphs after 6pt"#,
+            "__proto__, cell paragraphs after 24pt, constructor, cell paragraphs after 6pt, 5, all borders 0.5pt",
+            "tables: A, borders top single 1pt #FF0000, B, cell paragraphs after 6pt",
+            // Table Grid boundary: a thin border keeps Word's built-in while
+            // a thick border or a name drops it. These are plural `tables:`
+            // entries here; the singular cases below pin `table_style` (#128).
+            "TableGrid",
+            "TableGrid, all borders 0.5pt",
+            "TableGrid, all borders 1.5pt",
+            "TableGrid, borders vary",
+            "TableGrid, all borders 0.5pt, named \"My Grid\"",
+            "TableGrid, named \"Table Grid\"",
+            "TableGrid, all borders 0.5pt, named \"\"",
+            "TableGrid, cell paragraphs after 1 lines",
+            "TableGrid, cell paragraphs before 1.5 lines after 0pt",
+            "LightShading-Accent1, borders vary",
+            "LightShading-Accent1, borders vary, named \"My Shading\", cell paragraphs after 6pt",
+            "MediumList1-Accent1, borders vary",
+            "Ledger, all borders 0.5pt",
+        ];
+        for legend in review_cases {
+            cases.push(serde_json::json!({"legend": legend, "expected": expected_for(legend)}));
+        }
+        // The singular legend's first-only rule changes which entry a table
+        // without a directive gets; a corpus built only from `tables:` could
+        // never fail for it (review finding 3).
+        for legend in [
+            "TableGrid, all borders 0.5pt, named \"My Grid\"",
+            "TableGrid, all borders 0.5pt, named \"\"",
+            "A, cell paragraphs after 6pt, B, cell paragraphs after 12pt",
+            "TableGrid, cell paragraphs after 6pt, TableGrid, cell paragraphs after 0pt",
+            "Ledger, all borders 1pt, TableGrid, all borders 1.5pt",
+            "Ledger, cell paragraphs after 6pt, TableGrid, cell paragraphs after 0pt",
+        ] {
+            cases.push(serde_json::json!({
+                "kind": "table",
+                "legend": legend,
+                "expected": expected_for_singular(legend),
+            }));
+        }
+        // Every side, value, size spelling and spacing word gets its own
+        // case, so the corpus cannot pass by never generating e.g. insideV.
+        for clause in clause_kinds.iter().chain(ids.iter()) {
+            let legend = format!("S, {clause}");
+            cases.push(serde_json::json!({"legend": legend, "expected": expected_for(&legend)}));
+        }
+        // The border grammar accepts any ASCII-alphanumeric `w:val`; one
+        // case per value per side keeps the port honest on all 26 spellings.
+        for side in TABLE_BORDER_SIDES {
+            for value in border_values {
+                let legend = format!("S, borders {side} {value} 1.5pt #123456 space 2pt");
+                cases
+                    .push(serde_json::json!({"legend": legend, "expected": expected_for(&legend)}));
+            }
+        }
+
+        let mut state: u64 = 0x5eed_1281_c0de_5eed;
+        for _ in 0..2200 {
+            let parts_count = 1 + (rng(&mut state) as usize % 6);
+            let mut legend = String::new();
+            for p in 0..parts_count {
+                if p > 0 {
+                    legend.push_str(pick(&mut state, &seps));
+                }
+                // Mix: id, clause, or an id that may repeat one used above.
+                let roll = rng(&mut state) % 10;
+                if roll < 4 || roll == 9 {
+                    legend.push_str(pick(&mut state, &ids));
+                } else {
+                    legend.push_str(pick(&mut state, &clause_kinds));
+                }
+            }
+            // Sometimes add a trailing separator
+            if rng(&mut state).is_multiple_of(5) {
+                legend.push_str(", ");
+            }
+            cases.push(serde_json::json!({"legend": legend, "expected": expected_for(&legend)}));
+        }
+
+        // Deduplicate by legend to keep corpus small and deterministic.
+        let mut seen = std::collections::HashSet::new();
+        let mut unique: Vec<serde_json::Value> = Vec::new();
+        for c in cases {
+            let legend = c["legend"].as_str().unwrap().to_string();
+            if seen.insert(legend) {
+                unique.push(c);
+            }
+        }
+        assert!(
+            unique.len() >= 1000,
+            "need >= 1000 unique cases, got {}",
+            unique.len()
+        );
+
+        let json = serde_json::to_string_pretty(&unique).unwrap() + "\n";
+        assert!(
+            json.len() < 2_000_000,
+            "corpus too large: {} bytes",
+            json.len()
+        );
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/table_legend_differential.json");
+        if std::env::var("JUBARTE_REGEN_FIXTURES").as_deref() == Ok("1") {
+            std::fs::write(&path, &json).unwrap();
+        } else {
+            let committed = std::fs::read_to_string(&path).unwrap_or_else(|_| {
+                panic!(
+                    "missing {}; regenerate with JUBARTE_REGEN_FIXTURES=1",
+                    path.display()
+                )
+            });
+            assert_eq!(
+                committed, json,
+                "differential corpus stale; regenerate with JUBARTE_REGEN_FIXTURES=1"
+            );
+        }
+    }
+
+    #[test]
+    fn review128_border_space_accepts_leading_plus() {
+        assert_eq!("+5".parse::<u32>(), Ok(5));
+        assert_eq!(
+            border_sides("borders top single space +5pt").unwrap()[0].space,
+            Some(5)
+        );
     }
 
     #[test]
@@ -2146,13 +3004,16 @@ mod branch_tests {
             table_style(yaml),
             Some((
                 "Grid".to_string(),
-                Some(TableBorders::All(12)),
-                Some("My, Grid".to_string())
+                (
+                    Some(TableBorders::All(12)),
+                    Some("My, Grid".to_string()),
+                    None
+                )
             ))
         );
         assert_eq!(
             table_style("styles:\n  table: \"Q, named Z\"\n"),
-            Some(("Q".to_string(), None, Some("Z".to_string())))
+            Some(("Q".to_string(), (None, Some("Z".to_string()), None)))
         );
         let legend = table_legend(yaml);
         let keys: Vec<&str> = legend.keys().map(String::as_str).collect();

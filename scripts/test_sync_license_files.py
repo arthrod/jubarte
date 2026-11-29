@@ -22,6 +22,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from sync_license_files import table_cells, ui_for_bundle
+
 SCRIPT = Path(__file__).resolve().parent / "sync_license_files.py"
 
 JANDIRA = "// SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC\n"
@@ -43,6 +45,48 @@ NOTICE_FILE = (
 MANIFEST = '[package]\nname = "jubarte-x"\ninclude = ["/src/**", "/LICENSE", "/NOTICE", "/THIRD_PARTY_NOTICES.md"]\n'
 
 
+class UiForBundle(unittest.TestCase):
+    """Pure notice transformation checks; no repository or filesystem needed."""
+
+    def test_pipe_escaping_respects_backslash_parity(self) -> None:
+        self.assertEqual(table_cells(r"| a\\| b\|c |"), ["", "a\\\\", r"b\|c", ""])
+        self.assertEqual(table_cells(r"| a\\\|b |"), ["", r"a\\\|b", ""])
+
+    def test_headers_alignment_multiple_paths_and_fenced_text(self) -> None:
+        text = (
+            "# Third-party notices\n\n"
+            "| Files | Comes from | Licence |\n| :--- | ---: | :---: |\n"
+            "| `src/a.js`<br>`src/b.js` | Example | MIT |\n\n"
+            "```text\n| licence text, not a table\n```\n"
+        )
+        result = ui_for_bundle(text)
+        self.assertIn("| Files | Comes from | Licence |\n| :--- | ---: | :---: |", result)
+        self.assertIn("Source: `jubarte-mcp-ui/src/a.js`<br>`jubarte-mcp-ui/src/b.js`", result)
+        self.assertIn("```text\n| licence text, not a table\n```", result)
+
+    def test_escaped_pipes_remain_inside_cells(self) -> None:
+        row = r"| `src/a\|b.js` | Example\| upstream | MIT (`licenses/A\|B.txt`) |"
+        self.assertIn(
+            r"| `ui/document.html` | Example\| upstream<br>Source: `jubarte-mcp-ui/src/a\|b.js` | "
+            r"MIT (source: `jubarte-mcp-ui/licenses/A\|B.txt`; licence text embedded in `ui/document.html`) |",
+            ui_for_bundle(row),
+        )
+
+    def test_unrecognised_rows_fail_loudly(self) -> None:
+        for row in (
+            "| `src/a.js` | Example | MIT | extra |",
+            "| `src/a.js` | MIT |",
+            "| src/a.js | Example | MIT |",
+            "| `src/a.js` | Example | MIT",
+            "| `src/a.js` | | MIT |",
+            "| Unknown | Header | Shape |",
+            "| Files | Comes from | Licence |\n`src/a.js` | Example | MIT |",
+        ):
+            with self.subTest(row=row):
+                with self.assertRaisesRegex(ValueError, "Unrecognised UI notice table row"):
+                    ui_for_bundle(row)
+
+
 class SyncLicenseFiles(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="sync_license_files_")).resolve()
@@ -61,6 +105,10 @@ class SyncLicenseFiles(unittest.TestCase):
         self.write("crates/jubarte-x/src/lib.rs", OWN + "pub mod port;\n")
         self.write("crates/jubarte-x/src/port.rs", PORTED + "pub fn f() {}\n")
         self.write("crates/jubarte-x/THIRD_PARTY_NOTICES.md", NOTICE_FILE)
+        self.write(
+            "jubarte-mcp-ui/THIRD_PARTY_NOTICES.md", NOTICE_FILE.replace("2020 Upstream Author", "2021 UI Author")
+        )
+        self.write("jubarte-mcp-ui/src/port.rs", PORTED.replace("2020 Upstream Author", "2021 UI Author"))
         for folder in (
             "jubarte-python/compat",
             "jubarte-python/python/jubarte",
@@ -163,6 +211,28 @@ class SyncLicenseFiles(unittest.TestCase):
         self.refused(
             "crates/jubarte-x/src/other.rs is under Apache-2.0 AND MIT, and crates/jubarte-x/THIRD_PARTY_NOTICES.md does not list it"
         )
+
+    def test_ui_bundle_names_package_carrier_and_embedded_licence_text(self) -> None:
+        """K94: the wheel notice distinguishes carriers from repository sources."""
+        self.write("jubarte-mcp-ui/src/port.rs", OWN)
+        self.write("jubarte-mcp-ui/src/fonts/page/example.woff2", "font fixture")
+        self.write("jubarte-mcp-ui/licenses/LICENSE-example.txt", "OFL fixture")
+        self.write(
+            "jubarte-mcp-ui/THIRD_PARTY_NOTICES.md",
+            (
+                "# Third-party notices\n\n"
+                "| Files | Comes from | Licence |\n| --- | --- | --- |\n"
+                "| `src/fonts/page/*.woff2` | Example font | OFL-1.1 (`licenses/LICENSE-example.txt`) |\n"
+            ),
+        )
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        notice = (self.root / "jubarte-python/python/jubarte/THIRD_PARTY_NOTICES.md").read_text()
+        self.assertIn("| `ui/document.html` |", notice)
+        self.assertIn("Source: `jubarte-mcp-ui/src/fonts/page/*.woff2`", notice)
+        self.assertIn("licence text embedded in `ui/document.html`", notice)
+        self.assertIn("source: `jubarte-mcp-ui/licenses/LICENSE-example.txt`", notice)
+        self.assertNotIn("| `src/fonts/", notice)
 
     def test_an_adapted_file_with_no_notice_up_its_path_is_refused(self) -> None:
         self.write("tools/port.py", "# SPDX-FileCopyrightText: 2020 Upstream Author\n# SPDX-License-Identifier: MIT\n")
