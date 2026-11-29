@@ -544,7 +544,8 @@ export function projectDialect(tree, critic, document) {
           type: "image_alt",
           url: def?.url || "",
           alt: n.alt || "",
-          pictureId: n.type === "imageReference" ? (n.label ?? n.identifier) : null,
+          // Pictures are keyed by the definition's label as written (pictures.mjs).
+          pictureId: n.type === "imageReference" ? (def?.label ?? n.label ?? n.identifier) : null,
           pictureMime: pictureMime(def?.url),
           sourceRange: range(offset(n), end(n)),
           ...marksAt(offset(n)),

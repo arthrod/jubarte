@@ -59,3 +59,15 @@ test("K154/K155: mark-only detection uses source positions for unordered directi
   assert.equal(after.paragraphProperties.fontSizePt, undefined);
   assert.deepEqual(document.directives, [p1, p0, p2]);
 });
+
+test("a picture reference finds its size whatever the case of its label (CodeRabbit on #121)", () => {
+  for (const [ref, def] of [["IMAGE1", "image1"], ["image1", "IMAGE1"]]) {
+    const r = parse(`![ALT][${ref}]\n\n[${def}]: <image/png, 2 KB, 40x30 px>\n`);
+    const ids = [];
+    r.doc.descendants((n) => {
+      if (n.attrs?.data?.pictureId) ids.push(n.attrs.data.pictureId);
+    });
+    assert.equal(ids.length, 1);
+    assert.deepEqual(r.pictures.get(ids[0]), { widthPx: 40, heightPx: 30, inline: true });
+  }
+});
