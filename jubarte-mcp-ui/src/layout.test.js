@@ -1573,8 +1573,15 @@ describe("paragraphs take Word's line heights and spacing, not the 29px grid (#1
         "sections:\n  2: {p63-p63}\n",
       ).replace("<!-- p61 before 36pt -->", "<!-- p61 before 36pt, page-break -->"),
     );
-    const flowed = at(composed, "FLOWED");
+    // Mid-page, the same 36pt before is kept. Word takes the larger of the space
+    // after and the space before (word-metrics README), so FLOWED sits 36 - 8 =
+    // 28pt further below FILL59 than FILL59 sits below FILL58 (CodeRabbit on #115).
+    const flowed = at(composed, "FLOWED"),
+      fill58 = at(composed, "FILL58"),
+      fill59 = at(composed, "FILL59");
     expect(flowed.page).toBeGreaterThan(0);
+    expect([fill58.page, fill59.page]).toEqual([flowed.page, flowed.page]);
+    expect(flowed.y - fill59.y - (fill59.y - fill58.y)).toBeCloseTo((36 - 8) * PX, 2);
     const breaker = at(composed, "BREAKER");
     expect(breaker.page).toBeGreaterThan(0);
     expect(breaker.y).toBe(0);
