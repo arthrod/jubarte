@@ -90,7 +90,7 @@ it("keeps each part of a document's meta line whole when it wraps", async () => 
   host.app.ontoolresult({ structuredContent: { path: "a.docx" } });
   await answer();
   const parts = [...$("outmeta").querySelectorAll(".meta-part")].map((el) => el.textContent);
-  expect(parts).toEqual(["1 page", "Letter portrait", "sha256 0123456789ab"]);
+  expect(parts).toEqual(["1 page", "· Letter portrait", "· sha256 0123456789ab"]);
   expect($("outmeta").textContent).toBe("1 page · Letter portrait · sha256 0123456789ab");
 });
 
@@ -114,4 +114,55 @@ it("pads the card by the host's safe-area insets", () => {
     style.getPropertyValue("--safe-bottom"),
     style.getPropertyValue("--safe-left"),
   ]).toEqual(["4px", "12px", "8px", "6px"]);
+});
+
+it("aligns side-by-side pages without a column whose result is hidden (#318)", async () => {
+  const paths = ["a.docx", "b.docx"];
+  host.app.ontoolinput({ arguments: { paths } });
+  host.app.ontoolresult({ structuredContent: { paths } });
+  // b.docx opens; a.docx fails, so its result (and pages box) is hidden.
+  for (const p of host.pending.splice(0).filter((p) => p.request.name === "docx_preview")) {
+    const { path } = p.request.arguments;
+    p.resolve(path === "a.docx"
+      ? { isError: true, content: [{ type: "text", text: "unreadable" }] }
+      : { structuredContent: { path, name: path, view: "tracked", sha256: "0123456789abcdef",
+          markdown: `---\nview: tracked\n---\n\n${path}\n` } });
+  }
+  await settle();
+  const fits = [...document.querySelectorAll('[data-document-column]:not([hidden]) [id$="pages-fit"]')];
+  expect(fits).toHaveLength(2);
+  const open = fits.find((el) => !el.closest('[id$="result"]').hidden);
+  const failed = fits.find((el) => el.closest('[id$="result"]').hidden);
+  expect(open && failed).toBeTruthy();
+  // The card is scrolled: both columns start above the viewport, the open
+  // column's pages at -380. A hidden box measures 0 wherever it would be.
+  const rect = (top) => ({ top, bottom: top, left: 0, right: 0, width: 0, height: 0, x: 0, y: top });
+  const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function () {
+    if (this === open) return rect(-380);
+    if (this === failed) return rect(0);
+    if (this.matches("[data-document-column]")) return rect(-500);
+    return rect(0);
+  });
+  try {
+    window.dispatchEvent(new Event("resize"));
+    await settle();
+    expect(open.style.getPropertyValue("--align")).not.toMatch(/^[1-9]/);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("keeps each meta separator with the part after it, never ending a wrapped line (#316)", async () => {
+  host.app.ontoolinput({ arguments: { path: "a.docx" } });
+  host.app.ontoolresult({ structuredContent: { path: "a.docx" } });
+  await answer();
+  // Outside a no-wrap part, a "·" can be the last thing on a line.
+  const loose = [...$("outmeta").childNodes].filter((node) => node.nodeType === 3 && node.textContent.includes("·"));
+  expect(loose).toEqual([]);
+  expect($("outmeta").textContent).toBe("1 page · Letter portrait · sha256 0123456789ab");
+});
+
+it("sets the pages' spacing in one rule (#316)", () => {
+  const css = readFileSync("src/view.css", "utf8");
+  expect(css.match(/margin-top:\s*calc\(4px \+ var\(--align/g)).toHaveLength(1);
 });

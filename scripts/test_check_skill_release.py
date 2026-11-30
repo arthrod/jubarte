@@ -3,6 +3,7 @@
 """Release gate: pure inventory tests and explicitly filesystem integration tests."""
 import io
 import json
+import stat
 from pathlib import Path
 import zipfile
 
@@ -327,3 +328,25 @@ def test_integration_the_staging_copy_is_made_on_the_stage_file_system(dist, tmp
     check_release(dist, VERSION, stage)
     assert made == [stage]
     assert not [p for p in stage.iterdir() if p.name.startswith(".stage-")], "temporary copy removed"
+
+
+@pytest.mark.parametrize('kind', [1, 2], ids=['mcpb', 'plugin'])
+@pytest.mark.parametrize(
+    'name, mode',
+    [('README.md', stat.S_IFDIR | 0o755), ('skills/jubarte/', stat.S_IFREG | 0o644)],
+    ids=['file-named-record-with-directory-mode', 'directory-named-record-with-file-mode'],
+)
+def test_integration_wrapper_record_whose_mode_contradicts_its_name_is_refused(dist, kind, name, mode):
+    """The wrappers get the skill ZIP's record-mode check (CodeAnt on #317)."""
+    path = dist / row_names(VERSION, 'slim', 'macos-aarch64')[kind]
+    with zipfile.ZipFile(path) as archive:
+        records = [(info, archive.read(info)) for info in archive.infolist()]
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for info, data in records:
+            if info.filename != name:
+                archive.writestr(info, data)
+        record = zipfile.ZipInfo(name)
+        record.external_attr = mode << 16
+        archive.writestr(record, {i.filename: d for i, d in records}.get(name, b''))
+    with pytest.raises(ValueError, match='mode contradicts its name'):
+        prepare(dist, VERSION)

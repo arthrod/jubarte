@@ -10,13 +10,12 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-import stat
 import sys
 import tempfile
 import zipfile
 
 from check_skill_package import (
-    Entry, FULL_ARCHIVE_BOUND, archive_content, archive_entries, check_entries, check_tree,
+    Entry, FULL_ARCHIVE_BOUND, archive_content, archive_entries, check_entries, check_tree, record_kind,
 )
 from gen_market_manifests import ROOT, TARGETS, VARIANTS, PLUGIN_ICON, encode, manifests, row_names, record_name
 from gen_market_manifests import marketplace as template_marketplace
@@ -80,12 +79,8 @@ def checked_wrapper(path: Path, files: dict[str, bytes], version: str, variant: 
         infos = archive.infolist()
         entries = []
         for info in infos:
-            mode = info.external_attr >> 16
-            kind = 'directory' if info.is_dir() else 'file'
-            if stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR}:
-                kind = 'special'
             entries.append(Entry(info.filename.rstrip('/') if info.is_dir() else info.filename,
-                                 info.file_size, kind, b'{}' if info.filename.endswith('.json') else b''))
+                                 info.file_size, record_kind(info), b'{}' if info.filename.endswith('.json') else b''))
         check_entries(entries, 'full')
         remaining = FULL_ARCHIVE_BOUND
         payload = {}

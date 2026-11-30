@@ -240,8 +240,9 @@ function createColumn(column, prefix = "") {
     $("outmeta").replaceChildren(...parts.flatMap((text, i) => {
       const part = document.createElement("span");
       part.className = "meta-part";
-      part.textContent = text;
-      return i ? [" · ", part] : [part];
+      // The separator wraps with the part after it: a line never ends on it (#316).
+      part.textContent = i ? `· ${text}` : text;
+      return i ? [" ", part] : [part];
     }));
     alignColumns();
     const warnings = [
@@ -539,6 +540,9 @@ function alignColumns() {
     /** @type {Map<number, HTMLElement[]>} */
     const rows = new Map();
     shown.forEach((pane, i) => {
+      // A column showing its empty or failed state hides its result: that
+      // box measures 0 wherever the card is scrolled, so it takes no part (#318).
+      if (fits[i].closest("[hidden]")) return;
       const row = Math.round(pane.column.getBoundingClientRect().top);
       rows.set(row, [...(rows.get(row) ?? []), fits[i]]);
     });

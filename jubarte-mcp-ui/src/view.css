@@ -342,7 +342,6 @@ body.fixed {
 [data-document-column][hidden] { display: none; }
 [data-document-column] + [data-document-column] { border-left: 1px solid var(--line); }
 [data-document-column] .result-tools { flex-wrap: wrap; gap: 8px; }
-[data-document-column] [id$="pages-fit"] { color-scheme: light; color: var(--ink); margin-top: calc(4px + var(--align, 0px)); }
 [data-document-column] [id$="embed-discussions"] { background: var(--bg); color: var(--ink); }
 @media (max-width: 760px) {
   #document-columns { grid-template-columns: minmax(0, 1fr); }
