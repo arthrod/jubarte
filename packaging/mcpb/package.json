@@ -1,0 +1,9 @@
+{
+  "name": "jubarte-mcpb-build-tool",
+  "private": true,
+  "license": "Apache-2.0",
+  "author": "Jandira Technologies, LLC",
+  "dependencies": {
+    "@anthropic-ai/mcpb": "2.1.2"
+  }
+}

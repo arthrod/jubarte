@@ -4121,8 +4121,14 @@ pub(super) fn materialize_revised_paragraph_defaults(dom: &mut Dom, b_root: Node
 /// A revision with no `w:docDefaults` at all is left to the passes above:
 /// its defaults are not adopted, and the redline keeps the original's,
 /// which already carry the revision's values under them (as under `word`).
-pub(super) fn materialize_output_paragraph_defaults(out: &mut PartFs) {
-    let Some(xml) = out.part_string("word/styles.xml") else {
+///
+/// The stylesheet is the one `out_main` relates, found as
+/// [`adopt_revised_package_defaults`] finds it.
+pub(super) fn materialize_output_paragraph_defaults(out: &mut PartFs, out_main: &str) {
+    let Some(styles) = revised_part(out, out_main, "/styles", "word/styles.xml") else {
+        return;
+    };
+    let Some(xml) = out.part_string(&styles) else {
         return;
     };
     let mut dom = Dom::new();
@@ -4130,9 +4136,116 @@ pub(super) fn materialize_output_paragraph_defaults(out: &mut PartFs) {
     let Some(root) = dom.root(document) else {
         return;
     };
-    if materialize_builtin_paragraph_defaults(&mut dom, root) {
-        out.set_part("word/styles.xml", dom.serialize_element(root).into_bytes());
+    let paragraph = materialize_builtin_paragraph_defaults(&mut dom, root);
+    let run = materialize_factory_run_defaults(&mut dom, root);
+    if paragraph || run {
+        out.set_part(&styles, dom.serialize_element(root).into_bytes());
     }
+}
+
+/// #310: the implied default styles Word adds to every package it saves.
+/// Both Words' redlines of a pair whose stylesheet lacks them (Mac Word 16,
+/// Windows Word 2024) write `DefaultParagraphFont`, `TableNormal` and
+/// `NoList` right after `Normal`, each Word's own definition
+/// ([`crate::builtin_styles::implied_default_style`]). A style of that id, or
+/// another default style of that type, stands in for it and keeps its own
+/// definition. A package with no stylesheet is left without one, and only
+/// the stylesheet `out_main` relates is written: a `word/styles.xml` it does
+/// not relate is some other part, left as it is.
+pub(super) fn materialize_implied_default_styles(out: &mut PartFs, out_main: &str) {
+    let Some(part) = out
+        .read_rels_for(out_main)
+        .into_iter()
+        .flat_map(|rels| rels.items.iter())
+        .filter(|r| r.rel_type.ends_with("/styles") && r.target_mode.as_deref() != Some("External"))
+        .map(|r| out.resolve_rel_target(out_main, &r.target))
+        .find(|part| out.part_bytes(part).is_some())
+    else {
+        return;
+    };
+    let Some(xml) = out.part_string(&part) else {
+        return;
+    };
+    let mut dom = Dom::new();
+    let document = dom.parse_xdocument(&xml);
+    let Some(root) = dom.root(document) else {
+        return;
+    };
+    let styles = dom.elements(root, Some(&W::name("style")));
+    let has = |kind: &str, id: &str| {
+        styles.iter().any(|&s| {
+            dom.attribute(s, &W::style_id()) == Some(id)
+                || (dom.attribute(s, &W::name("type")) == Some(kind)
+                    && matches!(
+                        dom.attribute(s, &W::name("default")),
+                        Some("1" | "true" | "on")
+                    ))
+        })
+    };
+    let missing: Vec<&str> = crate::builtin_styles::IMPLIED_DEFAULTS
+        .iter()
+        .filter(|(kind, id)| !has(kind, id))
+        .map(|(_, id)| *id)
+        .collect();
+    if missing.is_empty() {
+        return;
+    }
+    let normal = styles.iter().copied().find(|&s| {
+        dom.attribute(s, &W::name("type")) == Some("paragraph")
+            && matches!(
+                dom.attribute(s, &W::name("default")),
+                Some("1" | "true" | "on")
+            )
+    });
+    let mut after = normal;
+    for id in missing {
+        let Some(definition) = crate::builtin_styles::implied_default_style(id) else {
+            continue;
+        };
+        let fragment = dom.parse_xdocument(&format!(
+            "<w:styles xmlns:w=\"{}\">{definition}</w:styles>",
+            W::URI
+        ));
+        let Some(style) = dom
+            .root(fragment)
+            .and_then(|r| dom.element(r, &W::name("style")))
+        else {
+            continue;
+        };
+        dom.remove(style);
+        match after.or_else(|| styles.first().copied()) {
+            Some(anchor) if after.is_some() => dom.add_after_self(anchor, style),
+            Some(anchor) => dom.add_before_self(anchor, style),
+            None => dom.add(root, style),
+        }
+        after = Some(style);
+    }
+    out.set_part(&part, dom.serialize_element(root).into_bytes());
+}
+
+/// #307: the run half of [`materialize_output_paragraph_defaults`]. Where the
+/// adopted `w:docDefaults` have no `w:rPrDefault`, Windows Word 2024's
+/// redline writes Word's factory run defaults there ([`FACTORY_DD_RPR`]:
+/// theme fonts, kern 2, size 24, en-US, standard contextual ligatures), the
+/// values the revision read with. A `w:rPrDefault` that is present, empty or
+/// not, is the revision's own and stays as it is; a stylesheet with no
+/// `w:docDefaults` is left alone, as above.
+fn materialize_factory_run_defaults(dom: &mut Dom, root: NodeId) -> bool {
+    let Some(defaults) = dom.element(root, &W::name("docDefaults")) else {
+        return false;
+    };
+    if dom.element(defaults, &W::name("rPrDefault")).is_some() {
+        return false;
+    }
+    let factory = dom.parse_xdocument(FACTORY_DD_RPR);
+    let Some(rpr) = dom.root(factory) else {
+        return false;
+    };
+    let run_defaults = dom.new_element(W::name("rPrDefault"));
+    dom.add(run_defaults, rpr);
+    // CT_DocDefaults: rPrDefault comes before pPrDefault.
+    dom.add_first(defaults, run_defaults);
+    true
 }
 
 /// When the A-based styles part lacks `docDefaults` or `latentStyles`, copy

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { describe, expect, it } from "vitest";
-import { baseName, errorText, linkAction, pickDocument, pickFiles, readerNotices } from "./pick.js";
+import { baseName, errorText, fileSize, linkAction, pickDocument, pickFiles, readerNotices } from "./pick.js";
 
 const ok = (structuredContent) => ({ content: [{ type: "text", text: "x" }], structuredContent });
 
@@ -122,5 +122,13 @@ describe("errorText", () => {
     expect(errorText(failed("path outside root: ../x.docx"))).toBe("path outside root: ../x.docx");
     expect(errorText({ isError: true, content: [] })).toBe("");
     expect(errorText(undefined)).toBe("");
+  });
+});
+
+describe("fileSize", () => {
+  it("captions bytes, kilobytes and megabytes, and nothing it was not given (#314)", () => {
+    expect([0, 1023, 1024, 20480, 1048575, 1048576, 5_767_168].map(fileSize))
+      .toEqual(["0 B", "1023 B", "1 KB", "20 KB", "1024 KB", "1.0 MB", "5.5 MB"]);
+    expect([undefined, null, -1, Number.NaN, "12"].map(fileSize)).toEqual(["", "", "", "", ""]);
   });
 });

@@ -16,7 +16,7 @@ description = "The render product of the jubarte engine: DOCX to PDF and PNG, wi
 readme = "README.md"
 keywords = ["docx", "pdf", "render", "word", "png"]
 categories = ["text-processing", "rendering"]
-include = ["/src/**", "/assets/**", "/README.md", "/LICENSE", "/NOTICE", "/THIRD_PARTY_NOTICES.md"]
+include = ["/build.rs", "/src/**", "/assets/**", "/README.md", "/LICENSE", "/NOTICE", "/THIRD_PARTY_NOTICES.md"]
 [lib]
 name = "jubarte_render"
 
@@ -27,8 +27,20 @@ all-features = true
 workspace = true
 
 [features]
+default = ["embedded-fonts"]
 # P0-LAB-01: compiled-out stage counters / coarse timers; forwarded down.
 perf-profile = ["jubarte-opc/perf-profile"]
+# The 16 embedded font programs (Carlito, Liberation Sans, Serif and
+# Mono: ~6.8 MB). With them a render never lacks a face: a machine that
+# has the file Word draws (Calibri, Arial, Times New Roman, Courier New)
+# still lends it first, for Word's metrics, and the embedded metric twin
+# stands in elsewhere, so two machines can lay a page out slightly
+# differently (JUBARTE_SYSTEM_FONTS=off leaves the machine's fonts out).
+# Without them a render takes its faces from the machine and refuses one
+# it cannot draw with `FONT_UNAVAILABLE` (#196, the slim Agent Skills
+# binary). Workspace dependencies disable defaults and forward this
+# feature explicitly, so slim consumers keep the choice.
+embedded-fonts = []
 # Cross-crate test helpers (A4): the font-resolution helpers the layers
 # above and their tests reach, forwarded down.
 test-support = ["jubarte-opc/test-support"]

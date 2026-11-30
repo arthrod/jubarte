@@ -175,7 +175,7 @@ fn para_disappears_on_rejection(dom: &Dom, p: NodeId) -> bool {
 /// writes the block whole (#165, file_145 × file_146: the heading beside
 /// next's first numbered heading, the other two paragraphs at the end).
 /// A paragraph stands there unless Reject All removes it itself
-/// ([`para_disappears_on_rejection`]): a paragraph of next whose text is
+/// (`para_disappears_on_rejection`): a paragraph of next whose text is
 /// inserted on a mark of base is still base's empty paragraph.
 /// The Tip and TOC anchors move the whole run and keep the block.
 pub fn splice_trailing_short_pure_dels_midstream(dom: &mut Dom, root: NodeId) {

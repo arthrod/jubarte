@@ -13,7 +13,7 @@ it shows the document as paginated paper, with tracked changes, the
 Tracked/Original/Accepted views and the discussions, inline or in a side
 panel.
 
-The view is jubarte-app's reader (`reader/`, copied from jubarte-app; its parser also reads the engine's `{r12 @A}` attribution tags) dressed
+The view is jubarte-app's reader (`reader/`, copied from jubarte-app with a per-mount picture loader; its parser also reads the engine's `{r12 @A}` attribution tags) dressed
 in the desk's stylesheet (`src/desk/styles.css`, unchanged), around the
 [MCP Apps](https://github.com/modelcontextprotocol/ext-apps) bridge. It is
 private to this repository: nothing here is published to npm. The build

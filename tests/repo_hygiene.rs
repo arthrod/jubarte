@@ -20,6 +20,9 @@ use std::process::Command;
 
 /// Every file and folder allowed at the top of the repository.
 const TOP_LEVEL: &[&str] = &[
+    // plugin-market manifests: Claude Code and Codex read them at the root
+    ".claude-plugin",
+    ".codex-plugin",
     ".config",
     ".editorconfig",
     ".gitattributes",
@@ -52,9 +55,12 @@ const TOP_LEVEL: &[&str] = &[
     "examples",
     "fuzz",
     "gemini-extension.json",
+    "jubarte-mcp-ui",
     "jubarte-python",
     "jubarte-rust-inproc",
     "jubarte-wasm",
+    // the skill packages' generator inputs and the .mcpb packager lockfile
+    "packaging",
     "pyrefly.toml",
     "release_info",
     "ruff.toml",
@@ -62,6 +68,8 @@ const TOP_LEVEL: &[&str] = &[
     "rustfmt.toml",
     "schemas",
     "scripts",
+    // the MCP Registry record (io.github.jandira-tech/…), at the root by its spec
+    "server.json",
     "skills",
     "src",
     "tests",
@@ -73,7 +81,18 @@ const SIZE_LIMIT: u64 = 1024 * 1024;
 
 /// Folders whose files may exceed [`SIZE_LIMIT`]: test inputs, and the
 /// release evidence and API listings each release adds.
-const LARGE_FILES: &[&str] = &["docs/api/", "release_info/", "tests/"];
+const LARGE_FILES: &[&str] = &[
+    "docs/api/",
+    // The MCP Apps document card: one self-contained HTML file by design
+    // (MCP Apps hosts load a single resource), its fonts inlined. The
+    // Python package ships it, CI checks the committed copy is reproducible,
+    // and jubarte-python's own size guard caps it at 4 MiB.
+    "jubarte-python/python/jubarte/ui/document.html",
+    // the same card, gzipped into the jubarte-mcp crate it serves from
+    "crates/jubarte-mcp/assets/document.html.gz",
+    "release_info/",
+    "tests/",
+];
 
 /// Folders whose files are captured command output, kept as evidence: a
 /// log or an empty file there is the record of a run.
@@ -105,12 +124,18 @@ const NAMES_THE_FORMER_LICENSE: &[&str] = &[
     "docs/adoption/anthropic-docx-skill.md",
     "docs/adoption/openai-doc-skill.md",
     "jubarte-python/README.md",
+    // the card bundle embeds NOTICE, which states the change of license
+    "jubarte-python/python/jubarte/ui/document.html",
     "jubarte-wasm/cli/README.md",
     "scripts/test_check_evidence_engine.py",
 ];
 
 /// Test inputs and recorded output: data, not our prose. The text checks
 /// skip them; the tests' own source files are checked.
+/// Vendored third-party code, kept under its upstream LICENSE (listed in
+/// jubarte-mcp-ui/THIRD_PARTY_NOTICES.md), which must not match ours.
+const VENDORED: &[&str] = &["jubarte-mcp-ui/reader/vendor/"];
+
 const DATA: &[&str] = &[
     "docs/api/",
     "tests/corpus/",
@@ -121,14 +146,17 @@ const DATA: &[&str] = &[
 
 /// What the tracked files may weigh together, in bytes. A fresh clone
 /// downloads every one of them.
-const TREE_BUDGET: u64 = 72 * MIB;
+/// Raised from 72 MiB for the MCP Apps card (#194): its page fonts and its
+/// self-contained bundle are about 8 MiB together.
+const TREE_BUDGET: u64 = 84 * MIB;
 
 /// What each top-level folder's tracked files may weigh, in bytes. A folder
 /// that is not listed, and the files at the root taken together, get
 /// [`DEFAULT_FOLDER_BUDGET`]. The figures are the sizes at 0.19.0 plus a
 /// tenth: growth past one is a decision someone reviews, not an accident.
 const FOLDER_BUDGETS: &[(&str, u64)] = &[
-    ("crates", 24 * MIB),
+    // raised from 24 MiB for jubarte-mcp's gzipped card (2 MiB)
+    ("crates", 27 * MIB),
     ("tests", 21 * MIB),
     // two releases of API snapshots: the previous one and the current
     ("docs", 15 * MIB),
@@ -136,7 +164,11 @@ const FOLDER_BUDGETS: &[(&str, u64)] = &[
     ("examples", 5 * MIB),
     ("scripts", 3 * MIB / 2),
     ("assets", 3 * MIB / 2),
-    ("jubarte-python", 3 * MIB / 2),
+    // the card bundle (document.html, 3.4 MiB) ships in the Python package
+    ("jubarte-python", 11 * MIB / 2),
+    // the card's sources: the page fonts it draws in (woff2 subsets) and
+    // the vendored reader (#194)
+    ("jubarte-mcp-ui", 9 * MIB / 2),
 ];
 const DEFAULT_FOLDER_BUDGET: u64 = MIB;
 const MIB: u64 = 1024 * 1024;
@@ -397,7 +429,7 @@ fn every_license_copy_matches_the_root_license() {
     };
     let found: Vec<String> = files
         .iter()
-        .filter(|(name, _)| name.ends_with("/LICENSE"))
+        .filter(|(name, _)| name.ends_with("/LICENSE") && !under(name, VENDORED))
         .filter(|(_, path)| fs::read(path).ok().as_deref() != Some(root_license.as_slice()))
         .map(|(name, _)| name.clone())
         .collect();

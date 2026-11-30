@@ -413,8 +413,10 @@ pub(super) fn hf_pic_trails_line(dom: &Dom, para: NodeId, sheet: &StyleSheet, te
     // The pictures follow the text's last line: what it leaves is the
     // room (Word 16 probe hpic 1001: 394pt of text and a 200pt picture in
     // 468pt set the picture on the next line; PR #247 review).
-    let face = fonts().get(fonts().resolve(&prun.family, prun.bold, prun.italic));
-    let text_end = face.width_pt(&text, prun.layout_size());
+    let text_end = super::chrome::chrome_measure(|fonts| {
+        let face = fonts.get(fonts.resolve(&prun.family, prun.bold, prun.italic));
+        face.width_pt(&text, prun.layout_size())
+    });
     let last_line = if room > 0.0 { text_end % room } else { 0.0 };
     room - last_line - pics_w < prun.size * 0.5
 }

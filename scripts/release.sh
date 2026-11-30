@@ -194,7 +194,7 @@ before|you|app lock: jubarte-app/src-tauri/Cargo.lock records jubarte-redlines @
 before|you|the app's checkout is in place: a clone of arthrod/jubarte-app at jubarte-app/ (this repository does not track it) or named by JUBARTE_APP_DIR, on main, in sync with its origin, clean, able to build the site (node_modules, public/fixtures) — step 13 deploys jubarte.pro from it|jubarte-app/scripts/release-engine.sh @V@ --engine-dir "$PWD" --preflight
 before|you|the App Store path is ready for the after-builds: the asc credentials exist (~/.appstoreconnect), the app's provisioning profiles are present and out of every commit (gitignored; if one ever reached a repository's history, accept it knowingly or rotate it), and App Store Connect holds no @V@ version record already used — Apple refuses a re-used number|ls jubarte-app/src-tauri/*.provisionprofile; (cd jubarte-app && ./scripts/asc-build-status.sh)
 before|you|Trusted publishers (#1642): crates.io jubarte-redlines, PyPI jubarte-docx (new in 0.19.0: register it as a pending publisher at https://pypi.org/manage/account/publishing/ before the tag), PyPI jubarte-redlines, npm jubarte-wasm and npm jubarte-redlines each trust owner jandira-tech, repository jubarte, workflow release.yml, environment release — release.yml publishes with no token. npm: each configuration must allow npm publish (one made after 2026-09-03 allows only npm stage publish unless that box is ticked, and a plain publish then fails E404), and a new configuration expires unless its first publish lands within two days — 0.13.0 never reached npm for this|npm trust list jubarte-wasm; npm trust list jubarte-redlines (both after npm login); npm trust github <package> --file release.yml --repo jandira-tech/jubarte --env release --allow-publish -y
-before|you|Trusted publishers for the split's first release: crates.io registers a trusted publisher only on a crate that exists, so the first release of each new crate — crates.io jubarte, jubarte-dom, jubarte-opc, jubarte-render, jubarte-doc, jubarte-markdown, jubarte-edit and jubarte-cli — is published from here with a token (--local-publish-crates; scripts/publish_crates.sh resumes past what is live). Then register owner jandira-tech, repository jubarte, workflow release.yml, environment release on each of the eight before the next release|scripts/release.sh @V@ <summaries> --local-publish; https://crates.io/crates/<crate>/settings (Trusted Publishing) for each of the eight
+before|you|Trusted publishers for the split's first release: crates.io registers a trusted publisher only on a crate that exists, so the first release of each new crate — crates.io jubarte, jubarte-dom, jubarte-opc, jubarte-render, jubarte-doc, jubarte-markdown, jubarte-edit, jubarte-cli and jubarte-mcp — is published from here with a token (--local-publish-crates; scripts/publish_crates.sh resumes past what is live). Then register owner jandira-tech, repository jubarte, workflow release.yml, environment release on each new crate before the next release|scripts/release.sh @V@ <summaries> --local-publish-crates; https://crates.io/crates/<crate>/settings (Trusted Publishing) for each new crate
 before|you|Only with --local-publish: UV_PUBLISH_TOKEN is exported before the run (name only, never print it), crates.io and npm are logged in, and the owner is at the keyboard for npm's browser approval (2FA) — step 0 checks them only then|set -a; source <owner .env>; set +a; test -n "$UV_PUBLISH_TOKEN"; npm whoami
 before|you|Ring-2 validity ratchet: no NEW OpenXML validator keys vs tools/validity_baseline.tsv and no baselined stems not run; stage the legacy sources from corpus/word/pools/word_based_pairs.csv and verify renamed aliases via corpus/word/notices/RENAMED.csv (NEUROTIC_DOCX_BENCH, default ../neurotic_docx_bench); missing originals require recovery or maintainer-authorized re-blessing; an output the validator cannot even open needs a Word probe before it ships|python3 scripts/stage_ring2_sources.py .scratch/ring2_sources && scripts/redline-sweep.sh tests/corpus/bench/neurotic_docx_bench/corpus/word_based/centralized_mapping.csv .scratch/ring2_sources .scratch/ring2_sweep --validate (the 207-pair mapping the baseline is keyed on; restore dangling bench links with uv run bench fixtures download from the bench root, then rerun staging; then the --probe sweep for refusals)
 before|you|Ring-3 Word open probe, the macOS release gate before any crates.io publish: every redline the release ships opens in real Word — probe_fail=0; paths never under /tmp, stage them under .scratch/. A failure that Word's own redline of the pair shares (probe.log says which) is still a failure: only the owner waives it, and the summaries disclose it|NEUROTIC_DOCX_BENCH=../neurotic_docx_bench JUBARTE_BIN=<release binary> scripts/redline-sweep.sh release_info/sample_redline_@V@_*.csv ../neurotic_docx_bench .scratch/sweep_<date> --probe (Word only through the bench's word_pdf.py under its word_watchdog.sh, one Word job machine-wide; each failure is opened again alone, then Word's own redline of that pair; sweep.log names the binary; no pair generated is a failure)
@@ -224,7 +224,8 @@ before|you|bench hygiene while scoring: one scoring job at a time; Word only thr
 11|you|When a wheel job fails: fix the release jobs and rerun the workflow on the tag (a run that lost a wheel never becomes a public release), or consent explicitly with --local-publish --no-wait to the partial set|gh run rerun <run-id> --failed; scripts/release.sh @V@ <summaries> --local-publish --no-wait
 12|auto|Verify: every registry answers with the new version AND its summary|scripts/release.sh step 12 checks (crates.io, npm x2, PyPI, GitHub)
 12|auto|Each channel installs the way a user installs it: this machine's archive matches SHA256SUMS.txt and answers jubarte @V@; pip install jubarte-redlines==@V@ in a fresh uv environment reports engine @V@; npx -y jubarte-redlines@@V@ --version answers @V@; npm i jubarte-wasm@@V@ then require() loads — 0.13.0 never reached npm and no step said so; docs.rs only warns, since it lags|scripts/release.sh step 12 (archive_runs, pip_installs, npx_runs, npm_requires, docsrs_built)
-12|you|Read the v@V@ GitHub release page once, human eyes: five CLI archives (each signed once keys/ holds a public key), seven wheels, the sdist and SHA256SUMS.txt attached; the notes lead with the github summary, carry the CHANGELOG section and the Full Changelog link — a binary that missed the workflow run cannot join this tag, the next patch ships it|gh release view v@V@ --web
+12|auto|The source plugin marketplace names v@V@'s archives with the digests SHA256SUMS.txt gives them, committed to main, so the one-line /plugin install … --marketplace jandira-tech/jubarte installs (#312)|scripts/pin_marketplace.py (release.sh step 12, after verify)
+12|you|Read the v@V@ GitHub release page once, human eyes: seven CLI archives (each signed once keys/ holds a public key), seven engine wheels, one compatibility wheel, two sdists and one SHA256SUMS.txt attached; the notes lead with the github summary, carry the CHANGELOG section and the Full Changelog link — a binary that missed the workflow run cannot join this tag, the next patch ships it|gh release view v@V@ --web
 13|auto|The app's part, in its checkout: the download page and demo engine move to @V@, the app's version files go on release/v@V@ with a pull request; the App Store upload and the benchmark flow are printed, never run|jubarte-app/scripts/release-engine.sh @V@ --engine-dir "$PWD"
 13|auto|The site's own release ladder runs inside it: sync-release.ts moves the download page's Engine line, the archive and wheel tables and the release history off the GitHub release, the demo engine is repinned to jubarte-wasm@@V@, sync-bench.ts lands the sample figures proved against the results JSONs, and the built pages pass pnpm test, lint and typecheck before anything deploys|jubarte-app/jubarte-site/scripts/release.sh release @V@ --no-deploy (inside step 13's app script)
 13|auto|jubarte.pro figures: the bench.* records of release_info/website_data go into the app's data/facts.jsonl once, are proved against release_info, tested, linted, typechecked, committed to the app's main (a push, else a pull request merged at once), deployed, and the live benchmark page is read against the results JSONs — a failed check stops before the deploy|python3 jubarte-app/scripts/check_site_live.py @V@
@@ -242,6 +243,7 @@ after|you|the public pages of @V@ are read once, human eyes: docs.rs built the r
 after|you|handoff: the release's running log and handoff notes are written down — nothing a releaser must remember lives only in a head or a chat|the release work folder's STATE.md, kept current to the end
 after|you|app_store facts: the Terms copy that says the store's current version "is a one-time purchase" flips when @V@ goes live — decide when to rewrite it (a facts-only app patch, or pre-emptively now)|grep app_store jubarte-app/data/facts.jsonl
 ITEMS
+  sed '/^#/d' scripts/release_skill_checklist.txt
 }
 
 # The phase headers of --checklist, in print order (the step names match the
@@ -386,7 +388,7 @@ crate_ver() { grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2; }
 
 # --- registry liveness probes (idempotent resume) -----------------------------
 # crates.io answers 403 to a request without a User-Agent.
-# All nine crates of the split (plan T6.2): the facade live while a crate
+# All ten crates of the split (plan T6.2): the facade live while a crate
 # it pins is missing is not a published release.
 crates_has()  { scripts/publish_crates.sh "$VER" --pending 2>/dev/null | tail -1 | grep -qx 'pending=0'; }
 # The project listing, not /pypi/<name>/<version>/json: PyPI's CDN keeps a
@@ -1030,6 +1032,11 @@ for f in jubarte-wasm/npm/package.json jubarte-wasm/cli/package.json \
          gemini-extension.json; do
   grep -q "\"version\": \"$VER\"" "$f" || half_bumped "$f"
 done
+# bump-version.mjs writes the two skill copies after Cargo.toml: a crash
+# between them leaves a copy on the old metadata.version (review of #327).
+for f in skills/jubarte/SKILL.md crates/jubarte-mcp/skill/jubarte/SKILL.md; do
+  grep -Eq "^  version: \"$VER\"[[:space:]]*$" "$f" || half_bumped "$f"
+done
 # The README pins a version only where it carries the Socket badge (the
 # 0.11.0 rewrite dropped it): a pin that is there must be this release's,
 # and a README without one has nothing to move.
@@ -1334,6 +1341,9 @@ if [ "$SKIP_GATES" = 0 ]; then
   # lists it
   "${py312[@]}" scripts/test_sync_license_files.py
   "${py312[@]}" scripts/sync_license_files.py --check >/dev/null
+  "${py312[@]}" scripts/sync_skill.py --check >/dev/null
+  "${py312[@]}" scripts/check_skill_dir.py skills/jubarte >/dev/null
+  "${py312[@]}" scripts/check_skill_dir.py crates/jubarte-mcp/skill/jubarte >/dev/null
   step "fmt / clippy / tests / docs / sweep-units / pytest / licences all green"
 else
   say "5. Gates — SKIPPED (--skip-gates)"
@@ -1405,9 +1415,9 @@ step "PyPI metadata complete for jubarte-docx and the jubarte-redlines shim"
 # A resumed run skips the dry run of a registry that already holds $VER:
 # npm refuses even a dry run over a published version.
 if crates_has; then
-  step "all nine crates $VER already on crates.io — dry run skipped"
+  step "all ten crates $VER already on crates.io — dry run skipped"
 else
-  # All nine crates, each verified from its tarball (plan T6.2).
+  # All ten crates, each verified from its tarball (plan T6.2).
   packaged scripts/publish_crates.sh "$VER" --dry-run
 fi
 if npm_has; then
@@ -1489,6 +1499,7 @@ else
       jubarte-wasm/Cargo.lock jubarte-wasm/npm/package.json jubarte-wasm/cli/package.json \
       jubarte-rust-inproc/Cargo.toml jubarte-rust-inproc/Cargo.lock \
       gemini-extension.json \
+      skills/jubarte/SKILL.md crates/jubarte-mcp/skill/jubarte/SKILL.md \
       release_info \
       docs/api \
       docs/rust.md docs/python.md docs/javascript.md \
@@ -1601,7 +1612,7 @@ check_now 8
 say "POINT OF NO RETURN"
 cat <<EOF
   About to push main + $TAG and publish:
-    crates.io  jubarte $VER and its eight crates
+    crates.io  jubarte $VER and its nine crates
     npm        jubarte-wasm $VER
     PyPI       jubarte-docx $VER and its jubarte-redlines shim
     GitHub     release $TAG (release.yml builds binaries + wheels)
@@ -1631,7 +1642,7 @@ say "9. crates.io"
 # =============================================================================
 
 if crates_has; then
-  step "all nine crates $VER already on crates.io — skipped"
+  step "all ten crates $VER already on crates.io — skipped"
 elif [ "$LOCAL_PUBLISH" = 1 ] || [ "$LOCAL_CRATES" = 1 ]; then
   # Finder litter under an include glob is "uncommitted" to cargo and stops
   # the publish (gitignored, so the clean-tree preflight never sees it).
@@ -1642,7 +1653,7 @@ elif [ "$LOCAL_PUBLISH" = 1 ] || [ "$LOCAL_CRATES" = 1 ]; then
     "jubarte-$VER/Cargo.toml" \
     | grep -F "\"$VER\" = \"$CRATES_SUMMARY\"" >/dev/null \
     || die "crates summary missing from the packaged manifest — not publishing"
-  # Nine crates in dependency order; each one crates.io already holds is
+  # Ten crates in dependency order; each one crates.io already holds is
   # skipped, so a rerun resumes a publish that stopped part way (T6.2).
   scripts/publish_crates.sh "$VER"
   step "cargo publish done for every crate (index lags ~1 min)"
@@ -1712,6 +1723,10 @@ release_from_artifacts() {
   # The run's sdist artifact is the one publish-pypi uploads: the release
   # takes it as is, never a second maturin build with other bytes.
   gh run download "$run_id" -D dist/release-art -R jandira-tech/jubarte
+  # The raw skill-<target> uploads carry the same names as the gate's
+  # checked copies (skill-checked), without their hashes: only the checked
+  # set may reach the flat folder, or one would overwrite the other.
+  find dist/release-art -mindepth 1 -maxdepth 1 -type d -name 'skill-*' ! -name skill-checked -exec rm -rf {} +
   find dist/release-art -type f -exec mv {} dist/release/ \;
   rm -rf dist/release-art
   # A run that lost a wheel job (or the sdist) never becomes a public
@@ -1720,6 +1735,11 @@ release_from_artifacts() {
   # missing binary is named in the notes below; a missing wheel stops here.
   python3 scripts/check_release_artifacts.py dist/release --version "$VER" --sdist \
     || die "release.yml run $run_id lacks wheels or the sdist — no GitHub release was created; fix the release jobs, rerun the workflow on $TAG, then rerun this script"
+  # The skill gate the release job's needs (skill-attest) applies: a run
+  # whose skill jobs failed never becomes a release without skill assets
+  # and marketplace metadata, which step 12 would find only once it is out.
+  python3 scripts/check_skill_release.py dist/release --version "$VER" \
+    || die "release.yml run $run_id has no complete, gated skill artifact set — no GitHub release was created; fix the skill jobs, rerun the workflow on $TAG, then rerun this script"
   (cd dist/release && shasum -a 256 -- * > SHA256SUMS.txt)
   for a in linux-x86_64 linux-aarch64 linux-musl-x86_64 linux-musl-aarch64 macos-x86_64 macos-aarch64 windows-x86_64; do
     ls dist/release/jubarte-"$VER"-"$a".* >/dev/null 2>&1 || missing="$missing $a"
@@ -1931,7 +1951,7 @@ docsrs_built() {
 
 ok=1
 check() { if eval "$2"; then step "ok — $1"; else echo "  ✗ $1" >&2; ok=0; fi; }
-check "crates.io  all nine crates $VER" "eventually crates_has"
+check "crates.io  all ten crates $VER" "eventually crates_has"
 check "npm        jubarte-wasm $VER" "eventually npm_has"
 check "npm        jubarte-redlines $VER" "eventually npm_cli_has"
 check "npm        releaseNotes.$VER shipped" npm_note
@@ -1955,6 +1975,39 @@ else
   echo "  ! GitHub     jubarte-$VER-linux-x86_64.tar.gz has no build provenance that verifies — release.yml's release job did not attest it" >&2
 fi
 [ "$ok" = 1 ] || die "verification failed — check the lines marked ✗"
+
+# The source marketplace is what `/plugin install NAME --marketplace
+# jandira-tech/jubarte` reads, and Claude Code refuses an archive whose
+# digest it does not match: pin it to the release just verified (#312).
+pin_dir=".scratch/jubarte-loop/release_$VER/marketplace"
+rm -rf "$pin_dir" && mkdir -p "$pin_dir"
+gh release download "$TAG" -R jandira-tech/jubarte --dir "$pin_dir" \
+    --pattern marketplace.json --pattern SHA256SUMS.txt </dev/null \
+  || die "the $TAG release has no marketplace.json or SHA256SUMS.txt to pin the source marketplace to"
+python3 scripts/pin_marketplace.py "$pin_dir" --version "$VER" \
+  || die "the $TAG marketplace was not pinned: its digests disagree with SHA256SUMS.txt or its shape with the template"
+# Commits the pin when the working tree changed it, and pushes while
+# origin's main lacks it. A rerun after a push that failed finds the
+# working tree equal to its local commit: comparing with the index alone
+# called that "already pinned" while main still named the previous
+# release's digests (review of #327).
+publish_marketplace_pin() {
+  git fetch -q origin main \
+    || die "could not fetch origin's main to compare the pinned marketplace"
+  if git diff --quiet FETCH_HEAD -- .claude-plugin/marketplace.json; then
+    step "source marketplace already pinned to $TAG"
+    return 0
+  fi
+  if ! git diff --quiet HEAD -- .claude-plugin/marketplace.json; then
+    git add .claude-plugin/marketplace.json
+    git commit -q -m "chore(release): pin the plugin marketplace to $TAG"
+  fi
+  push_main "release/$TAG-marketplace" "chore(release): pin the plugin marketplace to $TAG" \
+    "The source plugin marketplace now names $TAG's archives with their digests, from scripts/release.sh step 12 (#312)." \
+    || die "main did not take the pinned marketplace — the commit is local; rerun, or push it once main takes it"
+  step "source marketplace pinned to $TAG and on main"
+}
+publish_marketplace_pin
 check_now 12
 
 # =============================================================================

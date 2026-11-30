@@ -50,7 +50,11 @@ fn reference_in_deleted_text(redline: &[u8]) -> bool {
     let del = body[..reference].rfind("<w:del ").unwrap();
     !body[..reference].ends_with("<w:body>")
         && !body[del..reference].contains("</w:del>")
-        && body[..reference].rfind("<w:p>").is_some_and(|p| p < del)
+        // A paragraph opens as `<w:p>` or, with Word's w14 ids, `<w:p `.
+        && body[..reference]
+            .rfind("<w:p>")
+            .max(body[..reference].rfind("<w:p "))
+            .is_some_and(|p| p < del)
 }
 
 #[test]

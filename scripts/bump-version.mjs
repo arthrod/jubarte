@@ -89,6 +89,33 @@ export function bumpReadmePins(readme, prev, next) {
     );
 }
 
+/**
+ * Bump the canonical skill's metadata, leaving its Markdown body untouched.
+ * It reads the frontmatter line by line: each test sees one line, so no
+ * pattern backtracks across lines (SonarCloud javascript:S5852 on #327).
+ */
+export function bumpSkillVersion(skill, next) {
+  const lines = skill.split("\n");
+  const bare = (line) => (line.endsWith("\r") ? line.slice(0, -1) : line);
+  // The frontmatter opens on the first line and closes on the next `---`.
+  const close = lines.findIndex((line, i) => i > 0 && /^---[ \t]*$/.test(bare(line)));
+  if (lines.length < 2 || bare(lines[0]) !== "---" || close < 0) {
+    throw new Error("missing skill frontmatter");
+  }
+  // `metadata:`'s block is the indented lines right after it.
+  const start = lines.findIndex((line, i) => i < close && bare(line) === "metadata:");
+  let version = -1;
+  for (let i = start + 1; start >= 0 && i < close && /^[ \t]/.test(lines[i]); i++) {
+    if (/^ {2}version: "\d+\.\d+\.\d+"[ \t]*$/.test(bare(lines[i]))) {
+      version = i;
+      break;
+    }
+  }
+  if (version < 0) throw new Error("missing skill metadata.version");
+  lines[version] = lines[version].replace(/"\d+\.\d+\.\d+"/, `"${next}"`);
+  return lines.join("\n");
+}
+
 function main() {
   const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -131,7 +158,20 @@ function main() {
   }
 
   const cargoNext = bumpCargoVersions(cargo, next);
+  // Compute every required rewrite before the first write: a missing or
+  // malformed skill copy then leaves Cargo.toml at the old version, so a
+  // retry is not skipped as "already" bumped.
+  const skills = ["skills/jubarte", "crates/jubarte-mcp/skill/jubarte"].map((directory) => {
+    const skillPath = join(root, directory, "SKILL.md");
+    try {
+      return [skillPath, bumpSkillVersion(readFileSync(skillPath, "utf8"), next)];
+    } catch (error) {
+      console.error(`${skillPath}: ${error.message} — nothing written`);
+      process.exit(1);
+    }
+  });
   writeFileSync(cargoPath, cargoNext);
+  for (const [skillPath, text] of skills) writeFileSync(skillPath, text);
 
   // Optional: README badge / install line if present
   const readmePath = join(root, "README.md");

@@ -28,6 +28,8 @@ workspace = true
 
 [features]
 default = []
+# Declares the command only; the facade binary owns the MCP adapter dispatch.
+mcp = []
 # Layout needs the renderer (A4), forwarded down every layer that declares one.
 render = [
     "jubarte-render",
@@ -35,6 +37,10 @@ render = [
     "jubarte-markdown/render",
     "jubarte-edit/render",
 ]
+# The renderer's 16 embedded font programs (#196), forwarded down: the
+# `render` feature alone lays out with whatever faces the machine has,
+# and refuses a document it cannot draw with `FONT_UNAVAILABLE`.
+embedded-fonts = ["jubarte-render/embedded-fonts"]
 # `jubarte self-update`: installs a GitHub release on request (docs/SELF_UPDATE.md).
 self-update = ["dep:self_update", "dep:ed25519-dalek"]
 

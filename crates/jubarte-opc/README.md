@@ -24,7 +24,7 @@ which are internal.
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` → `jubarte`
+`jubarte-doc` → `jubarte-markdown` → `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
 `jubarte-opc` sits on `jubarte-dom` and below every product crate. It owns
 packages and parts, not document semantics: comparing, rendering and editing

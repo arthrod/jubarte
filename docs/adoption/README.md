@@ -20,6 +20,7 @@ container, measured on 2026-10-04 in [`examples/adoption/00-install-size`](../..
 | [anthropic-docx-skill.md](anthropic-docx-skill.md) | `anthropics/skills`, `skills/docx` |
 | [openai-doc-skill.md](openai-doc-skill.md) | OpenAI's curated `doc` skill |
 | [install-matrix.md](install-matrix.md) | What installs where today, and what is pending |
+| [skill.md](skill.md) | Native full/slim installation for every host and market |
 | [mcp.md](mcp.md) | `jubarte-mcp`: the same engine as MCP tools for Claude Code, Codex and Gemini CLI |
 | [plans.md](plans.md) | Everything these pages say jubarte cannot do, checked three times, with the plan to do at least the minimum |
 

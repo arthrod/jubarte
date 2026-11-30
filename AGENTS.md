@@ -35,7 +35,7 @@ The names used at each boundary are intentional:
 - PyPI (since 0.19.0): `jubarte-docx`, imported as `jubarte`, with the
   `jubarte` command; `jubarte-redlines` is its pure-Python compatibility
   shim (`jubarte-python/compat`)
-- Cargo workspace (since 0.19.0): nine crates published together at one
+- Cargo workspace (since 0.19.0): ten crates published together at one
   version.
   - `jubarte` (repository root: `src/lib.rs` and `src/bin/` only): the
     facade library that re-exports the whole suite under `jubarte::`, and
@@ -53,6 +53,7 @@ The names used at each boundary are intentional:
   - `crates/jubarte-edit`: edit plans, text diffs, capabilities and
     publication.
   - `crates/jubarte-cli`: the clap command line and `self-update`.
+  - `crates/jubarte-mcp`: the opt-in stdio MCP adapter, a peer of the CLI.
 - benchmark native vendor/method: `jubarte-rust`
 - benchmark WASM adapter: `jubarte-wasm`
 
@@ -129,6 +130,20 @@ new semantics.
   - A crate's unit tests (`#[cfg(test)]` under `crates/<crate>/src/`)
     run with `cargo nextest run -p <crate>` (for example `-p
     jubarte-redlines`); `--workspace` runs every crate.
+  - A unit test that lays a document out needs the embedded fonts: run
+    those crates with `--features render,embedded-fonts` (for example
+    `cargo nextest run -p jubarte-doc --features render,embedded-fonts`).
+    Without the feature a build has no bundled face, and a machine
+    without the document's family refuses the render with
+    `FONT_UNAVAILABLE`. `jubarte-render`'s own unit tests carry the
+    programs as fixtures in every test build; `--all-features` turns the
+    feature on.
+  - The slim binary (`--no-default-features --features cli,fast-alloc`)
+    has no embedded fonts: its renders take their faces from the machine,
+    and `jubarte doctor` says which it found. `JUBARTE_SYSTEM_FONTS=off`
+    leaves the machine's folders out of the search; the tests of that
+    build set it with `JUBARTE_FONT_DIR` on a folder of their own
+    (`tests/it_cli/doctor.rs`). Size it with `[profile.skill]`.
 - Run the full suite rarely: before a release, or when a change reaches
   across crates. The full run is `cargo +nightly miri nextest run
   --workspace` (nightly with the `miri` component; `rust-toolchain.toml`
@@ -253,9 +268,20 @@ the error is what you initially thought because we get this wrong routinely.
   name. In a batch, one document that hangs Word fails its neighbours too.
 - `word_pdf.py` answers Word's repair prompt with No, so a repairable file
   already fails there ("document loaded empty") and scores zero.
-- The ooxml validator is `tools/validate-docx` (OpenXmlValidator, Office
-  2019); run its build, `tools/validate-docx/bin/Release/net8.0/validate-docx
-  FILE`. Its silence is a pass only if it exits 0.
+- The ooxml validator is docx-validate (jandira-tech/docx-validate), checked
+  out beside this repository as `../docx-validate`: run `pnpm install` and
+  `pnpm run build` there once (`dist/` is not checked in, and the install
+  does not build it), then `node ../docx-validate/dist/cli.mjs --strict FILE`
+  (`--json` for a machine report, `--verify-word` to have Word open the file
+  too). It passes only when it exits 0 and prints "All validations
+  PASSED!". Always use it;
+  `tools/validate-docx` (the .NET OpenXmlValidator) stays only as the engine
+  behind the Ring-2 ratchet scripts (`scripts/redline-sweep.sh --validate`,
+  `scripts/lane_validity.py`, `tools/validity_baseline.tsv`), whose keys are
+  its error ids.
+- Validate the inputs too. A finding the inputs already carry (a missing
+  `TableNormal`, paragraphs without `w14:paraId`) is the source's, not the
+  redline's; compare the counts before calling it a regression.
 - `jubarte debug FILE` triages what the validator misses; `jubarte debug
   OLD NEW` prints only what changed between two builds, and `jubarte debug
   diff A B [C …]` compares packages element by element (styles by name,

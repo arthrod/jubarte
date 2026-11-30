@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+#
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "jubarte-mcp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/jubarte-mcp"
+description = "The jubarte engine's stdio Model Context Protocol adapter"
+readme = "README.md"
+keywords = ["docx", "mcp", "word"]
+categories = ["text-processing"]
+include = ["/src/**", "/assets/**", "/build.rs", "/build_support.rs", "/skill/jubarte/**", "/README.md", "/LICENSE", "/NOTICE", "/THIRD_PARTY_NOTICES.md"]
+
+[lib]
+name = "jubarte_mcp"
+
+[lints]
+workspace = true
+
+[dependencies]
+flate2 = { workspace = true }
+base64 = { workspace = true }
+rmcp = { workspace = true }
+tokio = { workspace = true, features = ["sync", "macros"] }
+jubarte-edit = { workspace = true, features = ["render"] }
+jubarte-doc = { workspace = true }
+jubarte-render = { workspace = true }
+# RequestContext::ct uses this already-locked SDK dependency.
+tokio-util = { workspace = true }
+
+# Already locked workspace serializers; no new third-party packages.
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[build-dependencies]
+# Already resolved workspace packages; YAML parsing stays out of the server.
+saphyr = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+saphyr = { workspace = true }

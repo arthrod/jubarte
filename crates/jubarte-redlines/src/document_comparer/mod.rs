@@ -1750,8 +1750,9 @@ fn compare_documents_impl(
     if settings.word_platform == WordPlatform::Windows {
         adopt_revised_package_defaults(&mut out, &pkg2, &main1, &revised_style_numbering, settings);
         // #173: where the revised `w:docDefaults` carry no `w:pPrDefault`,
-        // the redline's get Word's built-in paragraph defaults.
-        materialize_output_paragraph_defaults(&mut out);
+        // the redline's get Word's built-in paragraph defaults; #307: where
+        // they carry no `w:rPrDefault`, Word's factory run defaults.
+        materialize_output_paragraph_defaults(&mut out, &main1);
     }
 
     // Word-mode repair: Word synthesizes a default numbering definition when
@@ -2177,6 +2178,14 @@ fn compare_documents_impl(
     // snapshot stays byte-identical.
     if settings.word_platform == WordPlatform::Windows {
         number_revision_ids_across_package(&mut out);
+    }
+    // #310: what both Words write into every package they save, whatever
+    // the inputs left out: the implied default styles and a w14:paraId and
+    // w14:textId on each body paragraph and row. An edit leaves untouched
+    // content as the source has it.
+    if !settings.preserve_untouched {
+        materialize_implied_default_styles(&mut out, &main1);
+        crate::para_ids::stamp_story_para_ids(&mut out, &main1);
     }
     out.to_zip()
 }

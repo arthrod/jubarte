@@ -261,7 +261,7 @@ pub fn split_block_on_paragraphs(
 ///
 /// The `word` preset's only (Mac Word 16's). Under
 /// [`WordPlatform::Windows`] nothing is promoted: see
-/// [`promote_skip_ahead_equals_inner`].
+/// `promote_skip_ahead_equals_inner`.
 pub fn promote_skip_ahead_equals(
     seqs: &mut Vec<super::atoms::CorrelatedSequence>,
     settings: &WmlComparerSettings,
@@ -522,7 +522,7 @@ fn promote_skip_ahead_equals_inner(
 ///
 /// Production dispatches to the memoized path; the per-block text features
 /// are computed once instead of re-extracted per (deleted × inserted) pair.
-/// [`detect_moves_reference`], the test-only oracle for that path, keeps
+/// `detect_moves_reference`, the test-only oracle for that path, keeps
 /// M118 without the Windows exception: the two agree on every setting but
 /// this one.
 pub fn detect_moves_in_atom_list(

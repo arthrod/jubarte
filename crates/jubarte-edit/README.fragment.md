@@ -15,7 +15,7 @@ applied, so a plan applies whole or not at all.
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` → `jubarte`
+`jubarte-doc` → `jubarte-markdown` → `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
 `jubarte-edit` sits on `jubarte-dom`, `jubarte-opc`, `jubarte-redlines`,
 `jubarte-doc` and `jubarte-markdown`, and on `jubarte-render` behind its
@@ -52,6 +52,7 @@ None is on by default.
 | Feature | What it adds |
 |---|---|
 | `render` | Field updates through `jubarte-render` (and `jubarte-doc/render`, `jubarte-markdown/render`): a plan's `update_fields` refreshes `PAGEREF`, `REF`, `NUMPAGES`, `SEQ` and `TOC` results, and the report lists them. Without it no field is updated. |
+| `embedded-fonts` | Forwards to `jubarte-render/embedded-fonts`: the 16 embedded font programs the layout draws with when a family is not installed. Without them (and without the family or its open substitute on the machine) a layout is refused with `FONT_UNAVAILABLE`. It does not turn on `render`: field updates with embedded fonts need both, `features = ["render", "embedded-fonts"]`. With `embedded-fonts` alone, no field is updated. |
 | `perf-profile` | Forwards to `jubarte-opc/perf-profile`: stage counters and timers. Diagnostic only. |
 | `test-support` | Hidden helpers for jubarte's own tests; not a public API. |
 

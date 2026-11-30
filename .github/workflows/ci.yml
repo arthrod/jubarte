@@ -87,7 +87,7 @@ jobs:
       # the dev-dependencies, which turn `render` back on below some crates
       # (jubarte-markdown and jubarte-edit test against jubarte-doc/render).
       - run: |
-          for p in jubarte-dom jubarte-opc jubarte-redlines jubarte-render jubarte-doc jubarte-markdown jubarte-edit jubarte-cli; do
+          for p in jubarte-dom jubarte-opc jubarte-redlines jubarte-render jubarte-doc jubarte-markdown jubarte-edit jubarte-cli jubarte-mcp; do
             cargo clippy -p "$p" -- -D warnings
             cargo clippy -p "$p" --all-targets -- -D warnings
           done
@@ -431,7 +431,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Every crate packaged and verified from its tarball (plan T6.1), in a
       # fresh target directory so no earlier unpacked crate is reused.
-      - name: publish dry run (all nine crates)
+      - name: publish dry run (all ten crates)
         run: |
           ver=$(cargo metadata --no-deps --format-version 1 \
             | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "jubarte"))')
@@ -549,12 +549,45 @@ jobs:
         run: python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version; print(sys.version)'
       - run: python3 scripts/test_convert_sweep.py
       - run: python3 scripts/test_release_sh.py
+      # test_publish_crates.py asks `cargo metadata` for the workspace's
+      # crates; install the toolchain rather than rely on the runner's.
+      - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch, pinned 2026-10-01
       - run: python3 scripts/test_publish_crates.py
       - run: python3 scripts/test_glibc_floor.py
       - run: python3 scripts/test_gen_docs.py
       # pyyaml for the four workflow-review tests: hash-verified wheels only.
       - run: uv pip install --no-build --require-hashes -r scripts/ci-requirements.txt
       - run: python3 scripts/test_release_workflow.py
+      # The skill packaging, marketplace and release scripts' tests.
+      - run: python3 scripts/test_check_skill_dir.py
+      - run: python3 scripts/test_deny_build_pins.py
+      - run: python3 scripts/test_mcp_inventory.py
+      # pytest, jsonschema and pyrefly for the skill scripts: hash-verified
+      # wheels only, never a build (SonarCloud S8541, S8544; #313).
+      - run: uv pip install --no-build --require-hashes -r scripts/ci-skill-requirements.txt
+      - name: skill packaging and release script tests
+        run: >-
+          PYTHONPATH=scripts python3 -m pytest -q
+          scripts/test_check_skill_package.py scripts/test_check_skill_release.py
+          scripts/test_gen_market_manifests.py scripts/test_package_skill.py
+          scripts/test_skill_docs.py scripts/test_skill_release_workflow.py
+          scripts/test_sync_skill.py scripts/test_pin_marketplace.py
+      # Type check (pyrefly.toml) of the skill stack's Python: its scripts
+      # and their tests (CodeRabbit Type-Safety gate, #313).
+      - name: skill scripts type check
+        run: >-
+          pyrefly check
+          scripts/check_binding_fonts.py scripts/check_links.py scripts/check_no_network.py
+          scripts/check_skill_dir.py scripts/check_skill_package.py scripts/check_skill_release.py
+          scripts/gen_market_manifests.py scripts/library_readmes.py scripts/package_skill.py
+          scripts/pin_marketplace.py scripts/sync_skill.py scripts/sync_ui_card.py
+          scripts/test_check_skill_dir.py scripts/test_check_skill_package.py
+          scripts/test_check_skill_release.py scripts/test_gen_market_manifests.py
+          scripts/test_package_skill.py scripts/test_skill_docs.py
+          scripts/test_skill_release_workflow.py scripts/test_sync_skill.py
+          scripts/test_pin_marketplace.py scripts/test_publish_crates.py
+          scripts/test_deny_build_pins.py scripts/test_mcp_inventory.py
+          scripts/test_check_no_network.py
       - run: python3 scripts/test_docs_workflow.py
       - run: python3 scripts/test_codeql_config.py
       - run: python3 scripts/test_ci_runners.py
@@ -586,8 +619,13 @@ jobs:
       - run: python3 scripts/test_bump_version.py
       - run: python3 scripts/test_gemini_extension.py
       - run: python3 scripts/test_api_snapshot.py
+      - run: python3 scripts/test_check_links.py
       - run: python3 scripts/check_links.py
       - run: python3 scripts/sync_license_files.py --check
+      - run: python3 scripts/sync_skill.py --check
+      # Limits, links and anchors of both copies; the sync check compares bytes only.
+      - run: python3 scripts/check_skill_dir.py skills/jubarte
+      - run: python3 scripts/check_skill_dir.py crates/jubarte-mcp/skill/jubarte
       - run: python3 scripts/test_sync_license_files.py
       - run: python3 scripts/test_pulldown_cmark_lock.py
       - run: python3 scripts/test_gen_cli_docs_version.py
@@ -596,7 +634,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      - run: node --test scripts/bump-version.test.mjs
+      - run: node --test scripts/bump-version.test.mjs scripts/bump-skill-version.test.mjs
       - run: python3 scripts/test_npm_prepublish_check.py
       - run: python3 scripts/test_fetch_fixtures.py
       - run: python3 scripts/test_check_dco.py
@@ -620,7 +658,7 @@ jobs:
       - run: corepack enable
       - name: Test and build the view
         working-directory: jubarte-mcp-ui
-        run: pnpm install --frozen-lockfile && pnpm test && pnpm build
+        run: pnpm install --frozen-lockfile && pnpm typecheck && pnpm test && pnpm build
       - name: The committed bundle is reproducible
         run: git diff --exit-code -- jubarte-python/python/jubarte/ui/document.html
 

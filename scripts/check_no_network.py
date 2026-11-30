@@ -12,7 +12,8 @@ document path. This check keeps it so, in two parts:
 1. Without the `self-update` feature, no network crate is in the build:
    `cargo tree -e normal --target all --no-default-features` for the
    library, the CLI and the CLI with its allocator names none of
-   NETWORK_CRATES. `--tree FILE` reads that output from a file instead.
+   NETWORK_CRATES. The MCP graph permits only tokio/mio/socket2 for the SDK's
+   stdio runtime, never HTTP/TLS. `--tree FILE` applies the strict default check.
 2. No Rust source outside the self-update code (`crates/jubarte-cli/src/update.rs`,
    `crates/jubarte-cli/src/update/`) names a network API, a network crate, or a command that
    fetches (`Command::new("curl")`), comments aside.
@@ -65,7 +66,11 @@ NETWORK_CRATES = {
 
 # Every feature set the shipped artifacts build without `self-update`: the
 # library alone, the CLI, and the CLI with its allocator; for every target.
-FEATURE_SETS = ["", "cli", "cli,fast-alloc"]
+FEATURE_SETS = ["", "cli", "cli,fast-alloc", "cli,mcp"]
+
+# rmcp's transport-io enables tokio/net internally. Permit its runtime
+# dependencies only in the MCP graph; HTTP/TLS dependencies remain forbidden.
+MCP_RUNTIME_CRATES = {"tokio", "mio", "socket2"}
 
 
 def tree_command(features: str) -> list[str]:
@@ -82,7 +87,7 @@ def tree_command(features: str) -> list[str]:
 CRATE = re.compile(r"^[\s│├└─|`\\-]*(?P<name>[A-Za-z0-9_-]+) v\d")
 
 _CRATES = (
-    r"(?:ureq|reqwest|hyper|self_update|curl|attohttpc|isahc|socket2|minreq|tokio|smol|async_std|tungstenite|openssl)"
+    r"(?:ureq|reqwest|hyper|self_update|curl|attohttpc|isahc|socket2|mio|minreq|tokio|smol|async_std|tungstenite|openssl|rustls)"
 )
 
 # A network API in Rust source, or a command that fetches over the network.
@@ -101,7 +106,7 @@ API = re.compile(
 # `/* … */` block is one. Raw strings (`r"…"`, `r#"…"#`) are matched whole.
 TOKEN = re.compile(
     r'(?P<raw>r(?P<hashes>#*)"(?:.|\n)*?"(?P=hashes))'
-    r'|(?P<string>"(?:\\.|[^"\\])*")'
+    r'|(?P<string>"(?:\\[\s\S]|[^"\\])*")'
     r"|(?P<char>'(?:\\.|[^'\\])')"
     r"|(?P<line>//[^\n]*)"
     r"|(?P<block>/\*(?:.|\n)*?\*/)"
@@ -121,12 +126,13 @@ def strip_comments(source: str) -> str:
     return TOKEN.sub(blank, source)
 
 
-def network_crates(tree: str) -> list[str]:
+def network_crates(tree: str, features: str = "") -> list[str]:
     """The network crates named in `cargo tree` output, sorted, once each."""
+    forbidden = NETWORK_CRATES - (MCP_RUNTIME_CRATES if "mcp" in features.split(",") else set())
     found = set()
     for line in tree.splitlines():
         match = CRATE.match(line)
-        if match and match.group("name") in NETWORK_CRATES:
+        if match and match.group("name") in forbidden:
             found.add(match.group("name"))
     return sorted(found)
 
@@ -141,6 +147,40 @@ def allowed(path: Path, src: Path) -> bool:
     return rel == "jubarte-cli/src/update.rs" or rel.startswith("jubarte-cli/src/update/")
 
 
+def squeeze_separators(code: str) -> tuple[str, list[int]]:
+    """`code` with each `::` outside a literal written without the whitespace
+    Rust allows around it, and each new character's offset in `code`. One
+    pass over the file, however many separators it holds."""
+    literals = [m.span() for m in TOKEN.finditer(code)
+                if m.group("raw") or m.group("string") or m.group("char")]
+    pieces: list[str] = []
+    offsets: list[int] = []
+    at = 0
+    literal = 0
+    for match in re.finditer(r"\s*::\s*", code):
+        start, end = match.span()
+        while literal < len(literals) and literals[literal][1] <= start:
+            literal += 1
+        if literal < len(literals) and literals[literal][0] <= start:
+            continue
+        pieces.append(code[at:start])
+        offsets.extend(range(at, start))
+        pieces.append("::")
+        offsets.extend((start, start))
+        at = end
+    pieces.append(code[at:])
+    offsets.extend(range(at, len(code)))
+    return "".join(pieces), offsets
+
+
+def in_mcp_crate(path: Path, src: Path) -> bool:
+    """Whether `path` is in the jubarte-mcp crate, whether `src` is a tree
+    holding it, the crate itself, or its `src` or `tests` folder."""
+    if path.is_relative_to(src / "jubarte-mcp") or src.name == "jubarte-mcp":
+        return True
+    return src.name in {"src", "tests"} and src.parent.name == "jubarte-mcp"
+
+
 def network_uses(src: Path) -> list[str]:
     """Each `file:line: text` outside the self-update code that names a
     network API."""
@@ -149,10 +189,25 @@ def network_uses(src: Path) -> list[str]:
         if allowed(path, src):
             continue
         text = path.read_text(encoding="utf-8")
-        code = strip_comments(text).splitlines()
-        for number, (line, kept) in enumerate(zip(text.splitlines(), code), 1):
-            if API.search(kept):
-                uses.append(f"{path.relative_to(src.parent).as_posix()}:{number}: {line.strip()}")
+        code = strip_comments(text)
+        # Rust permits whitespace (including newlines) around path separators.
+        # Keep original offsets so diagnostics still name the source line.
+        code, offsets = squeeze_separators(code)
+        # Exact crate path, not a blanket tokio exception. Grouped/aliased
+        # imports still trip the guard; use explicit non-network runtime paths.
+        if in_mcp_crate(path, src):
+            code = re.sub(
+                r"\btokio::(?:runtime\b|sync\b|select(?=!)|spawn\b|"
+                r"task::spawn_blocking\b|io::(?:stdin|stdout|stderr)\b)",
+                lambda match: " " * len(match.group()),
+                code,
+            )
+        source_lines = text.splitlines()
+        numbers = sorted({text.count("\n", 0, offsets[match.start()]) + 1
+                          for match in API.finditer(code)})
+        for number in numbers:
+            line = source_lines[number - 1]
+            uses.append(f"{path.relative_to(src.parent).as_posix()}:{number}: {line.strip()}")
     return uses
 
 
@@ -180,24 +235,23 @@ def main(argv: list[str]) -> int:
         except OSError as error:
             print(f"error: {error}", file=sys.stderr)
             return 2
+        crates = network_crates(tree)
     else:
-        trees = []
+        crates = set()
         for features in FEATURE_SETS:
             run = subprocess.run(tree_command(features), cwd=ROOT, capture_output=True, text=True, check=False)
             if run.returncode != 0:
                 print(f"error: cargo tree failed: {run.stderr.strip()}", file=sys.stderr)
                 return 2
-            trees.append(run.stdout)
-        tree = "\n".join(trees)
-    crates = network_crates(tree)
+            crates.update(network_crates(run.stdout, features))
     uses = network_uses(src)
-    for crate in crates:
+    for crate in sorted(crates):
         print(f"network crate without self-update: {crate}")
     for use in uses:
         print(f"network API outside src/update: {use}")
     if crates or uses:
         return 1
-    print("no network crate without self-update; no network API outside src/update")
+    print("no forbidden network crates (MCP runtime excepted); no network API outside src/update")
     return 0
 
 

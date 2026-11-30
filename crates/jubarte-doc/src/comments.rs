@@ -28,6 +28,7 @@ use crate::comparer::comments::FAMILY;
 use crate::inspect::{Opened, project_paragraph};
 use crate::namespaces::{MC, W, W14, W15};
 use crate::opc::PartFs;
+use crate::para_ids::{allocate_hex8, declare_ignorable, is_hex8, package_para_ids};
 use crate::xmllinq::{Dom, NodeId, XName, XNamespace};
 
 const CID: &str = "http://schemas.microsoft.com/office/word/2016/wordml/cid";
@@ -1225,103 +1226,15 @@ fn clear_rows(dom: &mut Dom, root: NodeId, row: &XName) {
     }
 }
 
-fn is_hex8(value: &str) -> bool {
-    value.len() == 8 && value.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-/// A paraId (or durable id) below `0x80000000`, nonzero, not in `used`, from `seed` on.
-fn allocate_hex8(used: &mut HashSet<String>, seed: u32) -> String {
-    let mut next = seed & 0x7FFF_FFFF;
-    loop {
-        if next == 0 {
-            next = 1;
-        }
-        let candidate = format!("{next:08X}");
-        if used.insert(candidate.clone()) {
-            return candidate;
-        }
-        next = (next + 1) & 0x7FFF_FFFF;
-    }
-}
-
-/// Every `paraId="XXXXXXXX"` value in the package's XML parts other than
-/// `skip`, uppercased: Word wants paraIds unique across the document.
-fn package_para_ids(pkg: &PartFs, skip: &str) -> HashSet<String> {
-    let mut used = HashSet::new();
-    for name in pkg.parts() {
-        if name == skip || !name.ends_with(".xml") {
-            continue;
-        }
-        let Some(xml) = pkg.part_string(&name) else {
-            continue;
-        };
-        let mut rest = xml.as_str();
-        while let Some(at) = rest.find("paraId=\"") {
-            rest = &rest[at + 8..];
-            if let Some(value) = rest.get(..8)
-                && is_hex8(value)
-            {
-                used.insert(value.to_ascii_uppercase());
-            }
-        }
-    }
-    used
-}
-
-/// Declare `prefix` on `root` and list it in `mc:Ignorable`, declaring `mc`
-/// too, unless already done.
-fn declare_ignorable(dom: &mut Dom, root: NodeId, prefix: &str, uri: &str) {
-    let xmlns = XNamespace::xmlns();
-    if dom.attribute(root, &xmlns.name(prefix)).is_none() {
-        dom.set_attribute_value(root, &xmlns.name(prefix), Some(uri));
-    }
-    if dom.attribute(root, &xmlns.name("mc")).is_none() {
-        dom.set_attribute_value(root, &xmlns.name("mc"), Some(MC::URI));
-    }
-    let key = MC::name("Ignorable");
-    let current = dom.attribute(root, &key).unwrap_or("").to_string();
-    if !current.split_whitespace().any(|p| p == prefix) {
-        let value = if current.trim().is_empty() {
-            prefix.to_string()
-        } else {
-            format!("{} {prefix}", current.trim())
-        };
-        dom.set_attribute_value(root, &key, Some(&value));
-    }
-}
-
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 mod tests {
     use super::*;
 
     #[test]
-    fn para_ids_stay_below_the_word_bound_and_skip_used_ones() {
-        let mut used = HashSet::new();
-        used.insert("10000000".to_string());
-        assert_eq!(allocate_hex8(&mut used, 0x1000_0000), "10000001");
-        assert_eq!(allocate_hex8(&mut used, 0xFFFF_FFFF), "7FFFFFFF");
-        assert_eq!(allocate_hex8(&mut used, 0x8000_0000), "00000001");
-    }
-
-    #[test]
     fn tail_counts_characters_not_bytes() {
         assert_eq!(tail("ação", 2), "ão");
         assert_eq!(tail("ab", 5), "ab");
-    }
-
-    #[test]
-    fn ignorable_prefixes_are_appended_once() {
-        let mut dom = Dom::new();
-        let doc = dom.parse_xdocument(&format!(
-            r#"<w:comments xmlns:w="{}" xmlns:mc="{}" mc:Ignorable="w15"/>"#,
-            W::URI,
-            MC::URI
-        ));
-        let root = dom.root(doc).unwrap();
-        declare_ignorable(&mut dom, root, "w14", W14::URI);
-        declare_ignorable(&mut dom, root, "w14", W14::URI);
-        assert_eq!(dom.attribute(root, &MC::name("Ignorable")), Some("w15 w14"));
     }
 }
 

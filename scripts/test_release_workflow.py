@@ -245,8 +245,10 @@ class TrustedPublishing(unittest.TestCase):
         self.assertNotIn("id-token", self.wf.get("permissions", {}))
         for name, job in self.jobs.items():
             perms = job.get("permissions", {})
-            if name in PUBLISH_JOBS:
+            if name in (*PUBLISH_JOBS, "publish-mcp-registry"):
                 self.assertEqual(perms, {"contents": "read", "id-token": "write"}, name)
+            elif name == "skill-attest":
+                self.assertEqual(perms, {"contents": "read", "id-token": "write", "attestations": "write"}, name)
             elif name == "release":
                 self.assertEqual(perms, ATTEST_PERMISSIONS, name)
             else:

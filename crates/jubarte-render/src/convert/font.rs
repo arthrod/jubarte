@@ -10,8 +10,18 @@
 //! [`FontStep`] a face was reached from, one [`FontReportEntry`] per
 //! distinct family + style the run used, and a JSON dump
 //! ([`font_report_json`]). The bundled catalogue itself is internal.
+//!
+//! A catalogue slot's face comes from the first source that has one: the
+//! file Word draws on this machine, the embedded program (`embedded-fonts`,
+//! [`EMBEDDED_FONTS`]), then a face installed here (#196). A slot no
+//! source fills hands out an absent face, never a panic, and the
+//! conversion refuses it with `FONT_UNAVAILABLE` before it writes a page.
 
-use std::cell::RefCell;
+/// Whether this build carries the 16 embedded font programs (the
+/// `embedded-fonts` feature). `jubarte doctor` reports it.
+pub const EMBEDDED_FONTS: bool = cfg!(feature = "embedded-fonts");
+
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
@@ -266,6 +276,112 @@ fn record_font_resolution(entry: FontReportEntry) {
             return;
         }
         report.push(entry);
+    });
+}
+
+thread_local! {
+    /// The first catalogue slot the conversion in progress asked for that
+    /// no source fills; the outer `None` when no conversion is in
+    /// progress. See [`with_font_failure`].
+    static FONT_FAILURE: RefCell<Option<Option<FaceId>>> = const { RefCell::new(None) };
+}
+
+/// Run `f`, and say which catalogue slot it first asked for that no
+/// source fills ([`Face::absent`]): the document cannot be drawn, and
+/// the conversion refuses it with `FONT_UNAVAILABLE`. `None` when every
+/// slot it asked for had a face. Restored on drop, so an unwinding
+/// conversion leaves nothing behind for the next one.
+pub(crate) fn with_font_failure<T>(f: impl FnOnce() -> T) -> (T, Option<FaceId>) {
+    FONT_FAILURE.with(|slot| {
+        let mut restore = RestoreOnDrop {
+            slot,
+            prev: Some(slot.replace(Some(None))),
+        };
+        let out = f();
+        let prev = restore.prev.take().flatten();
+        let failed = slot.replace(prev).flatten();
+        (out, failed)
+    })
+}
+
+/// Which folders a render searches for an installed face.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FontScope(u8);
+
+impl FontScope {
+    const SYSTEM: u8 = 1;
+    const USER: u8 = 2;
+    /// Marks the scope a test set in place of the machine's.
+    const SET: u8 = 4;
+
+    /// `$JUBARTE_SYSTEM_FONTS=off`: jubarte's own folder alone.
+    pub(crate) const USER_ONLY: Self = Self(Self::USER);
+    /// No folder at all: the embedded faces and a document's own. Only
+    /// a test sets it ([`with_scope`]).
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) const HERMETIC: Self = Self(0);
+    /// Every folder the machine has.
+    const MACHINE: Self = Self(Self::SYSTEM | Self::USER);
+
+    pub(crate) fn has_system(self) -> bool {
+        self.0 & Self::SYSTEM != 0
+    }
+
+    pub(crate) fn has_user(self) -> bool {
+        self.0 & Self::USER != 0
+    }
+}
+
+thread_local! {
+    /// The scope a test set on this thread, in place of the machine's.
+    static FONT_SCOPE: Cell<FontScope> = const { Cell::new(FontScope::MACHINE) };
+}
+
+/// The machine's scope: `$JUBARTE_SYSTEM_FONTS=off` turns the system,
+/// Word and Windows folders and Word's cloud-font cache off, and leaves
+/// `$JUBARTE_FONT_DIR` (and the embedded faces) as the only sources, so
+/// a render depends on no font the machine happens to have. Read once
+/// per process.
+pub(crate) fn scope_from(env: &impl Fn(&str) -> Option<std::ffi::OsString>) -> FontScope {
+    if env("JUBARTE_SYSTEM_FONTS").is_some_and(|value| value == "off") {
+        FontScope::USER_ONLY
+    } else {
+        FontScope::MACHINE
+    }
+}
+
+/// The scope in force: a test's, else the machine's.
+pub(crate) fn font_scope() -> FontScope {
+    let set = FONT_SCOPE.with(Cell::get);
+    if set.0 & FontScope::SET != 0 {
+        return FontScope(set.0 & !FontScope::SET);
+    }
+    static MACHINE: LazyLock<FontScope> =
+        LazyLock::new(|| scope_from(&|key| std::env::var_os(key)));
+    *MACHINE
+}
+
+/// Run `f` with `scope` in place of the machine's font configuration.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn with_scope<T>(scope: FontScope, f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            FONT_SCOPE.with(|slot| slot.set(FontScope::MACHINE));
+        }
+    }
+    let _reset = Reset;
+    FONT_SCOPE.with(|slot| slot.set(FontScope(scope.0 | FontScope::SET)));
+    f()
+}
+
+/// `id` was asked for and no source fills it; the first of a conversion
+/// is the one it reports.
+fn note_unavailable(id: FaceId) {
+    FONT_FAILURE.with(|slot| {
+        if let Some(first @ None) = slot.borrow_mut().as_mut() {
+            *first = Some(id);
+        }
     });
 }
 
@@ -569,7 +685,7 @@ impl FaceId {
         }
     }
 
-    fn logical_family(self) -> &'static str {
+    pub(crate) fn logical_family(self) -> &'static str {
         match self {
             Self::CarlitoRegular
             | Self::CarlitoBold
@@ -614,7 +730,7 @@ impl FaceId {
         }
     }
 
-    fn is_bold_style(self) -> bool {
+    pub(crate) fn is_bold_style(self) -> bool {
         matches!(
             self,
             Self::CarlitoBold
@@ -642,7 +758,7 @@ impl FaceId {
         )
     }
 
-    fn is_italic_style(self) -> bool {
+    pub(crate) fn is_italic_style(self) -> bool {
         matches!(
             self,
             Self::CarlitoItalic
@@ -675,23 +791,45 @@ impl FaceId {
 /// The 16 embedded font programs, one static each: every alias of a
 /// face (Aptos, Verdana, Cambria, ...) shares its bytes and its one
 /// read-only data entry instead of re-including the file per arm.
-static CARLITO_REGULAR: &[u8] = include_bytes!("../../assets/fonts/Carlito-Regular.ttf");
-static CARLITO_BOLD: &[u8] = include_bytes!("../../assets/fonts/Carlito-Bold.ttf");
-static CARLITO_ITALIC: &[u8] = include_bytes!("../../assets/fonts/Carlito-Italic.ttf");
-static CARLITO_BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/Carlito-BoldItalic.ttf");
-static SANS_REGULAR: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf");
-static SANS_BOLD: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Bold.ttf");
-static SANS_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-Italic.ttf");
-static SANS_BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationSans-BoldItalic.ttf");
-static SERIF_REGULAR: &[u8] = include_bytes!("../../assets/fonts/LiberationSerif-Regular.ttf");
-static SERIF_BOLD: &[u8] = include_bytes!("../../assets/fonts/LiberationSerif-Bold.ttf");
-static SERIF_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationSerif-Italic.ttf");
-static SERIF_BOLD_ITALIC: &[u8] =
-    include_bytes!("../../assets/fonts/LiberationSerif-BoldItalic.ttf");
-static MONO_REGULAR: &[u8] = include_bytes!("../../assets/fonts/LiberationMono-Regular.ttf");
-static MONO_BOLD: &[u8] = include_bytes!("../../assets/fonts/LiberationMono-Bold.ttf");
-static MONO_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationMono-Italic.ttf");
-static MONO_BOLD_ITALIC: &[u8] = include_bytes!("../../assets/fonts/LiberationMono-BoldItalic.ttf");
+///
+/// The `embedded-fonts` feature puts them in a library build; a build
+/// without it (the Agent Skills slim binary) takes the faces from the
+/// machine instead. A test build always carries them: the unit tests
+/// measure against these bytes, whatever the machine has installed.
+#[cfg(any(feature = "embedded-fonts", test))]
+mod embedded_fonts {
+    pub(super) static CARLITO_REGULAR: &[u8] =
+        include_bytes!("../../assets/fonts/Carlito-Regular.ttf");
+    pub(super) static CARLITO_BOLD: &[u8] = include_bytes!("../../assets/fonts/Carlito-Bold.ttf");
+    pub(super) static CARLITO_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/Carlito-Italic.ttf");
+    pub(super) static CARLITO_BOLD_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/Carlito-BoldItalic.ttf");
+    pub(super) static SANS_REGULAR: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSans-Regular.ttf");
+    pub(super) static SANS_BOLD: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSans-Bold.ttf");
+    pub(super) static SANS_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSans-Italic.ttf");
+    pub(super) static SANS_BOLD_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSans-BoldItalic.ttf");
+    pub(super) static SERIF_REGULAR: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSerif-Regular.ttf");
+    pub(super) static SERIF_BOLD: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSerif-Bold.ttf");
+    pub(super) static SERIF_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSerif-Italic.ttf");
+    pub(super) static SERIF_BOLD_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationSerif-BoldItalic.ttf");
+    pub(super) static MONO_REGULAR: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationMono-Regular.ttf");
+    pub(super) static MONO_BOLD: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationMono-Bold.ttf");
+    pub(super) static MONO_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationMono-Italic.ttf");
+    pub(super) static MONO_BOLD_ITALIC: &[u8] =
+        include_bytes!("../../assets/fonts/LiberationMono-BoldItalic.ttf");
+}
 
 impl FaceId {
     pub(crate) fn all() -> [Self; 47] {
@@ -746,69 +884,72 @@ impl FaceId {
         ]
     }
 
+    /// The slot's embedded program: with `embedded-fonts`, and in a
+    /// test build (the fixtures the unit tests measure).
+    #[cfg(any(feature = "embedded-fonts", test))]
     pub(crate) fn bytes(self) -> &'static [u8] {
         match self {
-            Self::CarlitoRegular => CARLITO_REGULAR,
-            Self::CarlitoBold => CARLITO_BOLD,
-            Self::CarlitoItalic => CARLITO_ITALIC,
-            Self::CarlitoBoldItalic => CARLITO_BOLD_ITALIC,
-            Self::SansRegular => SANS_REGULAR,
-            Self::SansBold => SANS_BOLD,
-            Self::SansItalic => SANS_ITALIC,
-            Self::SansBoldItalic => SANS_BOLD_ITALIC,
-            Self::SerifRegular => SERIF_REGULAR,
-            Self::SerifBold => SERIF_BOLD,
-            Self::SerifItalic => SERIF_ITALIC,
-            Self::SerifBoldItalic => SERIF_BOLD_ITALIC,
-            Self::MonoRegular => MONO_REGULAR,
-            Self::MonoBold => MONO_BOLD,
-            Self::MonoItalic => MONO_ITALIC,
-            Self::MonoBoldItalic => MONO_BOLD_ITALIC,
-            Self::AptosRegular => CARLITO_REGULAR,
-            Self::AptosBold => CARLITO_BOLD,
-            Self::AptosItalic => CARLITO_ITALIC,
-            Self::AptosBoldItalic => CARLITO_BOLD_ITALIC,
+            Self::CarlitoRegular => embedded_fonts::CARLITO_REGULAR,
+            Self::CarlitoBold => embedded_fonts::CARLITO_BOLD,
+            Self::CarlitoItalic => embedded_fonts::CARLITO_ITALIC,
+            Self::CarlitoBoldItalic => embedded_fonts::CARLITO_BOLD_ITALIC,
+            Self::SansRegular => embedded_fonts::SANS_REGULAR,
+            Self::SansBold => embedded_fonts::SANS_BOLD,
+            Self::SansItalic => embedded_fonts::SANS_ITALIC,
+            Self::SansBoldItalic => embedded_fonts::SANS_BOLD_ITALIC,
+            Self::SerifRegular => embedded_fonts::SERIF_REGULAR,
+            Self::SerifBold => embedded_fonts::SERIF_BOLD,
+            Self::SerifItalic => embedded_fonts::SERIF_ITALIC,
+            Self::SerifBoldItalic => embedded_fonts::SERIF_BOLD_ITALIC,
+            Self::MonoRegular => embedded_fonts::MONO_REGULAR,
+            Self::MonoBold => embedded_fonts::MONO_BOLD,
+            Self::MonoItalic => embedded_fonts::MONO_ITALIC,
+            Self::MonoBoldItalic => embedded_fonts::MONO_BOLD_ITALIC,
+            Self::AptosRegular => embedded_fonts::CARLITO_REGULAR,
+            Self::AptosBold => embedded_fonts::CARLITO_BOLD,
+            Self::AptosItalic => embedded_fonts::CARLITO_ITALIC,
+            Self::AptosBoldItalic => embedded_fonts::CARLITO_BOLD_ITALIC,
             // System/Word CloudFonts Aptos Display overlays these.
-            Self::AptosDisplayRegular => CARLITO_REGULAR,
-            Self::AptosDisplayBold => CARLITO_BOLD,
-            Self::AptosDisplayItalic => CARLITO_ITALIC,
-            Self::AptosDisplayBoldItalic => CARLITO_BOLD_ITALIC,
+            Self::AptosDisplayRegular => embedded_fonts::CARLITO_REGULAR,
+            Self::AptosDisplayBold => embedded_fonts::CARLITO_BOLD,
+            Self::AptosDisplayItalic => embedded_fonts::CARLITO_ITALIC,
+            Self::AptosDisplayBoldItalic => embedded_fonts::CARLITO_BOLD_ITALIC,
             // System calibril.ttf overlays these.
-            Self::CalibriLightRegular => CARLITO_REGULAR,
-            Self::CalibriLightItalic => CARLITO_ITALIC,
+            Self::CalibriLightRegular => embedded_fonts::CARLITO_REGULAR,
+            Self::CalibriLightItalic => embedded_fonts::CARLITO_ITALIC,
             // System Verdana overlays these; Liberation Sans is the
             // Arial-metric fallback when Word DFonts are absent.
-            Self::VerdanaRegular => SANS_REGULAR,
-            Self::VerdanaBold => SANS_BOLD,
-            Self::VerdanaItalic => SANS_ITALIC,
-            Self::VerdanaBoldItalic => SANS_BOLD_ITALIC,
+            Self::VerdanaRegular => embedded_fonts::SANS_REGULAR,
+            Self::VerdanaBold => embedded_fonts::SANS_BOLD,
+            Self::VerdanaItalic => embedded_fonts::SANS_ITALIC,
+            Self::VerdanaBoldItalic => embedded_fonts::SANS_BOLD_ITALIC,
             // System Cambria overlays these; Liberation Serif is the
             // fallback when Word DFonts are absent.
-            Self::CambriaRegular => SERIF_REGULAR,
-            Self::CambriaBold => SERIF_BOLD,
-            Self::CambriaItalic => SERIF_ITALIC,
-            Self::CambriaBoldItalic => SERIF_BOLD_ITALIC,
+            Self::CambriaRegular => embedded_fonts::SERIF_REGULAR,
+            Self::CambriaBold => embedded_fonts::SERIF_BOLD,
+            Self::CambriaItalic => embedded_fonts::SERIF_ITALIC,
+            Self::CambriaBoldItalic => embedded_fonts::SERIF_BOLD_ITALIC,
             // System Consolas overlays these; Liberation Mono is the
             // fallback when Word DFonts are absent.
-            Self::ConsolasRegular => MONO_REGULAR,
-            Self::ConsolasBold => MONO_BOLD,
-            Self::ConsolasItalic => MONO_ITALIC,
-            Self::ConsolasBoldItalic => MONO_BOLD_ITALIC,
+            Self::ConsolasRegular => embedded_fonts::MONO_REGULAR,
+            Self::ConsolasBold => embedded_fonts::MONO_BOLD,
+            Self::ConsolasItalic => embedded_fonts::MONO_ITALIC,
+            Self::ConsolasBoldItalic => embedded_fonts::MONO_BOLD_ITALIC,
             // System Georgia overlays these; Liberation Serif is the
             // fallback when Georgia.ttf is absent.
-            Self::GeorgiaRegular => SERIF_REGULAR,
-            Self::GeorgiaBold => SERIF_BOLD,
-            Self::GeorgiaItalic => SERIF_ITALIC,
-            Self::GeorgiaBoldItalic => SERIF_BOLD_ITALIC,
+            Self::GeorgiaRegular => embedded_fonts::SERIF_REGULAR,
+            Self::GeorgiaBold => embedded_fonts::SERIF_BOLD,
+            Self::GeorgiaItalic => embedded_fonts::SERIF_ITALIC,
+            Self::GeorgiaBoldItalic => embedded_fonts::SERIF_BOLD_ITALIC,
             // Word DFonts Book Antiqua / Palatino Linotype overlay these;
             // Liberation Serif is the fallback when those faces are absent.
-            Self::BookAntiquaRegular => SERIF_REGULAR,
-            Self::BookAntiquaBold => SERIF_BOLD,
-            Self::BookAntiquaItalic => SERIF_ITALIC,
-            Self::BookAntiquaBoldItalic => SERIF_BOLD_ITALIC,
+            Self::BookAntiquaRegular => embedded_fonts::SERIF_REGULAR,
+            Self::BookAntiquaBold => embedded_fonts::SERIF_BOLD,
+            Self::BookAntiquaItalic => embedded_fonts::SERIF_ITALIC,
+            Self::BookAntiquaBoldItalic => embedded_fonts::SERIF_BOLD_ITALIC,
             // System Symbol overlays this; Liberation Sans U+2022 is the
             // fallback when Symbol.ttf is absent.
-            Self::Symbol => SANS_REGULAR,
+            Self::Symbol => embedded_fonts::SANS_REGULAR,
         }
     }
 
@@ -940,15 +1081,62 @@ impl<'a> Face<'a> {
         &self.pdf_name
     }
 
-    fn load(id: FaceId) -> Self {
-        Self::from_bytes(id, id.bytes(), id.postscript().to_string()).expect("bundled TTF is valid")
+    /// The slot's embedded program, parsed. A build without
+    /// `embedded-fonts` has none (a test build always carries them).
+    #[cfg(any(feature = "embedded-fonts", test))]
+    fn embedded(id: FaceId) -> Option<Self> {
+        Self::from_bytes(id, id.bytes(), id.postscript().to_string())
     }
 
-    /// The slot's bundled face, whatever this machine has installed.
+    #[cfg(not(any(feature = "embedded-fonts", test)))]
+    fn embedded(_: FaceId) -> Option<Self> {
+        None
+    }
+
+    /// The slot's embedded face, whatever this machine has installed.
     #[cfg(test)]
     #[cfg_attr(all(coverage_nightly, test), coverage(off))]
     pub(crate) fn bundled(id: FaceId) -> Self {
-        Self::load(id)
+        Self::embedded(id).expect("the embedded TTF is valid")
+    }
+
+    /// The face a slot hands out when no source fills it (#196): no
+    /// program, no glyph, no name, and the measures of a plain regular
+    /// text face. A layout that reaches it divides by nothing zero and
+    /// indexes nothing empty; the conversion then refuses the document
+    /// with `FONT_UNAVAILABLE` instead of writing what it measured.
+    fn absent() -> Self {
+        Self {
+            bytes: &[],
+            buzz: None,
+            pdf_name: String::new(),
+            upem: 2048.0,
+            descent: -434.0,
+            line_height: 2355.0,
+            line_descent: 434.0,
+            paint_ascent: 1854.0,
+            strike_pos: 1434.0,
+            strike_size: 102.0,
+            east_asian: false,
+            serif: false,
+            avg_char_width: 0.5,
+            bbox: [0, -434, 2048, 1854],
+            // Glyph 0 (.notdef) moves half an em, as in most text faces.
+            widths: vec![1024],
+            cmap: Vec::new(),
+            symbol_slot: false,
+            plans: Mutex::new(HashMap::new()),
+            shaped: Mutex::new(BoundedCache::new(
+                MAX_SHAPED_CACHE_BYTES,
+                shaped_payload_bytes,
+            )),
+        }
+    }
+
+    /// This face stands for a slot no source fills ([`Self::absent`]).
+    #[cfg(test)]
+    pub(crate) fn is_absent(&self) -> bool {
+        self.bytes.is_empty()
     }
 
     fn from_path(id: FaceId, path: &Path) -> Option<Self> {
@@ -1407,38 +1595,263 @@ impl<'a> Face<'a> {
     }
 }
 
-/// Process-lifetime catalogue (one slot per `FaceId::all()` member).
-/// Faces load on first `get` so a conversion that uses three families
-/// does not parse the other forty-four (plan Step 2e).
-///
-/// `OnceLock<Box<Face>>` so the array is pointer-sized. `[OnceLock<Face>; 47]`
-/// overflowed the Windows CLI stack (`jubarte convert` in convert_docx_to_pdf).
-struct Catalogue {
-    faces: [OnceLock<Box<Face<'static>>>; 47],
-}
+/// How a catalogue slot's face is found: a source that answers for `id`,
+/// or `None` when it has no face for the slot.
+pub(crate) type SlotLoader = fn(FaceId) -> Option<Face<'static>>;
 
-fn catalogue() -> &'static Catalogue {
-    static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| {
-        debug_assert_eq!(FaceId::all().len(), 47);
-        Catalogue {
-            faces: std::array::from_fn(|_| OnceLock::new()),
-        }
-    });
-    &CATALOGUE
+/// Process-lifetime catalogue (one slot per `FaceId::all()` member).
+/// Found faces stay stable for borrowed layouts. Missing slots are retried:
+/// a long-lived host can render again after the user installs fonts.
+/// Boxed faces keep the catalogue small enough for the Windows CLI stack.
+pub(crate) struct Catalogue {
+    faces: [OnceLock<Box<Face<'static>>>; 47],
+    loader: SlotLoader,
 }
 
 impl Catalogue {
-    fn get(&self, id: FaceId) -> &Face<'static> {
-        self.faces[id.index()]
-            .get_or_init(|| {
-                Box::new(
-                    system_override(id)
-                        .and_then(|path| Face::from_path(id, &path))
-                        .unwrap_or_else(|| Face::load(id)),
-                )
-            })
-            .as_ref()
+    pub(crate) fn new(loader: SlotLoader) -> Self {
+        debug_assert_eq!(FaceId::all().len(), 47);
+        Self {
+            faces: std::array::from_fn(|_| OnceLock::new()),
+            loader,
+        }
     }
+
+    /// The slot's face; `None` when no source provides one.
+    pub(crate) fn get(&self, id: FaceId) -> Option<&Face<'static>> {
+        let slot = &self.faces[id.index()];
+        if let Some(face) = slot.get() {
+            return Some(face.as_ref());
+        }
+        let face = (self.loader)(id)?;
+        // A racing successful probe may win; return the stored face either way.
+        Some(slot.get_or_init(|| Box::new(face)).as_ref())
+    }
+}
+
+/// The process's catalogue: every source, in [`load_slot`]'s order.
+fn catalogue() -> &'static Catalogue {
+    static CATALOGUE: LazyLock<Catalogue> = LazyLock::new(|| Catalogue::new(load_slot));
+    &CATALOGUE
+}
+
+thread_local! {
+    /// The catalogue a test injects for a scope ([`with_slot_loader`]).
+    static CATALOGUE_OVERRIDE: Cell<Option<&'static Catalogue>> = const { Cell::new(None) };
+}
+
+/// The catalogue in force: the one a test injected, else the process's.
+fn active_catalogue() -> &'static Catalogue {
+    CATALOGUE_OVERRIDE
+        .with(|slot| slot.get())
+        .unwrap_or_else(catalogue)
+}
+
+/// The face in force for `id`, or `None` when no source provides one.
+/// Asking loads the slot; a missing answer is retried, not a failure
+/// of its own ([`Fonts::get`] reports one).
+pub(crate) fn catalogue_face(id: FaceId) -> Option<&'static Face<'static>> {
+    active_catalogue().get(id)
+}
+
+/// The absent face every empty slot hands out.
+fn absent_face() -> &'static Face<'static> {
+    static ABSENT: LazyLock<Face<'static>> = LazyLock::new(Face::absent);
+    &ABSENT
+}
+
+/// The face in force for `id`, else the absent face: a layout that asks
+/// for a slot no source fills measures with it and goes on, and the
+/// conversion reports the first such slot ([`with_font_failure`]).
+fn face_or_absent(id: FaceId) -> &'static Face<'static> {
+    catalogue_face(id).unwrap_or_else(|| {
+        note_unavailable(id);
+        absent_face()
+    })
+}
+
+/// The open family that stands in for `id`'s when the machine has neither
+/// the face nor a system file for it: the family of the slot's embedded
+/// program, and the one `jubarte doctor` reports.
+pub(crate) fn open_substitute(id: FaceId) -> &'static str {
+    match id {
+        FaceId::CarlitoRegular
+        | FaceId::CarlitoBold
+        | FaceId::CarlitoItalic
+        | FaceId::CarlitoBoldItalic
+        | FaceId::AptosRegular
+        | FaceId::AptosBold
+        | FaceId::AptosItalic
+        | FaceId::AptosBoldItalic
+        | FaceId::AptosDisplayRegular
+        | FaceId::AptosDisplayBold
+        | FaceId::AptosDisplayItalic
+        | FaceId::AptosDisplayBoldItalic
+        | FaceId::CalibriLightRegular
+        | FaceId::CalibriLightItalic => "Carlito",
+        FaceId::SansRegular
+        | FaceId::SansBold
+        | FaceId::SansItalic
+        | FaceId::SansBoldItalic
+        | FaceId::VerdanaRegular
+        | FaceId::VerdanaBold
+        | FaceId::VerdanaItalic
+        | FaceId::VerdanaBoldItalic
+        | FaceId::Symbol => "Liberation Sans",
+        FaceId::SerifRegular
+        | FaceId::SerifBold
+        | FaceId::SerifItalic
+        | FaceId::SerifBoldItalic
+        | FaceId::CambriaRegular
+        | FaceId::CambriaBold
+        | FaceId::CambriaItalic
+        | FaceId::CambriaBoldItalic
+        | FaceId::GeorgiaRegular
+        | FaceId::GeorgiaBold
+        | FaceId::GeorgiaItalic
+        | FaceId::GeorgiaBoldItalic
+        | FaceId::BookAntiquaRegular
+        | FaceId::BookAntiquaBold
+        | FaceId::BookAntiquaItalic
+        | FaceId::BookAntiquaBoldItalic => "Liberation Serif",
+        FaceId::MonoRegular
+        | FaceId::MonoBold
+        | FaceId::MonoItalic
+        | FaceId::MonoBoldItalic
+        | FaceId::ConsolasRegular
+        | FaceId::ConsolasBold
+        | FaceId::ConsolasItalic
+        | FaceId::ConsolasBoldItalic => "Liberation Mono",
+    }
+}
+
+/// The open substitute for the catalogue slot `family` lands in (see
+/// [`open_substitute`]): what to install when that slot is empty.
+pub(crate) fn open_substitute_for(family: &str) -> &'static str {
+    open_substitute(Fonts::id_from_key(&FaceKey {
+        family: family.to_ascii_lowercase(),
+        bold: false,
+        italic: false,
+    }))
+}
+
+/// Where a catalogue slot's face may come from, each asked in turn.
+pub(crate) struct Sources<'a> {
+    /// The file Word draws on this machine.
+    pub(super) system: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
+    /// The slot's embedded program.
+    pub(super) embedded: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
+    /// A face installed on this machine.
+    pub(super) host: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
+}
+
+/// The first face a source has for `id`; `None` when none does.
+pub(crate) fn face_from_sources(id: FaceId, sources: &Sources<'_>) -> Option<Face<'static>> {
+    (sources.system)(id)
+        .or_else(|| (sources.embedded)(id))
+        .or_else(|| (sources.host)(id))
+}
+
+/// Where a catalogue slot's face comes from; the first source that has
+/// one wins. `None` when none does.
+fn load_slot(id: FaceId) -> Option<Face<'static>> {
+    load_slot_with(id, &Face::embedded)
+}
+
+/// Production slot loading with the build's embedding arm supplied explicitly.
+/// Tests can force the slim None arm while retaining the real system/host path.
+fn load_slot_with(
+    id: FaceId,
+    embedded: &dyn Fn(FaceId) -> Option<Face<'static>>,
+) -> Option<Face<'static>> {
+    face_from_sources(
+        id,
+        &Sources {
+            system: &system_program,
+            embedded,
+            host: &host_program,
+        },
+    )
+}
+
+/// The system file Word draws for the slot ([`system_override`]).
+fn system_program(id: FaceId) -> Option<Face<'static>> {
+    system_override(id).and_then(|path| Face::from_path(id, &path))
+}
+
+/// A face installed on this machine for the slot: its own family's face
+/// of the slot's style, else its open substitute's ([`open_substitute`]).
+fn host_program(id: FaceId) -> Option<Face<'static>> {
+    host_program_with(id, &|family| installed_family_faces(family))
+}
+
+/// [`host_program`] over `faces`, a family's installed faces by style.
+/// The style is exact: a face of another style would paint upright where
+/// the document asks italic, and nothing would fake the slant.
+pub(crate) fn host_program_with(
+    id: FaceId,
+    faces: &impl Fn(&str) -> Vec<((bool, bool), Vec<u8>)>,
+) -> Option<Face<'static>> {
+    let style = (id.is_bold_style(), id.is_italic_style());
+    [id.logical_family(), open_substitute(id)]
+        .into_iter()
+        .find_map(|family| {
+            faces(family)
+                .into_iter()
+                .find(|((bold, italic), _)| (*bold, *italic) == style)
+                .and_then(|((_, _), bytes)| program_face(id, bytes))
+        })
+}
+
+/// `bytes` as the slot's face, kept for the process (the catalogue is
+/// process-wide, like the faces read from system files).
+fn program_face(id: FaceId, bytes: Vec<u8>) -> Option<Face<'static>> {
+    // Reject malformed SFNT data before retaining bytes for the process.
+    ttf_parser::Face::parse(&bytes, 0).ok()?;
+    let bytes: &'static [u8] = Box::leak(bytes.into_boxed_slice());
+    face_from_program(id, bytes)
+}
+
+/// The renderer's program constructor, also used by doctor without leaking
+/// candidate bytes. A name-table match alone is not proof of loadability.
+pub(super) fn face_from_program(id: FaceId, bytes: &[u8]) -> Option<Face<'_>> {
+    let ps = ttf_postscript_name(bytes).unwrap_or_else(|| id.postscript().to_string());
+    Face::from_bytes(id, bytes, sanitize_pdf_name(&ps))
+}
+
+/// Run `f` with every catalogue slot loaded by `loader` instead of the
+/// process's sources, whatever this build embeds and whatever this
+/// machine has installed. The catalogue is kept for the process (the
+/// faces borrow it), and in force for `f` only, on this thread.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn with_slot_loader<T>(loader: SlotLoader, f: impl FnOnce() -> T) -> T {
+    // One catalogue per loader, made once: faces borrow it for 'static, so
+    // it is leaked, but a sweep that injects a scope per document leaks
+    // one catalogue, not one per document.
+    static INJECTED: Mutex<Vec<(usize, &'static Catalogue)>> = Mutex::new(Vec::new());
+    let injected: &'static Catalogue = {
+        let mut made = INJECTED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let key = loader as usize;
+        match made.iter().find(|(k, _)| *k == key) {
+            Some(&(_, catalogue)) => catalogue,
+            None => {
+                let catalogue: &'static Catalogue = Box::leak(Box::new(Catalogue::new(loader)));
+                made.push((key, catalogue));
+                catalogue
+            }
+        }
+    };
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CATALOGUE_OVERRIDE.with(|slot| slot.set(None));
+        }
+    }
+    let _reset = Reset;
+    CATALOGUE_OVERRIDE.with(|slot| slot.set(Some(injected)));
+    f()
 }
 
 /// A document's decoded embedded fonts (`.odttf`), keyed by
@@ -1658,16 +2071,16 @@ impl<'a> Fonts<'a> {
     pub(crate) fn get(&self, id: impl Into<FaceRef>) -> &Face<'a> {
         match id.into() {
             FaceRef::Catalogue(id) => match self.catalogue_slot(id) {
-                FaceRef::Catalogue(id) => catalogue().get(id),
+                FaceRef::Catalogue(id) => face_or_absent(id),
                 FaceRef::Embedded(i) => self
                     .extra
                     .get(usize::from(i))
-                    .unwrap_or_else(|| catalogue().get(FaceId::CarlitoRegular)),
+                    .unwrap_or_else(|| face_or_absent(FaceId::CarlitoRegular)),
             },
             FaceRef::Embedded(i) => self
                 .extra
                 .get(usize::from(i))
-                .unwrap_or_else(|| catalogue().get(FaceId::CarlitoRegular)),
+                .unwrap_or_else(|| face_or_absent(FaceId::CarlitoRegular)),
         }
     }
 
@@ -1700,9 +2113,9 @@ impl<'a> Fonts<'a> {
             return self
                 .extra
                 .get(usize::from(idx))
-                .unwrap_or_else(|| catalogue().get(FaceId::CarlitoRegular));
+                .unwrap_or_else(|| face_or_absent(FaceId::CarlitoRegular));
         }
-        catalogue().get(Self::id_from_key(key))
+        face_or_absent(Self::id_from_key(key))
     }
 
     /// Unknown families fall back to the Cambria face of the same style,
@@ -2108,19 +2521,27 @@ impl Fonts<'_> {
 /// resolution asks for every run, and each ask was up to eight `stat`s
 /// (a fifth of a conversion's samples).
 fn system_override(id: FaceId) -> Option<PathBuf> {
+    if !font_scope().has_system() {
+        return None;
+    }
     static CACHE: LazyLock<Mutex<HashMap<FaceId, Option<PathBuf>>>> =
         LazyLock::new(|| Mutex::new(HashMap::new()));
     if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(&id).cloned()) {
         return hit;
     }
     let found = system_override_uncached(id);
-    if let Ok(mut cache) = CACHE.lock() {
+    if found.is_some()
+        && let Ok(mut cache) = CACHE.lock()
+    {
         cache.insert(id, found.clone());
     }
     found
 }
 
-fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
+pub(crate) fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
+    if !font_scope().has_system() {
+        return None;
+    }
     let names: &[&str] = match id {
         FaceId::CarlitoRegular => &["Calibri.ttf", "calibri.ttf"],
         FaceId::CarlitoBold => &["Calibrib.ttf", "Calibri Bold.ttf", "calibrib.ttf"],
@@ -2172,8 +2593,8 @@ fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
     };
     // Deliberately macOS-only: these overrides exist to match the
     // Word-on-macOS oracles this converter is calibrated against. On other
-    // platforms no override is found and the bundled metric-compatible
-    // faces are used.
+    // platforms no override is found, and the slot takes its embedded
+    // program, or an installed face (#196).
     // Arial/Verdana/Georgia live in Supplemental; Calibri/Cambria/Aptos in
     // DFonts. Symbol is DFonts/Microsoft only: Apple's `Symbol.ttf` (system
     // or Supplemental on GitHub macOS runners) is not Word SymbolMT.
@@ -2235,12 +2656,34 @@ fn cloud_font_dir(home: &Path, family: &str) -> Option<PathBuf> {
     }
 }
 
-/// A font folder's entries, sorted, listed once per process: every
+/// Cached folder records, keyed by their observed modification time.
+struct DirectoryCache<T> {
+    entries: HashMap<PathBuf, (Option<u128>, T)>,
+}
+
+impl<T: Clone> DirectoryCache<T> {
+    fn get(&self, path: &Path, stamp: Option<u128>) -> Option<T> {
+        self.entries
+            .get(path)
+            .filter(|(saved, _)| stamp.is_some() && *saved == stamp)
+            .map(|(_, value)| value.clone())
+    }
+
+    fn insert(&mut self, path: PathBuf, stamp: Option<u128>, value: T) {
+        self.entries.insert(path, (stamp, value));
+    }
+}
+
+/// A font folder's entries, sorted, refreshed when its mtime changes: every
 /// family lookup walks the same system folders (hundreds of entries).
 fn sorted_dir_listing(dir: &Path) -> Arc<Vec<PathBuf>> {
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, Arc<Vec<PathBuf>>>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(dir).cloned()) {
+    static CACHE: LazyLock<Mutex<DirectoryCache<Arc<Vec<PathBuf>>>>> = LazyLock::new(|| {
+        Mutex::new(DirectoryCache {
+            entries: HashMap::new(),
+        })
+    });
+    let stamp = mtime_of(dir);
+    if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(dir, stamp)) {
         return hit;
     }
     let read = fs::read_dir(dir);
@@ -2256,7 +2699,7 @@ fn sorted_dir_listing(dir: &Path) -> Arc<Vec<PathBuf>> {
     paths.sort();
     let paths = Arc::new(paths);
     if let Ok(mut cache) = CACHE.lock() {
-        cache.insert(dir.to_path_buf(), Arc::clone(&paths));
+        cache.insert(dir.to_path_buf(), stamp, Arc::clone(&paths));
     }
     paths
 }
@@ -2266,14 +2709,13 @@ pub(crate) fn installed_family_faces(family: &str) -> Vec<((bool, bool), Vec<u8>
     if !stems.is_empty() {
         return cjk_family_faces(family, stems);
     }
-    let user = user_font_dir();
-    let cloud_root = std::env::var_os("HOME")
-        .and_then(|home| cloud_font_dir(Path::new(&home), "x"))
-        .and_then(|d| d.parent().map(Path::to_path_buf));
+    let user = user_font_dir_in_scope();
+    let cloud_root = font_scope().has_system().then(cloud_font_root).flatten();
     let key = format!(
-        "family\u{1f}{family}\u{1f}{}\u{1f}{}",
+        "family\u{1f}{family}\u{1f}{}\u{1f}{}\u{1f}{}",
         user.as_deref().unwrap_or(Path::new("")).display(),
-        cloud_root.as_deref().unwrap_or(Path::new("")).display()
+        cloud_root.as_deref().unwrap_or(Path::new("")).display(),
+        scope_tag()
     );
     indexed_faces(&FONT_INDEX, &key, || {
         let (faces, mut dirs) = scan_family_faces(family, user.as_deref());
@@ -2284,14 +2726,123 @@ pub(crate) fn installed_family_faces(family: &str) -> Vec<((bool, bool), Vec<u8>
 
 /// `family`'s faces from the system, Word and cloud-font folders and
 /// jubarte's own, with the folders the search listed.
-fn scan_family_faces(family: &str, user: Option<&Path>) -> (SourcedFaces, Vec<PathBuf>) {
-    const DIRS: &[&str] = &[
+/// The machine's font folders, where a family is looked for by its file
+/// name: macOS's own and Word for Mac's, or on Linux every folder under
+/// the system's and the user's font roots (`/usr/share/fonts` keeps its
+/// faces in nested folders such as `truetype/liberation2`). Read once per
+/// process on Linux.
+fn system_font_dirs() -> Vec<PathBuf> {
+    if cfg!(target_os = "linux") {
+        static DIRS: LazyLock<Vec<PathBuf>> =
+            LazyLock::new(|| nested_font_dirs(&linux_font_roots()));
+        return DIRS.clone();
+    }
+    [
         "/System/Library/Fonts/Supplemental",
         "/Library/Fonts",
         "/Applications/Microsoft Word.app/Contents/Resources/DFonts",
         "/Library/Fonts/Microsoft",
         "/System/Library/Fonts",
+    ]
+    .into_iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
+/// Linux's font roots, as fontconfig's default configuration lists them:
+/// the system's, then the user's (`$XDG_DATA_HOME/fonts`, else
+/// `~/.local/share/fonts`, and the older `~/.fonts`).
+fn linux_font_roots() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
+    let mut roots = vec![
+        PathBuf::from("/usr/share/fonts"),
+        PathBuf::from("/usr/local/share/fonts"),
     ];
+    roots.extend(data.map(|d| d.join("fonts")));
+    roots.extend(home.map(|h| h.join(".fonts")));
+    roots
+}
+
+/// `roots`, then every folder under them, breadth first and sorted within
+/// each folder. Symbolic links are not followed, and the walk stops at 8
+/// levels and 4096 folders, so a deep or looping tree stays bounded.
+pub(crate) fn nested_font_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
+    const MAX_DEPTH: usize = 8;
+    const MAX_DIRS: usize = 4096;
+    let mut dirs: Vec<PathBuf> = roots.to_vec();
+    let mut level: Vec<PathBuf> = roots.to_vec();
+    for _ in 0..MAX_DEPTH {
+        let mut next = Vec::new();
+        for dir in &level {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            let mut children: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect();
+            children.sort();
+            next.extend(children);
+        }
+        next.truncate(MAX_DIRS.saturating_sub(dirs.len()));
+        if next.is_empty() {
+            break;
+        }
+        dirs.extend(next.iter().cloned());
+        level = next;
+    }
+    dirs
+}
+
+/// Word for Mac's cloud-font cache, where Office 365 keeps the families
+/// it downloaded.
+fn cloud_font_root() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .and_then(|home| cloud_font_dir(Path::new(&home), "x"))
+        .and_then(|dir| dir.parent().map(Path::to_path_buf))
+}
+
+/// Every folder a render searches for an installed face, in order: the
+/// machine's (unless `$JUBARTE_SYSTEM_FONTS=off`) and jubarte's own. What
+/// `jubarte doctor` lists.
+pub(crate) fn search_directories() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if font_scope().has_system() {
+        dirs.extend(system_font_dirs());
+        dirs.extend(windows_font_dirs());
+        dirs.extend(cloud_font_root());
+    }
+    dirs.extend(user_font_dir_in_scope());
+    dirs
+}
+
+fn scan_family_faces(family: &str, user: Option<&Path>) -> (SourcedFaces, Vec<PathBuf>) {
+    // Word's cloud-font folders are the machine's.
+    let cloud = if font_scope().has_system() {
+        cloud_font_dirs(family)
+    } else {
+        Vec::new()
+    };
+    scan_family_faces_in(family, cloud, user, faces_with_user_fonts)
+}
+
+/// [`scan_family_faces`] with Word's cloud-font folders given by the
+/// caller: `cloud` holds each whole-family folder that may answer
+/// `family`. A test lists folders of its own.
+pub(crate) fn scan_family_faces_in(
+    family: &str,
+    cloud: Vec<(PathBuf, bool)>,
+    user: Option<&Path>,
+    scan: impl FnOnce(&str, &[(PathBuf, bool)], Option<&Path>) -> SourcedFaces,
+) -> (SourcedFaces, Vec<PathBuf>) {
+    let scope = font_scope();
     let norm = |s: &str| -> String {
         s.chars()
             .filter(|c| c.is_ascii_alphanumeric())
@@ -2303,22 +2854,26 @@ fn scan_family_faces(family: &str, user: Option<&Path>) -> (SourcedFaces, Vec<Pa
     let latin = norm(family).len() >= 3;
     // (dir, whole folder is the family): Word's cloud-font cache keeps each
     // family in its own folder under numeric file names (Poppins/2397….ttf).
-    let mut dirs: Vec<(PathBuf, bool)> = if latin {
-        DIRS.iter()
-            .map(PathBuf::from)
+    let mut dirs: Vec<(PathBuf, bool)> = if latin && scope.has_system() {
+        system_font_dirs()
+            .into_iter()
             .chain(windows_font_dirs())
             .map(|d| (d, false))
             .collect()
     } else {
         Vec::new()
     };
-    dirs.extend(cloud_font_dirs(family));
+    dirs.extend(cloud);
+    let user = user.filter(|_| scope.has_user());
     let mut listed: Vec<PathBuf> = dirs.iter().map(|(d, _)| d.clone()).collect();
     listed.extend(user.map(Path::to_path_buf));
-    if dirs.is_empty() {
+    // With no folder to list there is nothing to search; `faces_with_user_fonts`
+    // itself knows that a name without a Latin key matches no file name
+    // and only a whole-family folder (above) or a stand-in can answer it.
+    if dirs.is_empty() && user.is_none() {
         return (Vec::new(), listed);
     }
-    (faces_with_user_fonts(family, &dirs, user), listed)
+    (scan(family, &dirs, user), listed)
 }
 
 /// Word's cloud-font folders that may hold `family`, each a whole-family
@@ -2595,11 +3150,15 @@ fn family_faces_in_with(
 type FontNameIndex = Arc<Vec<(PathBuf, Vec<String>)>>;
 
 /// Each `.ttf`/`.otf` in `dir` with its normalised family names (name IDs
-/// 1 and 16), read once per process.
+/// 1 and 16), refreshed when the directory mtime changes.
 fn font_name_index(dir: &Path) -> FontNameIndex {
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, FontNameIndex>>> =
-        LazyLock::new(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(dir).cloned()) {
+    static CACHE: LazyLock<Mutex<DirectoryCache<FontNameIndex>>> = LazyLock::new(|| {
+        Mutex::new(DirectoryCache {
+            entries: HashMap::new(),
+        })
+    });
+    let stamp = mtime_of(dir);
+    if let Some(hit) = CACHE.lock().ok().and_then(|c| c.get(dir, stamp)) {
         return hit;
     }
     let norm = |s: &str| -> String {
@@ -2631,9 +3190,24 @@ fn font_name_index(dir: &Path) -> FontNameIndex {
     }
     let out = Arc::new(out);
     if let Ok(mut cache) = CACHE.lock() {
-        cache.insert(dir.to_path_buf(), Arc::clone(&out));
+        cache.insert(dir.to_path_buf(), stamp, Arc::clone(&out));
     }
     out
+}
+
+/// [`user_font_dir`] when the scope in force searches it.
+pub(crate) fn user_font_dir_in_scope() -> Option<PathBuf> {
+    font_scope().has_user().then(user_font_dir).flatten()
+}
+
+/// The scope's mark in a font-index key: an answer found with the system
+/// folders searched is not one found without them.
+fn scope_tag() -> &'static str {
+    match (font_scope().has_system(), font_scope().has_user()) {
+        (true, true) => "machine",
+        (false, true) => "user",
+        (_, false) => "none",
+    }
 }
 
 /// jubarte's own font folder: `$JUBARTE_FONT_DIR`, else the platform's
@@ -2811,9 +3385,17 @@ fn face_family_names(face: &ttf_parser::Face<'_>, id: u16) -> Vec<String> {
 /// typographic ID 16 (Yu Gothic Medium is ID 1 "Yu Gothic Medium"). A name
 /// no face carries (FangSong_GB2312) takes the group's first face.
 fn cjk_family_faces(family: &str, stems: &[&str]) -> Vec<((bool, bool), Vec<u8>)> {
-    let key = format!("east-asian\u{1f}{family}\u{1f}{}", stems.join(","));
+    // The user folder is part of the answer: another `$JUBARTE_FONT_DIR`
+    // is another search.
+    let user = user_font_dir_in_scope();
+    let key = format!(
+        "east-asian\u{1f}{family}\u{1f}{}\u{1f}{}\u{1f}{}",
+        stems.join(","),
+        user.as_deref().unwrap_or(Path::new("")).display(),
+        scope_tag()
+    );
     indexed_faces(&FONT_INDEX, &key, || {
-        (scan_cjk_family_faces(family, stems), cjk_dirs())
+        (scan_cjk_family_faces(family, stems), cjk_search_dirs())
     })
 }
 
@@ -2826,12 +3408,23 @@ const CJK_DIRS: &[&str] = &[
 
 /// The folders Word's East Asian faces live in: Word for Mac's, then
 /// Windows' own (msgothic.ttc, msyh.ttc and malgun.ttf ship there).
-fn cjk_dirs() -> Vec<PathBuf> {
+pub(crate) fn cjk_dirs() -> Vec<PathBuf> {
+    if !font_scope().has_system() {
+        return Vec::new();
+    }
     CJK_DIRS
         .iter()
         .map(PathBuf::from)
         .chain(windows_font_dirs())
         .collect()
+}
+
+/// Every folder an East Asian family is looked for in: [`cjk_dirs`], then
+/// jubarte's own folder when the scope searches it.
+pub(crate) fn cjk_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = cjk_dirs();
+    dirs.extend(user_font_dir_in_scope());
+    dirs
 }
 
 /// Windows' font folders: the system's and the per-user one fonts
@@ -2873,7 +3466,7 @@ fn scan_cjk_family_faces(family: &str, stems: &[&str]) -> SourcedFaces {
     scan_cjk_family_faces_with(
         family,
         stems,
-        &cjk_dirs(),
+        &cjk_search_dirs(),
         &|dir| {
             fs::read_dir(dir)
                 .ok()
@@ -3146,7 +3739,7 @@ fn cached_faces(key: &str, load: impl FnOnce() -> Vec<((bool, bool), Vec<u8>)>) 
         .map(|(style, bytes)| (style, Arc::from(bytes)))
         .collect();
     let add = shared_payload(&faces);
-    if add > MAX_FACE_CACHE_BYTES {
+    if faces.is_empty() || add > MAX_FACE_CACHE_BYTES {
         return faces;
     }
     if let Ok(mut cache) = face_cache().lock() {
@@ -3158,7 +3751,7 @@ fn cached_faces(key: &str, load: impl FnOnce() -> Vec<((bool, bool), Vec<u8>)>) 
 /// Where an installed face came from: its file and, inside a collection,
 /// its index.
 #[derive(Clone, Debug, PartialEq)]
-struct FaceSource {
+pub(crate) struct FaceSource {
     path: PathBuf,
     index: Option<u32>,
 }
@@ -3190,6 +3783,19 @@ fn sourced(picked: Vec<((bool, bool), SourcedBytes)>) -> SourcedFaces {
 /// instead of listing and opening every candidate in the system, Word and
 /// cloud-font folders; the full search runs only for a family the index
 /// does not hold or whose folders or files changed since.
+/// Permanently disable persistent font-index writes for this process.
+/// Call before serving confined requests; in-memory font caching stays enabled.
+pub fn disable_font_index_writes() {
+    FONT_INDEX_WRITES_DISABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether [`disable_font_index_writes`] has run in this process.
+pub fn font_index_writes_disabled() -> bool {
+    FONT_INDEX_WRITES_DISABLED.load(std::sync::atomic::Ordering::SeqCst)
+}
+static FONT_INDEX_WRITES_DISABLED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 static FONT_INDEX: LazyLock<Mutex<FontIndex>> =
     LazyLock::new(|| Mutex::new(FontIndex::load(font_index_path())));
 
@@ -3199,18 +3805,33 @@ fn font_index_path() -> Option<PathBuf> {
     match std::env::var_os("JUBARTE_FONT_INDEX") {
         Some(path) if path.is_empty() || path == "off" => None,
         Some(path) => Some(PathBuf::from(path)),
-        None => user_font_dir()?
+        // Without jubarte's folder in the search there is nothing to index.
+        None => user_font_dir_in_scope()?
             .parent()
             .map(|dir| dir.join("font-index.tsv")),
     }
 }
 
-/// Bump when the family search's matching rules change, or when a recorded
-/// answer would stay wrong for the same folder mtime. Generation 3 drops
-/// misses recorded while a folder could not be listed (#2051): permission
-/// does not change the directory's mtime. The crate version drops the
-/// answers another release recorded.
-const FONT_INDEX_HEADER: &str = concat!("jubarte-font-index\t3\t", env!("CARGO_PKG_VERSION"));
+/// Generation 4 partitions modes and rules, dropping old localized-name misses.
+/// Bump the rules revision whenever matching semantics change. The source build
+/// fingerprint also isolates same-version development builds automatically.
+macro_rules! font_index_header {
+    ($mode:literal) => {
+        concat!(
+            "jubarte-font-index\t4\trules=1\tembedded=",
+            $mode,
+            "\tbuild=",
+            env!("JUBARTE_FONT_BUILD_ID"),
+            "\t",
+            env!("CARGO_PKG_VERSION")
+        )
+    };
+}
+const FONT_INDEX_HEADER: &str = if EMBEDDED_FONTS {
+    font_index_header!("true")
+} else {
+    font_index_header!("false")
+};
 /// Families one persistent font index keeps. A miss past this bound is not
 /// recorded: recording it would rewrite the whole index once per name.
 const MAX_FONT_INDEX_ENTRIES: usize = 256;
@@ -3324,6 +3945,9 @@ impl FontIndex {
     /// once, merged and capped, so it stays bounded however many processes
     /// append to it.
     fn persist(&self, key: &str) {
+        if FONT_INDEX_WRITES_DISABLED.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
         let Some(path) = self.path.as_deref() else {
             return;
         };
@@ -3709,11 +4333,11 @@ pub(crate) fn catalogue_paints_family(family: &str) -> bool {
         bold: false,
         italic: false,
     };
-    let face = catalogue().get(Fonts::id_from_key(&key));
-    // A name with no ASCII letters ("ＭＳ 明朝") folds to "", which every
-    // catalogue name starts with; no catalogue slot is that family.
+    // An empty slot (no embedded face, none installed) paints no family.
     let want = norm(family);
-    !want.is_empty() && norm(face.pdf_name()).starts_with(&want)
+    !want.is_empty()
+        && catalogue_face(Fonts::id_from_key(&key))
+            .is_some_and(|face| norm(face.pdf_name()).starts_with(&want))
 }
 
 /// (bold, italic) when the font's own family name is `family`.
@@ -3824,10 +4448,13 @@ fn face_family_style(bytes: &[u8], family: &str) -> Option<(u8, (bool, bool))> {
     Some((pass, (face.is_bold(), italic)))
 }
 
-fn cloud_font_override(id: FaceId) -> Option<PathBuf> {
-    // Scanned once per process: `Fonts::new` probes every FaceId, and each
-    // probe would otherwise re-read the directory and re-parse every font
-    // file in it just to recover PostScript names.
+pub(crate) fn cloud_font_override(id: FaceId) -> Option<PathBuf> {
+    if !font_scope().has_system() {
+        return None;
+    }
+    // Scanned once per process: each probe would otherwise re-read the
+    // directory and re-parse every font file in it just to recover
+    // PostScript names.
     static CLOUD_FONTS: LazyLock<Vec<(String, PathBuf)>> = LazyLock::new(|| {
         let mut found = Vec::new();
         let Some(home) = std::env::var_os("HOME") else {
@@ -3896,6 +4523,25 @@ fn sanitize_pdf_name(name: &str) -> String {
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 mod tests {
+
+    // Review of #288 (CodeAnt): an injected scope reuses one catalogue per
+    // loader instead of leaking a new one on every call.
+    #[test]
+    fn an_injected_loader_reuses_its_catalogue_across_scopes() {
+        let active = || {
+            CATALOGUE_OVERRIDE
+                .with(|slot| slot.get())
+                .map(std::ptr::from_ref)
+        };
+        fn none(_: FaceId) -> Option<Face<'static>> {
+            None
+        }
+        let first = with_slot_loader(none, active);
+        let second = with_slot_loader(none, active);
+        assert!(first.is_some(), "the scope injects a catalogue");
+        assert_eq!(first, second, "the same loader keeps its catalogue");
+        assert_eq!(active(), None, "the override ends with the scope");
+    }
     use super::*;
 
     #[test]
@@ -3960,7 +4606,7 @@ mod tests {
         // wraps "J漢字漢字漢字" + "Q漢字漢字漢字" in Word fitted both on
         // one line. Every face Word falls back to draws them one em wide;
         // half-width katakana stay narrow.
-        let mut face = Face::load(FaceId::SansRegular);
+        let mut face = Face::bundled(FaceId::SansRegular);
         let em = 11.0 + word_device_track(11.0);
         for text in ["漢字", "かな", "，。", "한글", "ＡＢ"] {
             assert!(
@@ -3979,7 +4625,7 @@ mod tests {
     fn a_non_breaking_hyphen_reads_as_a_hyphen_with_or_without_shaping() {
         // Word's PDFs carry 0x2D for w:noBreakHyphen; the /ToUnicode text
         // says so too, whether or not the face shapes through rustybuzz.
-        let mut face = Face::load(FaceId::CarlitoRegular);
+        let mut face = Face::bundled(FaceId::CarlitoRegular);
         let text = format!("a{NO_BREAK_HYPHEN}b");
         assert_eq!(face.glyph_texts(&text, false).concat(), "a-b");
         face.buzz = None;
@@ -4179,6 +4825,102 @@ mod tests {
     }
 
     #[test]
+    fn font_slim_load_slot_reaches_real_sources_without_bundled_fixtures() {
+        with_scope(FontScope::HERMETIC, || {
+            let asked = Cell::new(false);
+            let missing = |_: FaceId| {
+                asked.set(true);
+                None
+            };
+            assert!(
+                load_slot_with(FaceId::SansRegular, &missing).is_none(),
+                "the slim arm must not use unit-test embedded fixtures"
+            );
+            assert!(
+                asked.get(),
+                "the production loader must ask the supplied embedding arm"
+            );
+        });
+    }
+
+    #[test]
+    fn font_directory_cache_reloads_after_a_folder_changes() {
+        let path = Path::new("/memory/fonts");
+        let mut cache = DirectoryCache {
+            entries: HashMap::new(),
+        };
+        cache.insert(path.to_path_buf(), Some(10), Vec::<PathBuf>::new());
+        assert_eq!(cache.get(path, Some(10)), Some(Vec::new()));
+        assert!(
+            cache.get(path, Some(11)).is_none(),
+            "newly installed faces must be scanned"
+        );
+        assert!(
+            cache.get(path, None).is_none(),
+            "removed directory must not stay cached"
+        );
+        cache.insert(path.to_path_buf(), Some(11), vec![path.join("font.ttf")]);
+        assert_eq!(cache.get(path, Some(11)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_missing_font_byte_cache_reprobes_after_installation() {
+        let key = "@test-install-after-miss";
+        assert!(cached_faces(key, Vec::new).is_empty());
+        let faces = cached_faces(key, || {
+            vec![((false, false), FaceId::SansRegular.bytes().to_vec())]
+        });
+        assert_eq!(faces.len(), 1);
+    }
+
+    #[test]
+    fn font_index_misses_are_partitioned_by_embedding_mode_and_rules() {
+        let entries = HashMap::from([(
+            "missing-family".to_string(),
+            IndexEntry {
+                dirs: vec![],
+                faces: vec![],
+            },
+        )]);
+        let text = format_font_index(&entries);
+        assert_eq!(parse_font_index(&text), entries);
+        let other_mode = text.replace(
+            &format!("embedded={EMBEDDED_FONTS}"),
+            &format!("embedded={}", !EMBEDDED_FONTS),
+        );
+        assert!(
+            parse_font_index(&other_mode).is_empty(),
+            "another embedding mode must ignore the miss"
+        );
+        let other_rules = text.replace("rules=1", "rules=0");
+        assert!(
+            parse_font_index(&other_rules).is_empty(),
+            "another matching rules id must ignore the miss"
+        );
+        assert!(text.starts_with("jubarte-font-index\t4\t"));
+    }
+
+    #[test]
+    fn font_index_misses_from_another_build_are_ignored() {
+        let entries = HashMap::from([(
+            "missing-family".to_string(),
+            IndexEntry {
+                dirs: vec![],
+                faces: vec![],
+            },
+        )]);
+        let text = format_font_index(&entries);
+        let build = text
+            .lines()
+            .next()
+            .unwrap()
+            .split('\t')
+            .find(|field| field.starts_with("build="))
+            .unwrap_or("build=absent");
+        assert!(parse_font_index(&text.replace(build, "build=other")).is_empty());
+    }
+
+    #[test]
     fn the_font_index_file_round_trips_and_rejects_other_versions() {
         let mut entries = HashMap::new();
         entries.insert(
@@ -4197,7 +4939,7 @@ mod tests {
         );
         let text = format_font_index(&entries);
         assert_eq!(parse_font_index(&text), entries);
-        assert!(parse_font_index(&text.replacen("\t3\t", "\t0\t", 1)).is_empty());
+        assert!(parse_font_index(&text.replacen("\t4\t", "\t0\t", 1)).is_empty());
     }
 
     #[test]
@@ -4219,8 +4961,8 @@ mod tests {
         // Generation 3 drops an unreadable-folder miss (#2051). An index
         // this release wrote under generation 2 is not reused: permission
         // does not change the directory mtime those entries were stamped with.
-        assert!(header.starts_with("jubarte-font-index\t3\t"));
-        assert!(parse_font_index(&text.replacen("\t3\t", "\t2\t", 1)).is_empty());
+        assert!(header.starts_with("jubarte-font-index\t4\t"));
+        assert!(parse_font_index(&text.replacen("\t4\t", "\t3\t", 1)).is_empty());
     }
 
     #[test]
@@ -4338,7 +5080,7 @@ mod tests {
     /// pairs). The stand-in face paints, measures and reads back "•".
     #[test]
     fn a_text_face_in_the_symbol_slot_paints_symbol_codes_as_unicode() {
-        let face = Face::load(FaceId::Symbol);
+        let face = Face::bundled(FaceId::Symbol);
         assert_eq!(face.cmap_glyph('\u{F0B7}'), 0, "Liberation has no U+F0B7");
         let bullet = face.cmap_glyph('•');
         assert_ne!(bullet, 0);
@@ -4362,7 +5104,7 @@ mod tests {
     /// nearest shape the face has stands for each.
     #[test]
     fn a_text_face_paints_wingdings_bullets_with_its_nearest_shape() {
-        let face = Face::load(FaceId::SansRegular);
+        let face = Face::bundled(FaceId::SansRegular);
         assert_eq!(face.glyph('\u{F0A7}'), face.cmap_glyph('▪'));
         assert_eq!(face.glyph('\u{F06C}'), face.cmap_glyph('●'));
         assert_eq!(face.glyph('\u{F06E}'), face.cmap_glyph('■'));

@@ -530,40 +530,104 @@ fn word_pair(defaults: RevisionDefaults) -> (Vec<u8>, Vec<u8>) {
     )
 }
 
+/// `w:rPrDefault`'s kern, size and ligatures in a redline's stylesheet, or
+/// `None` when it has no `w:rPrDefault` at all.
+fn default_kern_size_and_ligatures(
+    docx: &[u8],
+) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    let (dom, root) = styles_root(docx);
+    let defaults = dom
+        .element(root, &W::name("docDefaults"))
+        .and_then(|d| dom.element(d, &W::name("rPrDefault")))?;
+    let rpr = dom.element(defaults, &W::r_pr());
+    let w_val = |local: &str| {
+        rpr.and_then(|r| dom.element(r, &W::name(local)))
+            .and_then(|e| dom.attribute(e, &W::val()).map(str::to_string))
+    };
+    let ligatures = rpr
+        .and_then(|r| dom.element(r, &W14::name("ligatures")))
+        .and_then(|e| dom.attribute(e, &W14::name("val")).map(str::to_string));
+    Some((w_val("kern"), w_val("sz"), ligatures))
+}
+
+/// Kern, size and ligatures, as the test rows give them.
+type RunTriple = (
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+/// (revision, mode, Normal's live values, the redline's `w:rPrDefault`;
+/// `None` there = not asserted under `word`).
+type Row = (RevisionDefaults, CompareMode, RunTriple, Option<RunTriple>);
+
 /// A revision with no `w:rPrDefault` reads with Word's factory run defaults,
-/// kern 2 and standard contextual ligatures, and the redline's live Normal
-/// gets both; an empty `w:rPrDefault` is the revision's own, and Normal gets
-/// neither. That is what Word's own redlines of these two pairs carry (the
-/// review of #180), and what the redline carries under either mode. The
-/// predicate asks for the run defaults alone: a `w:pPrDefault` the revision
-/// does have keeps the factory values coming. Normal takes the revision's
-/// size in both rows: the merge runs in each, and the `w:rPrDefault` alone
-/// decides the other two values.
+/// kern 2 and standard contextual ligatures; an empty `w:rPrDefault` is the
+/// revision's own and brings neither. Where the redline writes them depends
+/// on the Word it follows (the review of #180; #307):
+///
+/// - `word` (Mac Word 16) keeps the original's `w:docDefaults`, so the
+///   redline's live Normal carries kern 2 and the ligatures itself.
+/// - `word-windows` takes the revision's `w:docDefaults`. Windows Word 2024's
+///   redline of the pair with no `w:rPrDefault` writes the factory run
+///   defaults there (kern 2, size 24, the ligatures) and leaves Normal
+///   without kern or ligatures; of the pair with an empty one, it keeps a
+///   `w:rPrDefault` with neither. A redline with no `w:rPrDefault` would read
+///   the same only where a reader fills the factory values in.
+///
+/// Normal takes the revision's size in every row.
 #[test]
 fn normal_takes_the_factory_run_defaults_where_the_revision_has_no_rpr_default() {
-    for (defaults, kern, size, ligatures) in [
+    let factory = Some((Some("2"), Some("24"), Some("standardContextual")));
+    let neither = Some((None, None, None));
+    let rows: [Row; 4] = [
         (
             RevisionDefaults::WithoutRprDefault,
-            Some("2"),
-            Some("24"),
-            Some("standardContextual"),
+            CompareMode::Word,
+            (Some("2"), Some("24"), Some("standardContextual")),
+            None,
         ),
-        (RevisionDefaults::EmptyRprDefault, None, Some("24"), None),
-    ] {
+        (
+            RevisionDefaults::EmptyRprDefault,
+            CompareMode::Word,
+            (None, Some("24"), None),
+            None,
+        ),
+        (
+            RevisionDefaults::WithoutRprDefault,
+            CompareMode::WordWindows,
+            (None, Some("24"), None),
+            factory,
+        ),
+        (
+            RevisionDefaults::EmptyRprDefault,
+            CompareMode::WordWindows,
+            (None, Some("24"), None),
+            neither,
+        ),
+    ];
+    let owned = |v: RunTriple| {
+        (
+            v.0.map(str::to_string),
+            v.1.map(str::to_string),
+            v.2.map(str::to_string),
+        )
+    };
+    for (defaults, mode, normal, run_defaults) in rows {
         let (original, revised) = word_pair(defaults);
-        for mode in [CompareMode::Word, CompareMode::WordWindows] {
-            let out = redline(&original, &revised, mode);
+        let out = redline(&original, &revised, mode);
+        let styles = part(&out, "word/styles.xml");
+        assert_eq!(
+            normal_kern_size_and_ligatures(&out),
+            owned(normal),
+            "{defaults:?} under {mode:?}: Normal's live w:rPr in word/styles.xml:\n{styles}"
+        );
+        if mode == CompareMode::WordWindows {
             assert_eq!(
-                normal_kern_size_and_ligatures(&out),
-                (
-                    kern.map(str::to_string),
-                    size.map(str::to_string),
-                    ligatures.map(str::to_string)
-                ),
-                "{defaults:?} under {mode:?}: Normal's live w:rPr in word/styles.xml:\n{}",
-                part(&out, "word/styles.xml")
+                default_kern_size_and_ligatures(&out),
+                run_defaults.map(owned),
+                "{defaults:?} under {mode:?}: the redline's w:rPrDefault in word/styles.xml:\n{styles}"
             );
-            crate::common::validity::assert_word_valid_package(&out);
         }
+        crate::common::validity::assert_word_valid_package(&out);
     }
 }

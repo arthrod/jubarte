@@ -195,7 +195,7 @@ class RegistryProbes(unittest.TestCase):
         step9 = text[text.index('say "9. crates.io"'):text.index('say "10.')]
         self.assertIn(".DS_Store", step9.split("publish_crates.sh")[0])
 
-    def test_a_local_publish_ships_all_nine_crates_through_the_resuming_script(self) -> None:
+    def test_a_local_publish_ships_all_ten_crates_through_the_resuming_script(self) -> None:
         # Plan T6.2: release.sh --local-publish and release.yml share one
         # per-crate publisher, which skips each crate crates.io holds.
         text = RELEASE_SH.read_text()
@@ -209,13 +209,18 @@ class RegistryProbes(unittest.TestCase):
 
     def test_the_checklist_names_every_new_crate_for_its_first_release(self) -> None:
         # crates.io takes a trusted publisher only for a crate that exists:
-        # the eight new crates' first release is published with a token.
+        # new crates' first release is published with a token.
         lines = [l for l in RELEASE_SH.read_text().splitlines() if "Trusted" in l]
         item = next((l for l in lines if "first release" in l), "")
         for name in ("jubarte-dom", "jubarte-opc", "jubarte-render", "jubarte-doc",
-                     "jubarte-markdown", "jubarte-edit", "jubarte-cli", "crates.io jubarte,"):
+                     "jubarte-markdown", "jubarte-edit", "jubarte-cli", "jubarte-mcp", "crates.io jubarte,"):
             self.assertIn(name, item)
         self.assertIn("--local-publish", item)
+        # Review of #287: the command publishes the crates alone, so it needs
+        # no npm or PyPI credentials.
+        command = item.rsplit("|", 1)[1]
+        self.assertIn("--local-publish-crates", command)
+        self.assertNotRegex(command, r"--local-publish(?!-crates)")
 
 
 def step(n: int) -> str:
@@ -499,6 +504,40 @@ class Repairs0112(unittest.TestCase):
         # and the shim's manifest, which step 1 bumps too: left unstaged it
         # shipped the shim at the old version with the old jubarte-docx pin
         self.assertIn("jubarte-python/compat/pyproject.toml", s8.split("git commit -m \"chore(release)")[0].split("git add Cargo.toml")[1])
+
+    def test_step1_proves_both_skill_copies_are_on_the_version(self) -> None:
+        # Review of #327 (CodeRabbit): bump-version.mjs writes the two
+        # skill copies after Cargo.toml. A crash between them left a skill
+        # on the old version that a resumed run (Cargo.toml already on
+        # $VER) never rewrote and never noticed.
+        s1 = step(1)
+        loop = s1[s1.index("for f in skills/jubarte/SKILL.md"):]
+        loop = loop[:loop.index("done\n") + 5]
+        self.assertIn("crates/jubarte-mcp/skill/jubarte/SKILL.md", loop)
+
+        def dies(version_line: str) -> bool:
+            with tempfile.TemporaryDirectory() as d:
+                for f in ("skills/jubarte/SKILL.md", "crates/jubarte-mcp/skill/jubarte/SKILL.md"):
+                    (Path(d) / f).parent.mkdir(parents=True)
+                    (Path(d) / f).write_text(f"---\nname: jubarte\nmetadata:\n  author: x\n{version_line}\n---\n")
+                (Path(d) / "skills/jubarte/SKILL.md").write_text(
+                    '---\nname: jubarte\nmetadata:\n  version: "0.21.0"\n---\n')
+                run = subprocess.run(["bash", "-c", 'VER=0.21.0\nhalf_bumped() { echo "half $1"; exit 3; }\n' + loop],
+                                     cwd=d, capture_output=True, text=True)
+            return run.returncode == 3 and "crates/jubarte-mcp/skill/jubarte/SKILL.md" in run.stdout
+
+        self.assertFalse(dies('  version: "0.21.0"'))
+        self.assertTrue(dies('  version: "0.20.0"'))
+        self.assertTrue(dies('  version: "0.21.01"'))
+        self.assertTrue(dies("  version: 0.21.0"))
+
+    def test_the_release_commit_takes_both_skill_copies(self) -> None:
+        # Step 1 bumps them; left out of `git add`, the tag shipped the
+        # old skill version and the tree stayed dirty (review of #327).
+        s8 = step(8)
+        add = s8.split("git add Cargo.toml", 1)[1].split("git commit -m \"chore(release)", 1)[0]
+        for f in ("skills/jubarte/SKILL.md", "crates/jubarte-mcp/skill/jubarte/SKILL.md"):
+            self.assertIn(f, add)
 
     def test_the_readme_pin_is_checked_only_where_the_readme_has_one(self) -> None:
         # The 0.11.0 README rewrite dropped the Socket badge; step 1 then died
@@ -915,6 +954,78 @@ esac
         self.assertIn("push_main ", text)
         self.assertNotIn("git push origin main", text)
         self.assertNotIn("git push -q origin HEAD:main", text)
+
+
+class MarketplacePin(unittest.TestCase):
+    """Step 12's pin of the source marketplace (review of #327): a first
+    run that committed but could not push left `git diff` empty, and the
+    rerun called the local pin "already pinned" while main still named the
+    previous release's digests."""
+
+    setUp = PushMain.setUp
+    git = PushMain.git
+    commit = PushMain.commit
+    origin_main = PushMain.origin_main
+    GH = PushMain.GH
+
+    def publish(self) -> subprocess.CompletedProcess[str]:
+        text = RELEASE_SH.read_text()
+        start = text.index("publish_marketplace_pin() {")
+        fn = text[start:text.index("\n}\n", start) + 3]
+        script = (f'set -euo pipefail\n. "{HERE / "push_main.sh"}"\nTAG=v9.9.9\n'
+                  'step() { echo "step: $*"; }\ndie() { echo "die: $*"; exit 7; }\n'
+                  f'{fn}\npublish_marketplace_pin')
+        return subprocess.run(["bash", "-c", script], cwd=self.work, env=self.env, capture_output=True, text=True)
+
+    def pin(self, text: str) -> None:
+        (self.work / ".claude-plugin").mkdir(exist_ok=True)
+        (self.work / ".claude-plugin/marketplace.json").write_text(text)
+
+    def on_main(self) -> str:
+        return self.git("show", "main:.claude-plugin/marketplace.json", cwd=self.origin)
+
+    def test_a_rerun_pushes_the_pin_a_failed_push_left_local(self) -> None:
+        self.pin("old")
+        self.git("add", ".claude-plugin/marketplace.json")
+        self.git("commit", "-q", "-m", "old pin")
+        self.git("push", "-q", "origin", "main")
+        # First run: pinned and committed, the push failed.
+        self.pin("new")
+        self.git("add", ".claude-plugin/marketplace.json")
+        self.git("commit", "-q", "-m", "chore(release): pin the plugin marketplace to v9.9.9")
+        local = self.git("rev-parse", "HEAD")
+        # Rerun: pin_marketplace.py writes the same bytes again.
+        self.pin("new")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("already pinned", result.stdout)
+        self.assertEqual(self.on_main(), "new")
+        self.assertEqual(self.origin_main(), local)  # no second commit
+
+    def test_a_new_pin_is_committed_and_pushed(self) -> None:
+        self.pin("old")
+        self.git("add", ".claude-plugin/marketplace.json")
+        self.git("commit", "-q", "-m", "old pin")
+        self.git("push", "-q", "origin", "main")
+        self.pin("new")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.on_main(), "new")
+        self.assertIn("pin the plugin marketplace to v9.9.9", self.git("log", "-1", "--format=%s", "main", cwd=self.origin))
+
+    def test_a_pin_main_already_has_changes_nothing(self) -> None:
+        self.pin("new")
+        self.git("add", ".claude-plugin/marketplace.json")
+        self.git("commit", "-q", "-m", "pin")
+        self.git("push", "-q", "origin", "main")
+        before = self.origin_main()
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("already pinned", result.stdout)
+        self.assertEqual(self.origin_main(), before)
+
+    def test_step_12_goes_through_it(self) -> None:
+        self.assertIn("\npublish_marketplace_pin\n", step(12))
 
 
 class Header(unittest.TestCase):
@@ -1366,6 +1477,21 @@ class Checklist(unittest.TestCase):
             capture_output=True, text=True, timeout=60,
         )
 
+    def test_step_12_lists_all_skill_asset_classes_from_packaging_table(self):
+        from gen_market_manifests import TARGETS, VARIANTS, generate
+        from check_skill_release import artifact_names
+        result = subprocess.run(['bash', str(RELEASE_SH), '--checklist', '1.2.3'],
+                                capture_output=True, text=True, check=True)
+        step = result.stdout.split('step 12 ', 1)[1].split('step 13 ', 1)[0]
+        count = len(TARGETS) * len(VARIANTS)
+        assert len(artifact_names('1.2.3')) == 3 * count
+        for label in ['skill ZIPs', 'plugin ZIPs', 'MCPBs', 'Registry records']:
+            assert f'{count} {label}' in step, step
+        for name in ['server.json', 'marketplace.json', 'sizes.json', 'skill-artifact-digests.json']:
+            assert f'1 {name}' in step
+        assert 'seven CLI archives' in step and 'SHA256SUMS.txt' in step
+        assert (HERE / 'release_skill_checklist.txt').read_bytes() == generate('1.2.3')['scripts/release_skill_checklist.txt']
+
     def test_exits_zero(self) -> None:
         self.assertEqual(self.out.returncode, 0, self.out.stderr)
 
@@ -1402,6 +1528,7 @@ class Checklist(unittest.TestCase):
         try:
             (tmp / "scripts").mkdir()
             shutil.copy(RELEASE_SH, tmp / "scripts" / "release.sh")
+            shutil.copy(HERE / "release_skill_checklist.txt", tmp / "scripts")
             subprocess.run(
                 ["git", "-C", str(tmp), "init", "-q", "-b", "not-main"], check=True
             )
@@ -2480,7 +2607,13 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
     for a in linux-x86_64 linux-aarch64 linux-musl-x86_64 linux-musl-aarch64 macos-x86_64 macos-aarch64; do
       : > "dist/release-art/x/jubarte-9.9.9-$a.tar.gz"
     done
-    : > dist/release-art/x/jubarte-9.9.9-windows-x86_64.zip ;;
+    : > dist/release-art/x/jubarte-9.9.9-windows-x86_64.zip
+    # The skill jobs' artifacts: each raw skill-<target> upload, and the
+    # gate's skill-checked folder with the hashed metadata (release.yml).
+    mkdir -p dist/release-art/skill-linux-x86_64 dist/release-art/skill-checked
+    echo raw > dist/release-art/skill-linux-x86_64/jubarte-skill-9.9.9-linux-x86_64.zip
+    echo checked > dist/release-art/skill-checked/jubarte-skill-9.9.9-linux-x86_64.zip
+    echo '{}' > dist/release-art/skill-checked/marketplace.json ;;
   "release create")
     while [ $# -gt 0 ]; do
       [ "$1" = --notes-file ] && cp "$2" "$NOTES_OUT"
@@ -2489,6 +2622,62 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
 """
+
+
+# stub check_skill_release.py: records its arguments and what it was given
+# in $SKILL_SEEN, then exits $SKILL_GATE (0 passes).
+SKILL_GATE_STUB = r"""import os, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+with open(os.environ.get("SKILL_SEEN", os.devnull), "w") as out:
+    out.write(" ".join(sys.argv[1:]) + "\n")
+    for path in sorted(folder.rglob("jubarte-skill-*")):
+        out.write(path.read_text())
+sys.exit(int(os.environ.get("SKILL_GATE", "0")))
+"""
+
+
+class FallbackSkillGate(unittest.TestCase):
+    """Review of #294 (CodeRabbit): a release made from run artifacts passes
+    the skill gate the release job's `needs` applies, before it is public,
+    on the gate's checked copies, not the raw skill-<target> uploads."""
+
+    def run_fallback(self, gate: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-skill-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "bin").mkdir()
+        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
+        (tmp / "bin" / "gh").chmod(0o755)
+        (tmp / "scripts").mkdir()
+        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
+        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
+        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
+        notes, seen = tmp / "notes.md", tmp / "seen.txt"
+        script = (
+            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
+            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
+            f'{shell_functions("release_from_artifacts")}\nrelease_from_artifacts 42\n'
+        )
+        r = subprocess.run(["bash", "-c", script], cwd=tmp,
+                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
+                                    NOTES_OUT=str(notes), SKILL_SEEN=str(seen), SKILL_GATE=gate),
+                           capture_output=True, text=True, timeout=60)
+        return r, notes, seen
+
+    def test_a_refused_skill_set_never_becomes_a_public_release(self) -> None:
+        r, notes, _ = self.run_fallback("1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("skill", r.stderr)
+        self.assertIn("no GitHub release was created", r.stderr)
+        self.assertFalse(notes.exists(), "gh release create ran")
+
+    def test_the_gate_reads_the_checked_copies_only(self) -> None:
+        r, notes, seen = self.run_fallback("0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(notes.exists())
+        args, *contents = seen.read_text().splitlines()
+        self.assertEqual(args, "dist/release --version 9.9.9")
+        self.assertEqual(contents, ["checked"])
 
 
 class FallbackProvenance(unittest.TestCase):
@@ -2504,6 +2693,7 @@ class FallbackProvenance(unittest.TestCase):
         (tmp / "bin" / "gh").chmod(0o755)
         (tmp / "scripts").mkdir()
         shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
+        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
         (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
         notes = tmp / "notes.md"
         script = (

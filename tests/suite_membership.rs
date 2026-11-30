@@ -29,6 +29,8 @@ const STANDALONE: &[&str] = &[
     "deny_build_scripts",
     "facade_surface",
     "foreign_alignment",
+    // jubarte-mcp's stdio server, the layer above the seven suites
+    "it_mcp",
     "legacy_doc",
     "legacy_doc_convert",
     "md_fixed_point",

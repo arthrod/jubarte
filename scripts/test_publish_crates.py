@@ -13,6 +13,7 @@ Plain Python 3, stdlib only.
 
 import http.server
 import io
+import json
 import os
 import re
 import subprocess
@@ -27,7 +28,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts/publish_crates.sh"
 ORDER = ["jubarte-dom", "jubarte-opc", "jubarte-redlines", "jubarte-render", "jubarte-doc",
-         "jubarte-markdown", "jubarte-edit", "jubarte-cli", "jubarte"]
+         "jubarte-markdown", "jubarte-edit", "jubarte-cli", "jubarte-mcp", "jubarte"]
 
 FAKE_CARGO = r"""#!/usr/bin/env bash
 echo "$*" >> "$CARGO_LOG"
@@ -85,7 +86,7 @@ class FakeCratesIo(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(b"{}")
 
-    def log_message(self, *args):
+    def log_message(self, format: str, *args: object) -> None:
         pass
 
 
@@ -140,7 +141,7 @@ class PublishCrates(unittest.TestCase):
         _, r, calls = self.run_script()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(published(calls), ORDER)
-        self.assertIn("9 published, 0 already live", r.stdout)
+        self.assertIn("10 published, 0 already live", r.stdout)
 
     def test_the_preflight_packages_the_whole_workspace(self):
         # A single-crate package resolves its exact-pinned workspace deps
@@ -169,7 +170,7 @@ class PublishCrates(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(published(calls), ORDER)
         self.assertIn("jubarte-dom 0.19.0 is already on the crates.io index: skipped", r.stdout)
-        self.assertIn("8 published, 1 already live", r.stdout)
+        self.assertIn("9 published, 1 already live", r.stdout)
 
     def test_an_unreachable_crates_io_stops_the_run_instead_of_republishing(self):
         _, r, calls = self.run_script(down=["jubarte-opc"])
@@ -190,7 +191,7 @@ class PublishCrates(unittest.TestCase):
         _, r, calls = self.run_script(live=ORDER)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse([c for c in calls if c.startswith("publish")])
-        self.assertIn("0 published, 9 already live", r.stdout)
+        self.assertIn("0 published, 10 already live", r.stdout)
 
     def test_a_crate_that_fails_stops_the_run_before_its_dependents(self):
         _, r, calls = self.run_script(fail_on="publish -p jubarte-render --locked")
@@ -206,7 +207,7 @@ class PublishCrates(unittest.TestCase):
     def test_pending_counts_the_crates_crates_io_lacks_and_publishes_nothing(self):
         _, r, calls = self.run_script("--pending", live=ORDER[:5])
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(r.stdout.strip().splitlines()[-1], "pending=4")
+        self.assertEqual(r.stdout.strip().splitlines()[-1], "pending=5")
         self.assertEqual(calls, [])
 
     def test_pending_counts_the_crates_crates_io_has_never_seen(self):
@@ -215,8 +216,8 @@ class PublishCrates(unittest.TestCase):
         _, r, calls = self.run_script("--pending", known=ORDER[:2])
         self.assertEqual(r.returncode, 0, r.stderr)
         lines = r.stdout.strip().splitlines()
-        self.assertIn("new=7", lines)
-        self.assertEqual(lines[-1], "pending=9")
+        self.assertIn("new=8", lines)
+        self.assertEqual(lines[-1], "pending=10")
         self.assertIn("jubarte-render has never been published", r.stdout)
         self.assertEqual(calls, [])
 
@@ -258,6 +259,15 @@ class PublishCrates(unittest.TestCase):
 
 
 class OrderMatchesTheWorkspace(unittest.TestCase):
+    def test_publish_list_equals_cargo_metadata_workspace(self):
+        metadata = json.loads(subprocess.check_output(
+            ["cargo", "metadata", "--offline", "--no-deps", "--format-version", "1"], cwd=REPO, text=True))
+        names = {p["name"] for p in metadata["packages"] if p["id"] in metadata["workspace_members"]}
+        listed = re.search(r"CRATES=\(([^)]*)\)", SCRIPT.read_text()).group(1).split()
+        self.assertEqual(len(listed), len(set(listed)))
+        self.assertEqual(set(listed), names)
+
+
     def test_each_crate_comes_after_every_workspace_crate_it_or_its_tests_need(self):
         # cargo resolves dev-dependencies when it verifies a package, so a
         # dev-dependency must be on crates.io first too.

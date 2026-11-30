@@ -107,7 +107,7 @@ class Library:
 
 
 # The workspace crates, in layer order: dom -> opc -> redlines/render ->
-# doc/markdown/edit -> cli (the facade `jubarte` sits on top).
+# doc/markdown/edit -> cli/mcp (the facade `jubarte` sits on top).
 CRATES: tuple[str, ...] = (
     "jubarte-dom",
     "jubarte-opc",
@@ -117,6 +117,7 @@ CRATES: tuple[str, ...] = (
     "jubarte-markdown",
     "jubarte-edit",
     "jubarte-cli",
+    "jubarte-mcp",
 )
 
 
