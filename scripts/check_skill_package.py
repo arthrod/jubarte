@@ -266,6 +266,23 @@ def archive_content(archive: zipfile.ZipFile, info: zipfile.ZipInfo, budget: int
 FULL_ARCHIVE_BOUND = 67_108_864
 
 
+def record_kind(info: zipfile.ZipInfo) -> str:
+    """The kind of a ZIP record: directory, file, symlink or special.
+
+    is_dir() reads only the trailing slash: a record whose Unix mode says
+    the other type is refused, never trusted by its name. The skill ZIP and
+    its .mcpb and plugin wrappers share this check (CodeAnt on #317).
+    """
+    mode = info.external_attr >> 16
+    if stat.S_ISLNK(mode):
+        return "symlink"
+    if stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR}:
+        return "special"
+    if stat.S_IFMT(mode) == (stat.S_IFREG if info.is_dir() else stat.S_IFDIR):
+        raise ValueError(f"record mode contradicts its name: {info.filename}")
+    return "directory" if info.is_dir() else "file"
+
+
 def archive_entries(archive: zipfile.ZipFile, variant: str = "protocol") -> list[Entry]:
     entries = []
     for info in archive.infolist():
@@ -277,16 +294,7 @@ def archive_entries(archive: zipfile.ZipFile, variant: str = "protocol") -> list
         if not info.filename.startswith("jubarte/"):
             raise ValueError(f"archive path outside jubarte/: {info.filename}")
         name = info.filename[len("jubarte/") :]
-        mode = info.external_attr >> 16
-        kind = "directory" if info.is_dir() else "file"
-        if stat.S_ISLNK(mode):
-            kind = "symlink"
-        elif stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR}:
-            kind = "special"
-        elif stat.S_IFMT(mode) == (stat.S_IFREG if info.is_dir() else stat.S_IFDIR):
-            # is_dir() reads only the trailing slash: a record whose mode
-            # says the other type is refused, never trusted by its name.
-            raise ValueError(f"record mode contradicts its name: {info.filename}")
+        kind = record_kind(info)
         if info.is_dir():
             name = name[:-1]
             # The root record is skipped only once its type is a directory.
