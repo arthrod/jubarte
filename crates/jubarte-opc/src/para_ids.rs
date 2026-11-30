@@ -46,7 +46,13 @@ pub fn allocate_hex8(used: &mut HashSet<String>, seed: u32) -> String {
 pub fn package_para_ids(pkg: &PartFs, skip: &str) -> HashSet<String> {
     let mut used = HashSet::new();
     for name in pkg.parts() {
-        if name == skip || !name.ends_with(".xml") {
+        // Part names keep their stored spelling: `.XML` is an XML part too.
+        let xml_part = name
+            .len()
+            .checked_sub(4)
+            .and_then(|at| name.get(at..))
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(".xml"));
+        if name == skip || !xml_part {
             continue;
         }
         let Some(xml) = pkg.part_string(&name) else {
@@ -151,6 +157,28 @@ mod tests {
         assert_eq!(allocate_hex8(&mut used, 0x1000_0000), "10000001");
         assert_eq!(allocate_hex8(&mut used, 0xFFFF_FFFF), "7FFFFFFF");
         assert_eq!(allocate_hex8(&mut used, 0x8000_0000), "00000001");
+    }
+
+    // Review of #294 (CodeRabbit): a part whose name ends in `.XML` is an
+    // XML part too; its paraIds count, or a stamped body paragraph could
+    // take one a header already holds.
+    #[test]
+    fn para_ids_of_a_part_named_in_upper_case_count() {
+        let mut pkg = PartFs::open(include_bytes!(
+            "../../../tests/fixtures/redline/original.docx"
+        ))
+        .unwrap();
+        pkg.set_part(
+            "word/header9.XML",
+            format!(
+                r#"<w:hdr xmlns:w="{}" xmlns:w14="{}"><w:p w14:paraId="01000000"/></w:hdr>"#,
+                W::URI,
+                W14::URI
+            )
+            .into_bytes(),
+        );
+        let used = package_para_ids(&pkg, "word/document.xml");
+        assert!(used.contains("01000000"), "{used:?}");
     }
 
     #[test]

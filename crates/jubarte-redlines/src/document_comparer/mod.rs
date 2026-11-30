@@ -2184,7 +2184,7 @@ fn compare_documents_impl(
     // w14:textId on each body paragraph and row. An edit leaves untouched
     // content as the source has it.
     if !settings.preserve_untouched {
-        materialize_implied_default_styles(&mut out);
+        materialize_implied_default_styles(&mut out, &main1);
         crate::para_ids::stamp_story_para_ids(&mut out, &main1);
     }
     out.to_zip()

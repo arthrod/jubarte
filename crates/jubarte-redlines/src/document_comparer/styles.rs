@@ -4143,9 +4143,21 @@ pub(super) fn materialize_output_paragraph_defaults(out: &mut PartFs) {
 /// `NoList` right after `Normal`, each Word's own definition
 /// ([`crate::builtin_styles::implied_default_style`]). A style of that id, or
 /// another default style of that type, stands in for it and keeps its own
-/// definition. A package with no stylesheet is left without one.
-pub(super) fn materialize_implied_default_styles(out: &mut PartFs) {
-    let Some(xml) = out.part_string("word/styles.xml") else {
+/// definition. A package with no stylesheet is left without one, and only
+/// the stylesheet `out_main` relates is written: a `word/styles.xml` it does
+/// not relate is some other part, left as it is.
+pub(super) fn materialize_implied_default_styles(out: &mut PartFs, out_main: &str) {
+    let Some(part) = out
+        .read_rels_for(out_main)
+        .into_iter()
+        .flat_map(|rels| rels.items.iter())
+        .filter(|r| r.rel_type.ends_with("/styles") && r.target_mode.as_deref() != Some("External"))
+        .map(|r| out.resolve_rel_target(out_main, &r.target))
+        .find(|part| out.part_bytes(part).is_some())
+    else {
+        return;
+    };
+    let Some(xml) = out.part_string(&part) else {
         return;
     };
     let mut dom = Dom::new();
@@ -4202,7 +4214,7 @@ pub(super) fn materialize_implied_default_styles(out: &mut PartFs) {
         }
         after = Some(style);
     }
-    out.set_part("word/styles.xml", dom.serialize_element(root).into_bytes());
+    out.set_part(&part, dom.serialize_element(root).into_bytes());
 }
 
 /// #307: the run half of [`materialize_output_paragraph_defaults`]. Where the
