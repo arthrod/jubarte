@@ -486,6 +486,17 @@ release_tree() {
   step "release tree $tree at $(git -C "$tree" rev-parse --short HEAD)"
 }
 
+# release.sh's Python scripts need 3.12 (tomllib; ruff.toml's floor), but
+# the Mac's own python3 is older. The release runs with uv's 3.12 first on
+# PATH as python3.
+python312_path() {
+  local work=$1 py
+  py=$(uv python find 3.12 2>/dev/null) || { uv python install -q 3.12 && py=$(uv python find 3.12); }
+  mkdir -p "$work/bin"
+  ln -sf "$py" "$work/bin/python3"
+  printf '%s\n' "$work/bin"
+}
+
 run_release() {
   local ver=$1 tree=$2 file=$3
   shift 3
@@ -498,7 +509,9 @@ run_release() {
     --how-readme-and-other-docs-were-updated "$(note "$file" docs)")
   [ -z "$NEW_CRATES" ] || args+=(--local-publish-crates)
   [ "$#" = 0 ] || args+=("$@")
-  (cd "$tree" && JUBARTE_APP_DIR="$tree/jubarte-app" scripts/release.sh "${args[@]}")
+  local pybin
+  pybin=$(python312_path "$(dirname "$tree")")
+  (cd "$tree" && PATH="$pybin:$PATH" JUBARTE_APP_DIR="$tree/jubarte-app" scripts/release.sh "${args[@]}")
 }
 
 asc_field() { jq -r ".$1" "$ASC_CONFIG"; }

@@ -206,7 +206,8 @@ class ReleaseCall(Base):
         (self.tree / "scripts").mkdir(parents=True)
         write_exe(
             self.tree / "scripts" / "release.sh",
-            'for a in "$@"; do printf "%s\\n" "$a" >> "$CALLS"; done\necho "APP=$JUBARTE_APP_DIR" >> "$CALLS"\n',
+            'for a in "$@"; do printf "%s\\n" "$a" >> "$CALLS"; done\necho "APP=$JUBARTE_APP_DIR" >> "$CALLS"\n'
+            'python3 -c "import sys, tomllib; print(sys.version_info[:2] >= (3, 12))" >> "$CALLS.py"\n',
         )
         self.notes = self.tmp / "notes.md"
         self.notes.write_text(
@@ -236,6 +237,8 @@ class ReleaseCall(Base):
                 f"APP={self.tree}/jubarte-app",
             ],
         )
+        # release.sh's Python scripts need tomllib: python3 is 3.12 there.
+        self.assertEqual(Path(f"{self.log}.py").read_text(), "True\n")
 
     def test_a_new_crate_adds_local_publish_crates(self) -> None:
         r = self.run_fn(f'NEW_CRATES=" jubarte-mcp"; run_release 9.9.9 "{self.tree}" "{self.notes}"')
