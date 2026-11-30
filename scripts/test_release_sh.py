@@ -525,7 +525,7 @@ class Repairs0112(unittest.TestCase):
     def test_step7_wipes_the_stale_sdist_folder(self) -> None:
         s7 = step(7)
         wipe = s7.index("rm -rf target/release-check")
-        self.assertLess(wipe, s7.index("uvx maturin sdist"))
+        self.assertLess(wipe, s7.index("maturin sdist"))
 
     def test_step11_refuses_partial_wheels_without_consent(self) -> None:
         s11 = step(11)

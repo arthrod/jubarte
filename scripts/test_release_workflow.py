@@ -726,6 +726,21 @@ class BuildPins(unittest.TestCase):
                 self.assertEqual(len(pinned), len(commands), f"{name}: {run}")
                 self.assertEqual(set(pinned) - {version[1:]}, set(), name)
 
+    def test_the_local_publish_fallback_builds_with_the_same_maturin(self) -> None:
+        # release.sh --local-publish --no-wait builds the wheel and sdist
+        # PyPI gets on the maintainer's machine: a bare `uvx maturin` there
+        # takes the newest release, not the workflow's (review of #205).
+        (step,) = [s for s in self.jobs["wheels"]["steps"] if s.get("uses", "").startswith("PyO3/maturin-action@")]
+        version = str(step["with"]["maturin-version"])[1:]
+        text = (HERE / "release.sh").read_text(encoding="utf-8")
+        # Commands, not the comments and the step table that name them.
+        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#") and "|" not in line[:3])
+        commands = MATURIN_COMMAND.findall(code)
+        pinned = re.findall(r"\buv(?:x --from| run --with) maturin==(\d+\.\d+\.\d+) maturin\s+(?:sdist|build|publish|develop|upload)\b", code)
+        self.assertEqual(len(commands), 4, commands)
+        self.assertEqual(len(pinned), len(commands), "a release.sh maturin command names no version")
+        self.assertEqual(set(pinned), {version})
+
     def test_the_sdist_is_built_by_the_pinned_maturin(self) -> None:
         runs_ = [joined(s.get("run", "")) for s in self.jobs["sdist"]["steps"]]
         self.assertTrue(any(PINNED_MATURIN_COMMAND.search(r) for r in runs_), runs_)

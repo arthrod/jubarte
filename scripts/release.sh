@@ -1345,7 +1345,7 @@ if [ "$SKIP_GATES" = 0 ]; then
   # jubarte-python/uv.lock is tracked; whatever uv rewrites in it ships in
   # the release commit (step 8), so the tree stays clean for a resumed run.
   (cd jubarte-python \
-    && uv run --with maturin maturin develop --release >/dev/null \
+    && uv run --with maturin==1.16.0 maturin develop --release >/dev/null \
     && uv run --with pytest pytest -q)
   # every package folder carries the root LICENSE and NOTICE, and the
   # THIRD_PARTY_NOTICES.md beside each file adapted from another project
@@ -1447,7 +1447,7 @@ fi
 # sdists and the `head -1` below picked the lexicographically oldest (a
 # leftover 0.11.1 sorts before 0.11.2), killing the grep on a healthy tree.
 rm -rf target/release-check
-uvx maturin sdist --manifest-path jubarte-python/Cargo.toml --out target/release-check >/dev/null
+uvx --from maturin==1.16.0 maturin sdist --manifest-path jubarte-python/Cargo.toml --out target/release-check >/dev/null
 # The pypi summary must survive into the sdist or we stop here.
 sdist=$(find target/release-check -maxdepth 1 -name '*.tar.gz' 2>/dev/null | head -1)
 [ -n "$sdist" ] || die "maturin produced no sdist"
@@ -1817,8 +1817,8 @@ elif [ "$LOCAL_PUBLISH" = 1 ]; then
       *[[:space:]]*) die "whitespace in \$HOME or the checkout path; cargo splits RUSTFLAGS on it" ;;
     esac
     RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$repo_logical=jubarte-redlines --remap-path-prefix=$repo_physical=jubarte-redlines" \
-      uvx maturin build --release --manifest-path jubarte-python/Cargo.toml --out dist/pypi
-    uvx maturin sdist --manifest-path jubarte-python/Cargo.toml --out dist/pypi
+      uvx --from maturin==1.16.0 maturin build --release --manifest-path jubarte-python/Cargo.toml --out dist/pypi
+    uvx --from maturin==1.16.0 maturin sdist --manifest-path jubarte-python/Cargo.toml --out dist/pypi
     uv build jubarte-python/compat --out-dir dist/pypi
     echo "  ! only the local-platform wheel + sdist will reach PyPI (--no-wait given)" >&2
   fi
