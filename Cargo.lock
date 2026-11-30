@@ -1723,6 +1723,7 @@ dependencies = [
  "similar",
  "tempfile",
  "tiny-skia",
+ "tokio",
  "ttf-parser",
  "unicode-properties",
  "unicode-segmentation",

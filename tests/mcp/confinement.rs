@@ -759,6 +759,59 @@ fn mcp_confinement_dependencies_use_workspace_versions() {
 #[path = "confinement_windows.rs"]
 mod windows;
 
+// Runtime integration: admission precedes blocking work and outlives its
+// caller. Moved from `crates/jubarte-mcp/tests` so `it_mcp` runs it (review
+// of #327, CodeRabbit).
+#[test]
+fn mcp_confinement_aborted_request_does_not_release_running_worker() {
+    use jubarte_mcp::confinement::JobGate;
+    use std::{
+        future::Future,
+        sync::{Arc, mpsc},
+        task::{Context, Waker},
+    };
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let gate = Arc::new(JobGate::default());
+            let worker_gate = gate.clone();
+            let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+            let (finish_tx, finish_rx) = mpsc::channel();
+            let request = tokio::spawn(async move {
+                let permit = worker_gate
+                    .acquire(&CancellationToken::new())
+                    .await
+                    .unwrap();
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    started_tx.send(()).unwrap();
+                    finish_rx.recv().unwrap();
+                })
+                .await
+                .unwrap();
+            });
+            started_rx.await.unwrap();
+            request.abort();
+            assert!(request.await.unwrap_err().is_cancelled());
+            let token = CancellationToken::new();
+            let mut next = Box::pin(gate.acquire(&token));
+            assert!(
+                next.as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+            finish_tx.send(()).unwrap();
+            // A leaked permit or a lost wake fails here, not as a hang.
+            let permit = tokio::time::timeout(std::time::Duration::from_secs(5), next)
+                .await
+                .expect("gate did not reopen after the worker exited")
+                .unwrap();
+            drop(permit);
+        });
+}
+
 #[test]
 fn mcp_confinement_cleanup_preserves_unowned_names_directory() {
     let sandbox = Sandbox::new();

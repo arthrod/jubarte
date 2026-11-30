@@ -389,6 +389,8 @@ criterion = { workspace = true }
 ooxmlsdk = { workspace = true }
 saphyr = { workspace = true }
 tempfile = { workspace = true }
+# The MCP job-gate test drives a runtime with a deadline (tests/mcp).
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [[bench]]
 name = "redline"

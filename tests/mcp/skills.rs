@@ -48,6 +48,52 @@ fn source_files() -> BTreeMap<String, Vec<u8>> {
     files(&Path::new(env!("CARGO_MANIFEST_DIR")).join("skills/jubarte"))
 }
 
+/// The `description` of SKILL.md's frontmatter as a YAML parser reads it:
+/// a quoted scalar compares by its value (review of #327, CodeRabbit).
+fn frontmatter_description(skill: &[u8]) -> String {
+    use saphyr::LoadableYamlNode;
+    let text = std::str::from_utf8(skill).unwrap().replace("\r\n", "\n");
+    let frontmatter = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .map(|(yaml, _)| yaml)
+        .expect("SKILL.md frontmatter");
+    let documents = saphyr::Yaml::load_from_str(frontmatter).expect("frontmatter is YAML");
+    documents[0]["description"]
+        .as_str()
+        .expect("a string description")
+        .to_string()
+}
+
+/// The entries `resources/directory/read` lists for `references`: each
+/// Markdown file directly in it, and one folder entry for each folder
+/// under it, in URI order (review of #327, CodeRabbit).
+fn references_listing() -> Vec<Value> {
+    let mut entries = BTreeMap::new();
+    for (path, bytes) in source_files() {
+        let Some(rest) = path.strip_prefix("references/") else {
+            continue;
+        };
+        match rest.split_once('/') {
+            Some((folder, _)) => {
+                let uri = format!("{ROOT}/references/{folder}");
+                entries.insert(
+                    uri.clone(),
+                    json!({"uri":uri,"name":folder,"mimeType":"inode/directory"}),
+                );
+            }
+            None => {
+                let uri = format!("{ROOT}/{path}");
+                entries.insert(
+                    uri.clone(),
+                    json!({"uri":uri,"name":rest,"mimeType":"text/markdown","size":bytes.len()}),
+                );
+            }
+        }
+    }
+    entries.into_values().collect()
+}
+
 fn call(server: &mut Server, legacy: bool, method: &str, params: Value) -> Value {
     let Value::Object(params) = params else {
         panic!("test request params must be an object");
@@ -116,12 +162,10 @@ fn manifests(legacy: bool) {
     assert_eq!(entries[0]["size"], source_files()["SKILL.md"].len());
     cache(&resources["result"], legacy);
     let disk = source_files();
-    let description = std::str::from_utf8(&disk["SKILL.md"])
-        .unwrap()
-        .lines()
-        .find_map(|line| line.strip_prefix("description: "))
-        .unwrap();
-    assert_eq!(skill["frontmatter"]["description"], description);
+    assert_eq!(
+        skill["frontmatter"]["description"],
+        frontmatter_description(&disk["SKILL.md"])
+    );
     let entries = skill["resources"].as_array().unwrap();
     assert_eq!(entries.len(), disk.len());
     for (entry, (path, bytes)) in entries.iter().zip(&disk) {
@@ -196,10 +240,7 @@ fn directories(legacy: bool) {
             "resources/directory/read",
             json!({"uri":format!("{ROOT}/references")}),
         );
-        let expected: Vec<_> = source_files().iter().filter(|(p,_)| p.starts_with("references/")).map(|(path, bytes)| {
-            json!({"uri":format!("{ROOT}/{path}"),"name":path.strip_prefix("references/").unwrap(),"mimeType":"text/markdown","size":bytes.len()})
-        }).collect();
-        assert_eq!(read["result"]["resources"], json!(expected));
+        assert_eq!(read["result"]["resources"], json!(references_listing()));
         cache(&read["result"], legacy);
     }
     server.eof();

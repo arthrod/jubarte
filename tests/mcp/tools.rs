@@ -519,26 +519,31 @@ fn mcp_tools_consulting_letter_end_to_end() {
         ),
         jsonl(&cli(&server, &["validate", "accepted.docx", "--json"]))
     );
-    ok(
-        &mut server,
-        "docx_convert",
-        json!({"file":"accepted.docx","out":"accepted.pdf","to":"pdf","revisions":"word"}),
-    );
-    cli(
-        &server,
-        &[
-            "convert",
-            "accepted.docx",
-            "-o",
-            "cli-accepted.pdf",
-            "--revisions",
-            "word",
-        ],
-    );
-    assert_eq!(
-        bytes(&server, "accepted.pdf"),
-        bytes(&server, "cli-accepted.pdf")
-    );
+    // The harness turns the system fonts off: only a build with the
+    // embedded faces can draw the PDF (review of #327, CodeRabbit).
+    #[cfg(feature = "embedded-fonts")]
+    {
+        ok(
+            &mut server,
+            "docx_convert",
+            json!({"file":"accepted.docx","out":"accepted.pdf","to":"pdf","revisions":"word"}),
+        );
+        cli(
+            &server,
+            &[
+                "convert",
+                "accepted.docx",
+                "-o",
+                "cli-accepted.pdf",
+                "--revisions",
+                "word",
+            ],
+        );
+        assert_eq!(
+            bytes(&server, "accepted.pdf"),
+            bytes(&server, "cli-accepted.pdf")
+        );
+    }
     server.eof();
 }
 #[test]
@@ -642,29 +647,34 @@ fn mcp_tools_custom_palette_cli_parity() {
         json!({"file":"tracked.docx","out":"missing.pdf","to":"pdf","revisions":"custom"}),
         "INVALID_ARGUMENT",
     );
-    let palette = "inserted=#00FF00:double-underline";
-    ok(
-        &mut server,
-        "docx_convert",
-        json!({"file":"tracked.docx","out":"custom.pdf","to":"pdf","revisions":"custom","revision_palette":palette}),
-    );
-    cli(
-        &server,
-        &[
-            "convert",
-            "tracked.docx",
-            "-o",
-            "cli-custom.pdf",
-            "--revisions",
-            "custom",
-            "--revision-palette",
-            palette,
-        ],
-    );
-    assert_eq!(
-        bytes(&server, "custom.pdf"),
-        bytes(&server, "cli-custom.pdf")
-    );
+    // Only a build with the embedded faces draws the PDF here; both
+    // refusals above and below run in every build (review of #327).
+    #[cfg(feature = "embedded-fonts")]
+    {
+        let palette = "inserted=#00FF00:double-underline";
+        ok(
+            &mut server,
+            "docx_convert",
+            json!({"file":"tracked.docx","out":"custom.pdf","to":"pdf","revisions":"custom","revision_palette":palette}),
+        );
+        cli(
+            &server,
+            &[
+                "convert",
+                "tracked.docx",
+                "-o",
+                "cli-custom.pdf",
+                "--revisions",
+                "custom",
+                "--revision-palette",
+                palette,
+            ],
+        );
+        assert_eq!(
+            bytes(&server, "custom.pdf"),
+            bytes(&server, "cli-custom.pdf")
+        );
+    }
     refused(
         &mut server,
         "docx_convert",
@@ -951,6 +961,10 @@ fn mcp_tools_bad_datetime_writes_nothing() {
     assert!(!server._root.path().join("date.docx").exists());
     server.eof();
 }
+// The collision is found after rendering, so the slim harness, which has
+// no face to render with, refuses with FONT_UNAVAILABLE first
+// (`mcp_tools_slim_font_unavailable_writes_nothing` covers that).
+#[cfg(feature = "embedded-fonts")]
 #[test]
 fn mcp_tools_png_existing_page_writes_nothing() {
     let mut server = fixture();
