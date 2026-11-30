@@ -351,6 +351,30 @@ esac
         self.assertIn('"reviewers":[{"type":"User","id":7}]', log)
 
 
+class AdoptionRows(Base):
+    """release.sh refuses a release while docs/adoption labels a row `main`;
+    the release flips them to released, as it promotes the changelog."""
+
+    def test_main_rows_become_released_in_every_spelling(self) -> None:
+        docs = self.tmp / "docs" / "adoption"
+        docs.mkdir(parents=True)
+        (docs / "a.md").write_text(
+            "| Feature | Status |\n|---|---|\n| MCP | main |\n| Card | `main` |\n"
+            "| Skill | **main** |\n| CLI | released |\n| main branch | released |\n"
+        )
+        r = self.run_fn(f'cd "{self.tmp}"; release_adoption_rows; echo "rc=$?"')
+        self.assertIn("rc=0", r.stdout, r.stderr)
+        self.assertEqual(
+            (docs / "a.md").read_text(),
+            "| Feature | Status |\n|---|---|\n| MCP | released |\n| Card | `released` |\n"
+            "| Skill | **released** |\n| CLI | released |\n| main branch | released |\n",
+        )
+
+    def test_no_adoption_folder_changes_nothing(self) -> None:
+        r = self.run_fn(f'cd "{self.tmp}"; release_adoption_rows; echo "rc=$?"')
+        self.assertIn("rc=0", r.stdout, r.stderr)
+
+
 class Signing(Base):
     """#334: self-update trusts a release key the maintainer holds offline."""
 

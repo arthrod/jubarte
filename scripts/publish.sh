@@ -491,6 +491,18 @@ promote_changelog() {
   step "CHANGELOG.md: ## [Unreleased] is now ## [$ver] - $day"
 }
 
+# Flips each docs/adoption table row whose last cell says main (bare, `main`
+# or **main**) to released: release.sh refuses a release that leaves one, the
+# rows that the release ships. Prints the files it changed.
+release_adoption_rows() {
+  local f
+  [ -d docs/adoption ] || return 0
+  for f in $(grep -rlE '^\|.*\|[[:space:]]*(`main`|\*\*main\*\*|main)[[:space:]]*\|[[:space:]]*$' --include='*.md' docs/adoption || true); do
+    perl -pi -e 's/^(\|.*\|[ \t]*)(`|\*\*)?main(`|\*\*)?([ \t]*\|[ \t]*)$/$1$2released$3$4/' "$f"
+    printf '%s\n' "$f"
+  done
+}
+
 # ---- one-time setup ------------------------------------------------------------
 
 # Sets the three variables release.yml's MCP Registry job reads, pinning the
@@ -828,14 +840,17 @@ release() {
   file=$(notes_file "$ver")
   [ "$skip_sync" = 1 ] || resume_upstream "$ver"
   readiness "$ver" "$skip_app" || die "readiness failed; fix every FAIL above, then rerun"
-  say "Changelog"
-  if ! grep -q "^## \[$ver\]" CHANGELOG.md; then
-    promote_changelog "$ver"
-    git commit -q -m "docs(changelog): $ver" -- CHANGELOG.md
+  say "Changelog and adoption docs"
+  local rows
+  rows=$(release_adoption_rows)
+  if ! grep -q "^## \[$ver\]" CHANGELOG.md; then promote_changelog "$ver"; else step "## [$ver] is in place"; fi
+  [ -z "$rows" ] || step "docs/adoption rows labelled main are now released: $(printf '%s' "$rows" | tr '\n' ' ')"
+  local docs=(CHANGELOG.md)
+  [ ! -d docs/adoption ] || docs+=(docs/adoption)
+  if ! git diff --quiet -- "${docs[@]}"; then
+    git commit -q -m "docs: $ver ships the changelog section and the adoption rows" -- "${docs[@]}"
     git push -q origin HEAD:main
     step "committed and pushed as $(git rev-parse --short HEAD)"
-  else
-    step "## [$ver] is in place"
   fi
   head=$(git rev-parse HEAD)
   say "Upstream"
@@ -873,8 +888,9 @@ rehearse() {
   # Stand-ins for what a human writes, only in the rehearsal's own clones,
   # so the dry run shows what else would stop: the engine's dated section
   # (the release promotes [Unreleased]) and the app's section on this engine.
-  (cd "$work/jubarte" && promote_changelog "$ver" >/dev/null \
-    && git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -q -m "docs(changelog): $ver (rehearsal)" -- CHANGELOG.md \
+  (cd "$work/jubarte" && promote_changelog "$ver" >/dev/null && release_adoption_rows >/dev/null \
+    && docs=(CHANGELOG.md) && { [ ! -d docs/adoption ] || docs+=(docs/adoption); } \
+    && git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -q -m "docs(changelog): $ver (rehearsal)" -- "${docs[@]}" \
     && git push -q origin main)
   if [ -f "$work/jubarte/jubarte-app/CHANGELOG.md" ] \
      && ! grep -q "^## \[$ver\]" "$work/jubarte/jubarte-app/CHANGELOG.md"; then
