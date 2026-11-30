@@ -550,6 +550,16 @@ fn default_kern_size_and_ligatures(
     Some((w_val("kern"), w_val("sz"), ligatures))
 }
 
+/// Kern, size and ligatures, as the test rows give them.
+type RunTriple = (
+    Option<&'static str>,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+/// (revision, mode, Normal's live values, the redline's `w:rPrDefault`;
+/// `None` there = not asserted under `word`).
+type Row = (RevisionDefaults, CompareMode, RunTriple, Option<RunTriple>);
+
 /// A revision with no `w:rPrDefault` reads with Word's factory run defaults,
 /// kern 2 and standard contextual ligatures; an empty `w:rPrDefault` is the
 /// revision's own and brings neither. Where the redline writes them depends
@@ -565,16 +575,6 @@ fn default_kern_size_and_ligatures(
 ///   the same only where a reader fills the factory values in.
 ///
 /// Normal takes the revision's size in every row.
-/// Kern, size and ligatures, as the test rows give them.
-type RunTriple = (
-    Option<&'static str>,
-    Option<&'static str>,
-    Option<&'static str>,
-);
-/// (revision, mode, Normal's live values, the redline's `w:rPrDefault`;
-/// `None` there = not asserted under `word`).
-type Row = (RevisionDefaults, CompareMode, RunTriple, Option<RunTriple>);
-
 #[test]
 fn normal_takes_the_factory_run_defaults_where_the_revision_has_no_rpr_default() {
     let factory = Some((Some("2"), Some("24"), Some("standardContextual")));
