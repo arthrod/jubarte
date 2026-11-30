@@ -1828,9 +1828,6 @@ pub fn apply_plan(source: &[u8], plan: &EditPlan) -> Result<EditResult, EditErro
     prepared::prepare(source, plan, &PrepareOptions::default()).map(|p| p.result)
 }
 
-/// `update_fields` refreshes the clean copy the comparer reads. Under
-/// `existing_revisions: "keep"` the redline replays the edits instead, so a
-/// refreshed clean copy would no longer be the accepted redline.
 /// The plan's `date` is written as `w:date` on every change and comment it
 /// makes, so it must be the xsd:dateTime Word expects: the shape the CLI's
 /// `--datetime` and the recording bindings accept. A date alone is refused,
@@ -1844,6 +1841,9 @@ fn check_plan_date(plan: &EditPlan) -> Result<(), EditError> {
     }
 }
 
+/// `update_fields` refreshes the clean copy the comparer reads. Under
+/// `existing_revisions: "keep"` the redline replays the edits instead, so a
+/// refreshed clean copy would no longer be the accepted redline.
 fn check_update_fields(plan: &EditPlan) -> Result<(), EditError> {
     if plan.update_fields && plan.existing_revisions == ExistingRevisions::Keep {
         return Err(err(
