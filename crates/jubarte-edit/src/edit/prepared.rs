@@ -16,9 +16,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::{
     EditError, EditOutcome, EditPlan, EditResult, ExistingRevisions, OperationKind, Resolved,
-    StoryPart, Transaction, check_update_fields, comment_holds_kept_text, comment_text_of,
-    controls, enclose_deleted_paragraph_comment_references, lift_deletion_comments,
-    revision_counts, sections, tracked, whole,
+    StoryPart, Transaction, check_plan_date, check_update_fields, comment_holds_kept_text,
+    comment_text_of, controls, enclose_deleted_paragraph_comment_references,
+    lift_deletion_comments, revision_counts, sections, tracked, whole,
 };
 use crate::comparer::WmlComparerSettings;
 use crate::inspect::{body_paragraph_nodes, project_paragraph, source_sha256};
@@ -597,6 +597,7 @@ fn prepare_once(
 ) -> Result<PreparedEdit, Box<Failure>> {
     #[cfg(test)]
     tests::PREPARATIONS.with(|count| count.set(count.get() + 1));
+    check_plan_date(plan)?;
     check_update_fields(plan)?;
     let lowered = super::visible::lower(source, plan, options.syntax)?;
     let plan = lowered.as_ref().unwrap_or(plan);

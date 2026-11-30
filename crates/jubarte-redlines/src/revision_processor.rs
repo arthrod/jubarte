@@ -3305,6 +3305,18 @@ fn order_tc_pr(name: &XName) -> i32 {
     }
 }
 
+/// A copy of `node` with the deleted cells of any table inside it accepted;
+/// the transform hands back `node` itself when there are none, which the
+/// caller then copies.
+fn accept_deleted_cells_in_copy(dom: &mut Dom, node: NodeId) -> NodeId {
+    let transformed = accept_deleted_cells_transform(dom, node);
+    if transformed == node {
+        dom.clone_subtree(node)
+    } else {
+        transformed
+    }
+}
+
 /// A.7 — `AcceptDeletedCellsTransform` (:2674): inside each `w:tr`, group
 /// adjacent children by (deleted-cell?, anchor), where a cell is "deleted"
 /// when it carries `w:cellDel` OR the next `w:tc` after it does, and the
@@ -3340,7 +3352,12 @@ pub fn accept_deleted_cells_transform(dom: &mut Dom, node: NodeId) -> NodeId {
 
     let tc_name = W::tc();
     let cell_del = W::cell_del();
-    let has_cell_del = |dom: &Dom, e: NodeId| !dom.descendants(e, Some(&cell_del)).is_empty();
+    // A cell's own deletion mark sits in its own `w:tcPr` (CT_TcPr); a
+    // `w:cellDel` deeper down belongs to a nested table's cell (#166).
+    let has_cell_del = |dom: &Dom, e: NodeId| {
+        dom.element(e, &W::tc_pr())
+            .is_some_and(|p| dom.element(p, &cell_del).is_some())
+    };
 
     let children = dom.elements(node, None);
     // key: (is_deleted_cell_group, disambiguator)
@@ -3365,8 +3382,9 @@ pub fn accept_deleted_cells_transform(dom: &mut Dom, node: NodeId) -> NodeId {
     dom.copy_attributes(node, tr);
     for ((is_deleted, _anchor), group) in grouped {
         if !is_deleted {
+            // A kept cell can hold a nested table with deletions of its own.
             for e in group {
-                let c = dom.clone_subtree(e);
+                let c = accept_deleted_cells_in_copy(dom, e);
                 dom.add(tr, c);
             }
             continue;
@@ -3413,7 +3431,7 @@ pub fn accept_deleted_cells_transform(dom: &mut Dom, node: NodeId) -> NodeId {
             .filter(|&e| dom.name(e).as_ref() != Some(&tcpr_name))
             .collect();
         for e in body_kids {
-            let c = dom.clone_subtree(e);
+            let c = accept_deleted_cells_in_copy(dom, e);
             dom.add(new_tc, c);
         }
         dom.add(tr, new_tc);
@@ -3484,6 +3502,22 @@ fn wrapped_children(dom: &Dom, parent: NodeId, name: &XName) -> Vec<NodeId> {
     children
 }
 
+/// A `w:gridCol`'s width in twips. `w:w` is optional (`CT_TblGridCol`), and
+/// Word reads an absent one as 0; a universal measure (`1in`, `2.54cm`,
+/// `ST_TwipsMeasure`) is its twips; a value that is neither counts as 0 too,
+/// never a panic (#146, #176).
+fn grid_col_width(dom: &Dom, grid_col: NodeId) -> i64 {
+    let Some(value) = dom.attribute(grid_col, &W::w()) else {
+        return 0;
+    };
+    value
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .or_else(|| crate::util::universal_measure_twips(value).map(|t| t.round() as i64))
+        .unwrap_or(0)
+}
+
 /// A.8 — `FixWidths` (:1484): clone the table and rewrite each `w:tcW`'s
 /// `w:w` to the sum of the grid columns its cell spans (per the ORIGINAL
 /// table's `tblGrid`). FAITHFUL: cells without a `tcW` do not advance the
@@ -3493,11 +3527,7 @@ fn fix_widths(dom: &mut Dom, tbl: NodeId) -> NodeId {
         .elements(tbl, Some(&W::tbl_grid()))
         .into_iter()
         .flat_map(|g| dom.elements(g, Some(&W::grid_col())))
-        .map(|gc| {
-            dom.attribute(gc, &W::w())
-                .and_then(|v| v.parse().ok())
-                .expect("gridCol w:w must be an integer (C# casts)")
-        })
+        .map(|gc| grid_col_width(dom, gc))
         .collect();
     let new_tbl = dom.clone_subtree(tbl);
     for tr in wrapped_children(dom, new_tbl, &W::tr()) {
@@ -3716,23 +3746,29 @@ fn merge_adjacent_tables(dom: &mut Dom, node: NodeId, mode: TableMerge) -> NodeI
             }
             continue;
         }
-        // union of cumulative grid widths across the group, ascending
-        let mut rolled: Vec<i64> = Vec::new();
+        // union of cumulative grid widths across the group, ascending. A
+        // boundary keeps the most times any one member repeats it: a member's
+        // zero-width column (a bare `w:gridCol`) stays a column of the merged
+        // grid, so its cell keeps a column of its own (#176).
+        let mut boundaries: std::collections::BTreeMap<i64, usize> = Default::default();
         for &tbl in &group {
             let mut sum = 0i64;
+            let mut own: std::collections::BTreeMap<i64, usize> = Default::default();
             for g in dom.elements(tbl, Some(&W::tbl_grid())) {
                 for gc in dom.elements(g, Some(&W::grid_col())) {
-                    let v: i64 = dom
-                        .attribute(gc, &W::w())
-                        .and_then(|v| v.parse().ok())
-                        .expect("gridCol w:w must be an integer (C# casts)");
-                    sum += v;
-                    rolled.push(sum);
+                    sum = sum.saturating_add(grid_col_width(dom, gc));
+                    *own.entry(sum).or_default() += 1;
                 }
             }
+            for (boundary, count) in own {
+                let kept = boundaries.entry(boundary).or_default();
+                *kept = (*kept).max(count);
+            }
         }
-        rolled.sort_unstable();
-        rolled.dedup();
+        let rolled: Vec<i64> = boundaries
+            .into_iter()
+            .flat_map(|(boundary, count)| std::iter::repeat_n(boundary, count))
+            .collect();
 
         let new_table = dom.new_element(tbl_name.clone());
         for pr in dom.elements(group[0], Some(&W::tbl_pr())) {
@@ -3781,6 +3817,8 @@ fn merge_adjacent_tables(dom: &mut Dom, node: NodeId, mode: TableMerge) -> NodeI
                     dom.add(new_row, c);
                 }
                 let mut width_to_left = 0i64;
+                // The first grid column no earlier cell of the row holds.
+                let mut next_column = 0usize;
                 for tc in wrapped_children(dom, new_row, &W::tc()) {
                     let w: Option<i64> = dom
                         .element(tc, &W::tc_pr())
@@ -3795,11 +3833,17 @@ fn merge_adjacent_tables(dom: &mut Dom, node: NodeId, mode: TableMerge) -> NodeI
                         std::iter::once(0).chain(rolled.iter().copied()).collect();
                     let start = rolled_pairs.iter().position(|&gv| gv >= cell_start);
                     let Some(start_idx) = start else { continue };
+                    // A cell never starts in a column an earlier one holds
+                    // (a zero-width cell's start equals the next cell's).
+                    let start_idx = start_idx.max(next_column).min(rolled_pairs.len() - 1);
                     let start_value = rolled_pairs[start_idx];
-                    let grids_required = rolled_pairs[start_idx..]
+                    // Every cell spans at least one column: never gridSpan 0.
+                    let grids_required = (rolled_pairs[start_idx..]
                         .iter()
                         .take_while(|&&gv| gv - start_value < w)
-                        .count() as i64;
+                        .count() as i64)
+                        .max(1);
+                    next_column = start_idx + grids_required as usize;
 
                     let mut tcpr_kids: Vec<NodeId> = Vec::new();
                     let props: Vec<NodeId> = dom
@@ -4838,6 +4882,49 @@ mod revision_boundary_coverage_tests {
         assert_eq!(dom.value(result), "ABCDseparatorcleanclean");
     }
 
+    // #146, #176: `w:w` is optional on `CT_TblGridCol`, and real documents
+    // write `<w:gridCol/>`. An absent width counts as 0 (Word's reading); a
+    // universal measure (`ST_TwipsMeasure`) counts as its twips. Neither panics.
+    #[test]
+    fn a_grid_column_without_a_width_counts_as_zero_and_never_panics() {
+        let a = table(
+            "",
+            &[1000, 2000],
+            "<w:trPr><w:ins w:id='7'/></w:trPr>",
+            &(cell("A", "<w:tcW w:w='9'/>") + &cell("B", "<w:tcW w:w='8'/>")),
+        )
+        .replacen("<w:gridCol w:w='2000'/>", "<w:gridCol/>", 1);
+        let b = table(
+            "",
+            &[1500, 1500],
+            "",
+            &(cell("C", "<w:tcW w:w='7'/>") + &cell("D", "<w:tcW w:w='6'/>")),
+        )
+        .replacen("<w:gridCol w:w='1500'/>", "<w:gridCol w:w='1in'/>", 1);
+        let (mut dom, root) = parse(&(a + &b));
+        let result = merge_adjacent_tables_transform(&mut dom, root);
+        let merged = dom.elements(result, Some(&W::tbl()))[0];
+        // Cumulative widths: A 1000, 1000 (the bare column); B 1440, 2940.
+        // The bare column stays a zero-width column of the merged grid, so
+        // A's zero-width cell B holds a column of its own (never gridSpan 0).
+        assert_eq!(widths(&dom, merged), ["1000", "0", "440", "1500"]);
+        let spans: Vec<Option<String>> = dom
+            .descendants(merged, Some(&W::grid_span()))
+            .into_iter()
+            .map(|g| dom.attribute(g, &W::val()).map(str::to_string))
+            .collect();
+        assert!(!spans.contains(&Some("0".to_string())), "{spans:?}");
+        assert_eq!(dom.value(result), "ABCD");
+        let source = dom.elements(root, Some(&W::tbl()))[0];
+        let fixed = fix_widths(&mut dom, source);
+        let row = dom.element(fixed, &W::tr()).unwrap();
+        let first = dom.elements(row, Some(&W::tc()))[0];
+        let width = dom
+            .element(dom.element(first, &W::tc_pr()).unwrap(), &W::tc_w())
+            .and_then(|w| dom.attribute(w, &W::w()));
+        assert_eq!(width, Some("1000"));
+    }
+
     #[test]
     fn fix_widths_clamps_spans_and_leaves_widthless_cells_out_of_cursor() {
         let cells = cell("no-width", "<w:shd w:fill='ABABAB'/>")
@@ -4983,6 +5070,56 @@ mod revision_boundary_coverage_tests {
         ] {
             let (mut dom, root) = parse(&body);
             assert_eq!(merge_adjacent_tables_like_word(&mut dom, root), root);
+        }
+    }
+
+    // #166: a nested table's `w:cellDel` is that inner cell's, not the
+    // enclosing cell's. Accept All keeps the outer cell and its text and
+    // accepts the deletion inside the nested table.
+    #[test]
+    fn a_nested_tables_deleted_cell_is_accepted_inside_it_not_in_the_outer_cell() {
+        let inner = table(
+            "",
+            &[100, 100, 100],
+            "",
+            &(cell("a", "<w:tcW w:w='100'/>")
+                + &cell("b-gone", "<w:tcW w:w='100'/><w:cellDel/>")
+                + &cell("c", "<w:tcW w:w='100'/>")),
+        );
+        let outer_cell = format!(
+            "<w:tc><w:tcPr><w:tcW w:w='300'/></w:tcPr>{}{inner}<w:p/></w:tc>",
+            paragraph("keep outer")
+        );
+        for (cells, outer_count) in [
+            (outer_cell.clone(), 1),
+            (cell("first", "<w:tcW w:w='300'/>") + &outer_cell, 2),
+        ] {
+            let (mut dom, root) = parse(&table("", &[300, 300], "", &cells));
+            let result = accept_deleted_cells_transform(&mut dom, root);
+            let outer = dom.element(result, &W::tbl()).unwrap();
+            let row = dom.element(outer, &W::tr()).unwrap();
+            assert_eq!(
+                dom.elements(row, Some(&W::tc())).len(),
+                outer_count,
+                "{}",
+                dom.serialize_element(result)
+            );
+            assert!(
+                dom.value(result).contains("keep outer"),
+                "{}",
+                dom.value(result)
+            );
+            assert!(
+                !dom.value(result).contains("b-gone"),
+                "{}",
+                dom.value(result)
+            );
+            assert!(dom.descendants(result, Some(&W::cell_del())).is_empty());
+            let nested = dom.descendants(row, Some(&W::tbl()))[0];
+            let inner_row = dom.element(nested, &W::tr()).unwrap();
+            let inner_cells = dom.elements(inner_row, Some(&W::tc()));
+            assert_eq!(inner_cells.len(), 2);
+            assert_eq!(span(&dom, inner_cells[0]), Some("2".into()));
         }
     }
 
