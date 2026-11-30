@@ -587,6 +587,7 @@ jobs:
           scripts/test_skill_release_workflow.py scripts/test_sync_skill.py
           scripts/test_pin_marketplace.py scripts/test_publish_crates.py
           scripts/test_deny_build_pins.py scripts/test_mcp_inventory.py
+          scripts/test_check_no_network.py
       - run: python3 scripts/test_docs_workflow.py
       - run: python3 scripts/test_codeql_config.py
       - run: python3 scripts/test_ci_runners.py
@@ -633,7 +634,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      - run: node --test scripts/bump-version.test.mjs
+      - run: node --test scripts/bump-version.test.mjs scripts/bump-skill-version.test.mjs
       - run: python3 scripts/test_npm_prepublish_check.py
       - run: python3 scripts/test_fetch_fixtures.py
       - run: python3 scripts/test_check_dco.py

@@ -133,3 +133,16 @@ def test_skill_runners_come_from_the_target_table_and_match_the_binary_builds():
         assert row['runner'], name
         if row['rust'] in builds:
             assert builds[row['rust']] == row['runner'], (name, builds[row['rust']])
+
+
+def test_every_script_test_runs_in_ci_and_every_python_one_is_type_checked():
+    # CodeRabbit pre-merge checks on #287 and #291: a test no workflow runs
+    # guards nothing. Each scripts/*.test.mjs runs under `node --test`, and
+    # the Python tests of the skill stack's no-network gate are type-checked.
+    ci = (ROOT / '.github/workflows/ci.yml').read_text()
+    for test in sorted((ROOT / 'scripts').glob('*.test.mjs')):
+        assert re.search(rf'node --test [^\n]*scripts/{re.escape(test.name)}', ci), test.name
+    checked = ci[ci.index('pyrefly check'):]
+    checked = checked[:checked.index('\n      - ')]
+    for name in ('check_no_network.py', 'test_check_no_network.py'):
+        assert f'scripts/{name}' in checked, name
