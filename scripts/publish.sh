@@ -574,6 +574,9 @@ rehearse() {
   release_tree "$work" "$ROOT"
   say "release.sh $ver --dry-run"
   [ -f "$file" ] || die "no notes file → scripts/publish.sh --init-notes $ver"
+  # A dry run publishes nothing, so a new crate's token is not needed yet;
+  # readiness above already reported it.
+  NEW_CRATES=""
   run_release "$ver" "$work/jubarte" "$file" --dry-run "$@"
   say "App Store — what a release runs"
   step "build:  ENGINE_SRC=$UPSTREAM_URL jubarte-app/scripts/build-release-app.sh v$ver ${JUBARTE_APP_BUILD:-$HOME/Library/Caches/jubarte-release/app-v$ver}"
