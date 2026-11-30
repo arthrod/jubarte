@@ -93,3 +93,76 @@ fn math_revision_marks_go_inside_runs() {
         "expected ctrlPr revision mark"
     );
 }
+
+/// #177's probe: prose replaced by inline math, a table and a blank
+/// paragraph. Word's own Compare of this pair (Word for Mac, 2026-11-30)
+/// writes `<m:r><w:ins …><w:rPr>…</w:rPr><m:t>x</m:t></w:ins></m:r>`, the
+/// shape OpenXmlValidator reports as `Sch_InvalidElementContentExpectingComplex`;
+/// Word opens jubarte's redline of it without repair in both modes, and its
+/// Accept All and Reject All give B and A. So the shape stays, in both
+/// modes, and neither `jubarte validate` nor the settled views object.
+#[test]
+fn inserted_inline_math_before_a_table_keeps_words_marks_and_settles() {
+    use crate::common::docx::{docx, part_string};
+    use crate::common::validity::assert_word_valid_package;
+    use jubarte::comparer::{CompareMode, WmlComparerSettings};
+    use jubarte::document_comparer::{
+        accept_revisions, compare_documents_with_settings, reject_revisions,
+    };
+    const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+    let p = |t: &str| format!("<w:p><w:r><w:t>{t}</w:t></w:r></w:p>");
+    let a = docx(&(p("Kept heading") + &p("Old prose sentence.")));
+    let b = docx(&format!(
+        r#"{}<w:p><m:oMath xmlns:m="{M}"><m:r><m:t>x=5</m:t></m:r></m:oMath></w:p><w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p/>"#,
+        p("Kept heading")
+    ));
+    let text = |pkg: &[u8]| -> String {
+        let xml = part_string(pkg, "word/document.xml").unwrap();
+        let mut out = String::new();
+        for piece in xml.split('<').skip(1) {
+            let (tag, rest) = piece.split_once('>').unwrap_or((piece, ""));
+            if tag.starts_with("w:t") && !tag.starts_with("w:tbl") && !tag.starts_with("w:tc")
+                || tag.starts_with("m:t") && !tag.starts_with("m:type")
+                || tag.starts_with("w:delText")
+            {
+                out.push_str(rest);
+            } else if tag == "/w:p" {
+                out.push('|');
+            }
+        }
+        out
+    };
+    // A `w:ins` element, with or without attributes, that directly wraps an
+    // `m:r`: the run-level shape Word does not write around math runs.
+    let ins_wraps_math_run = |xml: &str| {
+        xml.match_indices("<w:ins").any(|(at, _)| {
+            let tag = &xml[at + "<w:ins".len()..];
+            let Some(end) = tag.find('>') else {
+                return false;
+            };
+            (tag.starts_with('>') || tag.starts_with(' '))
+                && !tag[..end].ends_with('/')
+                && (tag[end + 1..].starts_with("<m:r>") || tag[end + 1..].starts_with("<m:r "))
+        })
+    };
+    assert!(ins_wraps_math_run("<w:ins><m:r>"));
+    assert!(ins_wraps_math_run(r#"<w:ins w:id="1" w:author="a"><m:r>"#));
+    assert!(!ins_wraps_math_run(
+        r#"<m:r><w:ins w:id="1" w:author="a"/><m:t>"#
+    ));
+    assert!(!ins_wraps_math_run(r#"<w:ins w:id="1"><m:rPr>"#));
+    assert_eq!(text(&a), "Kept heading|Old prose sentence.|");
+    assert_eq!(text(&b), "Kept heading|x=5|Cell|");
+    for mode in [CompareMode::Word, CompareMode::WordWindows] {
+        let redline =
+            compare_documents_with_settings(&a, &b, &WmlComparerSettings::new(mode)).unwrap();
+        assert_word_valid_package(&redline);
+        let xml = part_string(&redline, "word/document.xml").unwrap();
+        assert!(xml.contains("<m:r><w:ins "), "{mode:?}: {xml}");
+        assert!(!ins_wraps_math_run(&xml), "{mode:?}: {xml}");
+        let accepted = accept_revisions(&redline).unwrap();
+        let rejected = reject_revisions(&redline).unwrap();
+        assert_eq!(text(&accepted), text(&b), "{mode:?} accept");
+        assert_eq!(text(&rejected), text(&a), "{mode:?} reject");
+    }
+}

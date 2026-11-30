@@ -880,9 +880,9 @@ pub fn fix_up_revision_ids_with_set(
     for &root in roots {
         for d in dom.descendants(root, None) {
             let Some(n) = dom.name(d) else { continue };
-            // A `*RangeEnd` pairs with its start's id; the validator does not
-            // require the end's id to be unique, but Word pairs them, so it
-            // is renumbered with the start.
+            // A `*RangeEnd` pairs with its start's id, before or after it;
+            // the validator does not require the end's id to be unique, but
+            // Word pairs them, so it is renumbered with the start.
             let is_end = is_revision_range_end(&n);
             if carrier(&n) || carried_range_end(&n, carrier) {
                 if is_end {
@@ -896,16 +896,19 @@ pub fn fix_up_revision_ids_with_set(
             }
         }
     }
-    let mut old_to_new: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
+    // Old id (by range family) -> the new id, and whether only an end has
+    // been met so far: the start that follows takes that end's id.
+    let mut old_to_new: std::collections::HashMap<String, (u32, bool)> =
+        std::collections::HashMap::new();
     let mut next_id = 1u32;
     if let Some(ids) = ids.as_mut() {
         for &id in &reserved {
             ids.reserve(u64::from(id));
         }
     }
-    let mut alloc = |old_to_new: &mut std::collections::HashMap<String, u32>,
+    let mut alloc = |old_to_new: &mut std::collections::HashMap<String, (u32, bool)>,
                      old: &str,
-                     remember: bool|
+                     remember: Option<bool>|
      -> u32 {
         let v = if let Some(ids) = ids.as_mut() {
             u32::try_from(ids.allocate()).expect("revision ids stay in u32")
@@ -918,8 +921,8 @@ pub fn fix_up_revision_ids_with_set(
             reserved.insert(v); // don't reassign within this pass either
             v
         };
-        if remember {
-            old_to_new.insert(old.to_string(), v);
+        if let Some(end_only) = remember {
+            old_to_new.insert(old.to_string(), (v, end_only));
         }
         v
     };
@@ -935,15 +938,26 @@ pub fn fix_up_revision_ids_with_set(
             .parse::<u64>()
             .map_or_else(|_| raw.to_string(), |v| v.to_string());
         let old = format!("{}#{number}", range_family(&n).unwrap_or_default());
+        // An end reuses the id its family's start (or an earlier end) took.
+        // An end met first allocates and waits: the next start of its
+        // family takes that id instead of a fresh one, so a pair Word reads
+        // end first is not split (#191). A later start allocates afresh, as
+        // overlapping endpoints always have.
         let new_id = if ends.contains(&rev) {
             match old_to_new.get(&old) {
-                Some(&v) => v,
-                None => alloc(&mut old_to_new, &old, true),
+                Some(&(v, _)) => v,
+                None => alloc(&mut old_to_new, &old, Some(true)),
             }
         } else if is_revision_range_start(&n) {
-            alloc(&mut old_to_new, &old, true)
+            match old_to_new.get_mut(&old) {
+                Some((v, end_only @ true)) => {
+                    *end_only = false;
+                    *v
+                }
+                _ => alloc(&mut old_to_new, &old, Some(false)),
+            }
         } else {
-            alloc(&mut old_to_new, &old, false)
+            alloc(&mut old_to_new, &old, None)
         };
         dom.set_attribute_value(rev, &W::id(), Some(&new_id.to_string()));
     }
