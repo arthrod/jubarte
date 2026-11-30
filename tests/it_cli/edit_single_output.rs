@@ -2956,6 +2956,41 @@ fn in_place_accept_rechecks_the_source_before_replacing() {
     assert!(!err.contains("in place"), "{err}");
 }
 
+/// #331: an `--in-place` symlink bounced after staging cannot make the
+/// publication replace a file other than the one whose bytes were read.
+/// The link is pointed at a decoy holding the read bytes, and a victim is
+/// moved under the name the commit replaces: the recheck must hash the
+/// entry the commit replaces, not whatever the pathname names now.
+#[cfg(unix)]
+#[test]
+fn in_place_refuses_a_symlink_bounced_after_staging() {
+    use std::os::unix::fs::symlink;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    letter(dir);
+    let read = std::fs::read(dir.join("a.docx")).unwrap();
+    std::fs::rename(dir.join("a.docx"), dir.join("real.docx")).unwrap();
+    symlink("real.docx", dir.join("a.docx")).unwrap();
+    let victim = docx(&para("A file the caller never named."));
+    std::fs::write(dir.join("victim.docx"), &victim).unwrap();
+    let mut bounced = false;
+    let out = publication_hook(dir, &hook_args(&["--in-place"]), |phase, _| {
+        if phase == "staged" {
+            std::fs::write(dir.join("decoy.docx"), &read).unwrap();
+            std::fs::remove_file(dir.join("a.docx")).unwrap();
+            symlink("decoy.docx", dir.join("a.docx")).unwrap();
+            std::fs::rename(dir.join("victim.docx"), dir.join("real.docx")).unwrap();
+            bounced = true;
+        }
+    });
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(bounced, "the bounce ran");
+    assert_eq!(out.status.code(), Some(3), "{err}");
+    assert!(err.contains("SOURCE_CHANGED:"), "{err}");
+    assert_eq!(std::fs::read(dir.join("real.docx")).unwrap(), victim);
+    assert_eq!(std::fs::read(dir.join("decoy.docx")).unwrap(), read);
+}
+
 /// #1888: `--in-place` replaces the symlink's target and keeps its mode.
 #[cfg(unix)]
 #[test]

@@ -909,6 +909,45 @@ impl StagedFile {
         Ok(staged)
     }
 
+    /// The bytes of the entry this commit replaces, read through the held
+    /// parent without following a symlink; `None` when no entry is there.
+    /// A caller that replaces a file it read (`--in-place`) compares them
+    /// with what it read: a path bounced after staging cannot then redirect
+    /// the commit onto a file nobody read (#331).
+    ///
+    /// # Errors
+    /// The entry is not a regular file, or reading it fails.
+    pub fn replaced_bytes(&self) -> io::Result<Option<Vec<u8>>> {
+        let name = Path::new(&self.target);
+        let not_regular = || {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the entry the commit replaces is not a regular file",
+            )
+        };
+        match self.parent.symlink_metadata(name) {
+            Ok(metadata) if metadata.is_file() => (),
+            Ok(_) => return Err(not_regular()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        }
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NONBLOCK);
+        }
+        options._cap_fs_ext_follow(cap_primitives::fs::FollowSymlinks::No);
+        let mut file = self.parent.open_with(name, &options)?;
+        if !file.metadata()?.is_file() {
+            return Err(not_regular());
+        }
+        let mut bytes = Vec::new();
+        io::Read::read_to_end(&mut file, &mut bytes)?;
+        Ok(Some(bytes))
+    }
+
     /// Install the verified bytes, then acknowledge parent-directory durability.
     /// A durability error names the output that has already committed.
     pub fn commit(mut self) -> Result<PublishReport, PublishError> {
@@ -2490,5 +2529,32 @@ mod tests {
         assert!(error.committed.is_empty(), "{error}");
         assert!(!temp.path().join("real/x").exists());
         assert_no_partials(temp.path());
+    }
+
+    /// #331: `replaced_bytes` reads the entry the commit replaces through the
+    /// held parent: the current bytes, `None` once it is gone, and a refusal
+    /// once a symlink stands there, whatever the path names.
+    #[cfg(unix)]
+    #[test]
+    fn replaced_bytes_reads_the_entry_the_commit_replaces() {
+        let temp = tempfile::tempdir().unwrap();
+        let target = temp.path().join("doc.docx");
+        std::fs::write(&target, b"read").unwrap();
+        let staged = StagedFile::prepare(&target, b"new", true).unwrap();
+        assert_eq!(
+            staged.replaced_bytes().unwrap().as_deref(),
+            Some(&b"read"[..])
+        );
+        std::fs::write(&target, b"swapped").unwrap();
+        assert_eq!(
+            staged.replaced_bytes().unwrap().as_deref(),
+            Some(&b"swapped"[..])
+        );
+        std::fs::remove_file(&target).unwrap();
+        assert_eq!(staged.replaced_bytes().unwrap(), None);
+        std::fs::write(temp.path().join("other"), b"read").unwrap();
+        std::os::unix::fs::symlink("other", &target).unwrap();
+        let error = staged.replaced_bytes().unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
     }
 }

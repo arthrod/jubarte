@@ -397,6 +397,7 @@ fn write_output(out: &Output<'_>, produced: Produced<'_>) -> Result<(), ConvertF
                         replace_through: &|candidate| candidate == path,
                         alias: &|_| Ok(()),
                         source: &|| recheck_source_sha256(&path, &expected),
+                        replaced: &|path, current| replaced_matches(path, current, &expected),
                     },
                 )?;
             } else {
@@ -1979,6 +1980,23 @@ fn recheck_source_sha256(file: &Path, expected: &str) -> Result<(), (u8, String)
     Ok(())
 }
 
+/// `--in-place` replaces only the bytes it read: the entry the commit
+/// replaces must still hash to `expected`. The pathname may name another
+/// file by now (a bounced symlink or parent), so this reads the entry the
+/// staged file holds, not the path (#331).
+fn replaced_matches(path: &Path, current: Option<&[u8]>, expected: &str) -> Refused {
+    if current.is_some_and(|bytes| jubarte::inspect::source_sha256(bytes) == expected) {
+        return Ok(());
+    }
+    Err((
+        EXIT_PLAN_REFUSED,
+        format!(
+            "SOURCE_CHANGED: the file '{}' leads to is not the one read; nothing was published",
+            slash_path(path)
+        ),
+    ))
+}
+
 /// The file `--in-place` replaces. A symlink's target is that file, so the
 /// link stays and the target keeps its mode. Any other path is itself.
 fn in_place_target(path: &Path) -> Result<PathBuf, (u8, String)> {
@@ -2093,6 +2111,10 @@ struct Recheck<'a> {
     alias: &'a dyn Fn(&Path) -> Refused,
     /// Refuse when the source changed since it was read.
     source: &'a dyn Fn() -> Refused,
+    /// For the path `replace_through` names: refuse unless the bytes of the
+    /// entry the commit replaces, read through the staged parent, are the
+    /// bytes the command read (#331).
+    replaced: &'a dyn Fn(&Path, Option<&[u8]>) -> Refused,
 }
 
 /// A publication check: `Err` carries the exit status and the message.
@@ -2146,6 +2168,12 @@ fn publish_files(
             // still checked, and it is committed last.
             if committed.is_empty() || (recheck.replace_through)(&path) {
                 (recheck.source)()?;
+            }
+            if (recheck.replace_through)(&path) {
+                let current = held
+                    .replaced_bytes()
+                    .map_err(|e| (1, format!("rechecking {}: {e}", path.display())))?;
+                (recheck.replaced)(&path, current.as_deref())?;
             }
             publication_test_hook("checked").map_err(|e| (1, e))?;
             if let Err(error) = report_publication(held.commit(), &mut std::io::stderr().lock()) {
@@ -2615,6 +2643,9 @@ fn write_edited(
             replace_through: &|output| job.in_place && output == job.file,
             alias: &|path| refuse_edit_output_alias(job, path),
             source: &|| recheck_edit_source(job.file, source),
+            replaced: &|path, current| {
+                replaced_matches(path, current, &jubarte::inspect::source_sha256(source))
+            },
         },
     )?;
     let failed = failed.map(|f| (f.path.as_path(), f.notes.as_slice()));
