@@ -1743,13 +1743,16 @@ release_from_artifacts() {
   local run_id=$1 a missing=""
   rm -rf dist/release dist/release-art
   mkdir -p dist/release
-  # The run's sdist artifact is the one publish-pypi uploads: the release
-  # takes it as is, never a second maturin build with other bytes.
-  gh run download "$run_id" -D dist/release-art -R jandira-tech/jubarte
-  # The raw skill-<target> uploads carry the same names as the gate's
-  # checked copies (skill-checked), without their hashes: only the checked
-  # set may reach the flat folder, or one would overwrite the other.
-  find dist/release-art -mindepth 1 -maxdepth 1 -type d -name 'skill-*' ! -name skill-checked -exec rm -rf {} +
+  # Only the artifacts the release job ships, each in its own folder: the
+  # sign job's archives (never the unsigned jubarte-* builds, which
+  # signed-era binaries refuse), the wheels, the sdist (the one
+  # publish-pypi uploads, never a second maturin build with other bytes)
+  # and the skill gate's checked copies (never the raw skill-<target>
+  # uploads of the same names). zipsign-tool and the rest stay out.
+  gh run download "$run_id" -D dist/release-art -R jandira-tech/jubarte \
+    -n signed-archives -n skill-checked -p 'wheel-*' -p 'sdist-*'
+  [ -d dist/release-art/signed-archives ] \
+    || die "release.yml run $run_id has no signed-archives artifact (its sign job did not finish) — no GitHub release was created; approve or rerun the sign job on $TAG, then rerun this script"
   find dist/release-art -type f -exec mv {} dist/release/ \;
   rm -rf dist/release-art
   # A run that lost a wheel job (or the sdist) never becomes a public

@@ -2490,29 +2490,53 @@ class BuildProvenance(unittest.TestCase):
         self.assertNotRegex(s12, r'check "[^"]*"\s+"?(eventually )?gh_attested')
 
 
-# stub gh for the fallback release: the run's artifacts, and the notes the
-# release is created with (copied to $NOTES_OUT).
+# stub gh for the fallback release: the run's artifacts, each in its own
+# folder as `gh run download` writes them when it fetches more than one
+# (only those its -n names and -p patterns select; every one without
+# either), and the notes the release is created with (copied to
+# $NOTES_OUT) and its asset list (to $CREATE_OUT). $NO_SIGNED drops the
+# sign job's artifact, as a rejected signing deployment does.
 GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
   "run download")
-    mkdir -p dist/release-art/x
+    names=(); pats=(); dir=.
+    while [ $# -gt 0 ]; do
+      case "$1" in -n) names+=("$2"); shift ;; -p) pats+=("$2"); shift ;; -D) dir=$2; shift ;; esac
+      shift
+    done
+    want() {
+      local x
+      [ "${#names[@]}" -eq 0 ] && [ "${#pats[@]}" -eq 0 ] && return 0
+      for x in ${names[@]+"${names[@]}"}; do [ "$1" = "$x" ] && return 0; done
+      for x in ${pats[@]+"${pats[@]}"}; do [[ "$1" == $x ]] && return 0; done
+      return 1
+    }
+    art() { want "$1" || return 1; mkdir -p "$dir/$1"; }
     for t in macosx_10_12_x86_64 macosx_11_0_arm64 manylinux_2_28_x86_64 \
              manylinux_2_28_aarch64 musllinux_1_2_x86_64 musllinux_1_2_aarch64 win_amd64; do
-      : > "dist/release-art/x/jubarte_docx-9.9.9-cp310-abi3-$t.whl"
+      ! art "wheel-9.9.9-$t" || : > "$dir/wheel-9.9.9-$t/jubarte_docx-9.9.9-cp310-abi3-$t.whl"
     done
-    : > dist/release-art/x/jubarte_docx-9.9.9.tar.gz
-    : > dist/release-art/x/jubarte_redlines-9.9.9-py3-none-any.whl
-    : > dist/release-art/x/jubarte_redlines-9.9.9.tar.gz
-    for a in linux-x86_64 linux-aarch64 linux-musl-x86_64 linux-musl-aarch64 macos-x86_64 macos-aarch64; do
-      : > "dist/release-art/x/jubarte-9.9.9-$a.tar.gz"
+    if art wheel-9.9.9-compat; then : > "$dir/wheel-9.9.9-compat/jubarte_redlines-9.9.9-py3-none-any.whl"; fi
+    if art sdist-9.9.9; then
+      : > "$dir/sdist-9.9.9/jubarte_docx-9.9.9.tar.gz"
+      : > "$dir/sdist-9.9.9/jubarte_redlines-9.9.9.tar.gz"
+    fi
+    for a in linux-x86_64 linux-aarch64 linux-musl-x86_64 linux-musl-aarch64 macos-x86_64 macos-aarch64 windows-x86_64; do
+      ext=tar.gz; [ "$a" = windows-x86_64 ] && ext=zip
+      ! art "jubarte-9.9.9-$a" || echo unsigned > "$dir/jubarte-9.9.9-$a/jubarte-9.9.9-$a.$ext"
+      if [ -z "${NO_SIGNED:-}" ] && art signed-archives; then
+        echo signed > "$dir/signed-archives/jubarte-9.9.9-$a.$ext"
+      fi
     done
-    : > dist/release-art/x/jubarte-9.9.9-windows-x86_64.zip
+    if art zipsign-tool; then echo tool > "$dir/zipsign-tool/zipsign"; fi
     # The skill jobs' artifacts: each raw skill-<target> upload, and the
     # gate's skill-checked folder with the hashed metadata (release.yml).
-    mkdir -p dist/release-art/skill-linux-x86_64 dist/release-art/skill-checked
-    echo raw > dist/release-art/skill-linux-x86_64/jubarte-skill-9.9.9-linux-x86_64.zip
-    echo checked > dist/release-art/skill-checked/jubarte-skill-9.9.9-linux-x86_64.zip
-    echo '{}' > dist/release-art/skill-checked/marketplace.json ;;
+    if art skill-linux-x86_64; then echo raw > "$dir/skill-linux-x86_64/jubarte-skill-9.9.9-linux-x86_64.zip"; fi
+    if art skill-checked; then
+      echo checked > "$dir/skill-checked/jubarte-skill-9.9.9-linux-x86_64.zip"
+      echo '{}' > "$dir/skill-checked/marketplace.json"
+    fi ;;
   "release create")
+    printf '%s\n' "$@" > "${CREATE_OUT:-/dev/null}"
     while [ $# -gt 0 ]; do
       [ "$1" = --notes-file ] && cp "$2" "$NOTES_OUT"
       shift
@@ -2576,6 +2600,52 @@ class FallbackSkillGate(unittest.TestCase):
         args, *contents = seen.read_text().splitlines()
         self.assertEqual(args, "dist/release --version 9.9.9")
         self.assertEqual(contents, ["checked"])
+
+
+class FallbackSignedArchives(unittest.TestCase):
+    """Review of #328 (CodeRabbit): a release made from run artifacts ships
+    the sign job's archives and nothing else from the run's builds. The raw
+    `jubarte-*` archives and the `zipsign-tool` binary never reach it, and
+    a run whose signing never finished is not released from here."""
+
+    def run_fallback(self, **env: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-signed-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "bin").mkdir()
+        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
+        (tmp / "bin" / "gh").chmod(0o755)
+        (tmp / "scripts").mkdir()
+        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
+        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
+        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
+        notes, created = tmp / "notes.md", tmp / "created.txt"
+        script = (
+            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
+            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
+            f'{shell_functions("release_from_artifacts")}\nrelease_from_artifacts 42\n'
+        )
+        r = subprocess.run(["bash", "-c", script], cwd=tmp,
+                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
+                                    NOTES_OUT=str(notes), CREATE_OUT=str(created), **env),
+                           capture_output=True, text=True, timeout=60)
+        return r, tmp, created
+
+    def test_the_fallback_ships_the_signed_archives_and_not_the_signing_tool(self) -> None:
+        r, tmp, created = self.run_fallback()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        assets = [Path(a).name for a in created.read_text().splitlines() if a.startswith("dist/release/")]
+        self.assertNotIn("zipsign", assets)
+        self.assertIn("jubarte-9.9.9-linux-x86_64.tar.gz", assets)
+        for a in Path(tmp / "dist" / "release").glob("jubarte-9.9.9-*"):
+            self.assertEqual(a.read_text(), "signed\n", a.name)
+        self.assertNotIn("zipsign", (tmp / "dist" / "release" / "SHA256SUMS.txt").read_text())
+
+    def test_a_run_without_signed_archives_is_not_released_from_here(self) -> None:
+        r, _, created = self.run_fallback(NO_SIGNED="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("signed-archives", r.stderr)
+        self.assertIn("no GitHub release was created", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
 
 
 class FallbackProvenance(unittest.TestCase):

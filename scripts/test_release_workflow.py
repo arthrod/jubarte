@@ -436,7 +436,12 @@ class Provenance(unittest.TestCase):
         # are taken over the sign job's output, never the unsigned builds.
         self.assertIn("sign", self.job["needs"])
         i = step_index(self.job, lambda s: s.get("uses", "").startswith("actions/attest@"))
-        signed = step_index(self.job, lambda s: (s.get("with") or {}).get("name") == SIGNED_ARTIFACT)
+        signed = step_index(
+            self.job,
+            lambda s: s.get("uses", "").startswith("actions/download-artifact@")
+            and (s.get("with") or {}).get("name") == SIGNED_ARTIFACT
+            and str((s.get("with") or {}).get("path", "")).rstrip("/") == "dist",
+        )
         self.assertLess(signed, self.named("Checksums"))
         self.assertLess(self.named("Checksums"), i)
         self.assertLess(i, self.named("Publish release"))
@@ -457,12 +462,48 @@ BUILDS = re.compile(
 GITHUB_OWN_ACTIONS = ("actions/checkout@", "actions/download-artifact@", "actions/upload-artifact@")
 
 
+# What the release job may download into dist/, the folder it checksums,
+# attests and publishes whole: the sign job's archives, the wheels and the
+# sdist, each selected by exactly this name or pattern.
+RELEASE_DIST_DOWNLOADS = {("name", SIGNED_ARTIFACT), ("pattern", "wheel-*"), ("pattern", "sdist-*")}
+
+
+def release_download_problems(job: dict) -> list[str]:
+    """Each actions/download-artifact step that could put anything but
+    RELEASE_DIST_DOWNLOADS into dist/, and each of those it lacks."""
+    problems, seen = [], set()
+    for s in job["steps"]:
+        if not s.get("uses", "").startswith("actions/download-artifact@"):
+            continue
+        w = s.get("with") or {}
+        sel = ("name", w["name"]) if "name" in w else ("pattern", w["pattern"]) if "pattern" in w else None
+        if sel is None:
+            problems.append(f"downloads every artifact into {w.get('path', '.')}")
+        elif str(w.get("path", "")).rstrip("/") == "dist":
+            if sel in RELEASE_DIST_DOWNLOADS:
+                seen.add(sel)
+            else:
+                problems.append(f"downloads {sel[0]} {sel[1]} into dist")
+    problems += [f"never downloads {k} {v} into dist" for k, v in sorted(RELEASE_DIST_DOWNLOADS - seen)]
+    return problems
+
+
 def reads_a_secret(job: dict) -> bool:
     """A job that can see any secret but the per-run GITHUB_TOKEN."""
     # `secrets` in any other form counts: `toJSON(secrets)`, `secrets[...]`,
     # and a reusable workflow's `secrets: inherit` all hand over every secret.
     text = yaml.safe_dump(job)
     return re.search(r"\bsecrets\b(?!\.GITHUB_TOKEN\b)", text) is not None
+
+
+def referenced_scripts(job: dict) -> list[str]:
+    """The repository's scripts/*.sh files that a job's `run:` steps name."""
+    return sorted(set(re.findall(r"\bscripts/[\w./-]+\.sh\b", runs(job))))
+
+
+def runs_and_scripts(job: dict) -> str:
+    """A job's `run:` text followed by the text of every script it names."""
+    return "\n".join([runs(job)] + [(HERE.parent / n).read_text(encoding="utf-8") for n in referenced_scripts(job)])
 
 
 def all_workflows() -> dict[str, dict]:
@@ -514,13 +555,36 @@ class Signing(unittest.TestCase):
                 self.assertTrue(uses.startswith(GITHUB_OWN_ACTIONS), uses)
 
     def test_no_job_that_can_see_a_secret_builds_anything(self) -> None:
-        # Job, not step: steps share the machine and its processes.
+        # Job, not step: steps share the machine and its processes. The
+        # scripts a job runs count as its own text (review of #328).
         for name, job in self.jobs.items():
             if reads_a_secret(job):
                 with self.subTest(job=name):
-                    self.assertIsNone(BUILDS.search(runs(job)), name)
+                    self.assertIsNone(BUILDS.search(runs_and_scripts(job)), name)
                     for s in job["steps"]:
                         self.assertNotIn("maturin-action", s.get("uses", ""), name)
+
+    def test_the_download_guard_catches_unsigned_inputs(self) -> None:
+        # Review of #328: a download-all step, or one more pattern, into
+        # dist/ would bring the unsigned archives (or zipsign) back.
+        def job(*withs: dict) -> dict:
+            return {"steps": [{"uses": "actions/download-artifact@x", "with": w} for w in withs]}
+
+        good = ({"name": SIGNED_ARTIFACT, "path": "dist"}, {"pattern": "wheel-*", "path": "dist"},
+                {"pattern": "sdist-*", "path": "dist"})
+        self.assertEqual(release_download_problems(job(*good)), [])
+        self.assertTrue(release_download_problems(job(*good, {"path": "dist"})))
+        self.assertTrue(release_download_problems(job(*good, {"pattern": "jubarte-9*", "path": "dist/"})))
+        self.assertTrue(release_download_problems(job(*good, {"name": "zipsign-tool", "path": "dist"})))
+        self.assertTrue(release_download_problems(job(*good[1:])))
+
+    def test_the_build_guard_reads_the_scripts_a_job_runs(self) -> None:
+        # The sign job's `run:` only names scripts/sign_archives.sh; a
+        # `cargo install` added inside it must count as the job's.
+        text = runs_and_scripts(self.jobs["sign"])
+        self.assertIn("zipsign sign", text)
+        self.assertEqual(referenced_scripts({"steps": [{"run": "scripts/sign_archives.sh dist keys"}]}),
+                         ["scripts/sign_archives.sh"])
 
     def test_the_build_guard_sees_the_old_in_step_install(self) -> None:
         # The layout this replaced: the key in the env of the step that ran
@@ -587,10 +651,7 @@ class Signing(unittest.TestCase):
         # the GitHub release, where they would overwrite or sit beside the
         # signed ones.
         release = self.jobs["release"]
-        patterns = [(s.get("with") or {}).get("pattern") for s in release["steps"]]
-        self.assertNotIn("jubarte-*", patterns)
-        names = [(s.get("with") or {}).get("name") for s in release["steps"]]
-        self.assertIn(SIGNED_ARTIFACT, names)
+        self.assertEqual(release_download_problems(release), [])
         sign = self.jobs["sign"]
         uploads = [s for s in sign["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
         self.assertEqual([s["with"]["name"] for s in uploads], [SIGNED_ARTIFACT])
@@ -677,7 +738,7 @@ def image_assignments(job: dict) -> list[tuple[str, str]]:
 def image_name(ref: str) -> str:
     """`repo` for a manylinux ref, `repo:tag` for rust-musl-cross (its tag names the target)."""
     name = ref.split("@", 1)[0]
-    repo, _, tag = name.rpartition(":") if ":" in name.split("/")[-1] else (name, "", "")
+    repo = name.rpartition(":")[0] if ":" in name.split("/")[-1] else name
     return name if repo.startswith("ghcr.io/rust-cross/") else repo
 
 
@@ -749,7 +810,7 @@ class BuildPins(unittest.TestCase):
             linux += 1
             ref = row.get("container", "")
             self.assertRegex(ref, DIGEST_PIN, row["artifact"])
-            self.assertEqual(image_name(ref), MATURIN_DEFAULT_IMAGE[(row["target"], row["manylinux"])], row["artifact"])
+            self.assertEqual(image_name(ref), MATURIN_DEFAULT_IMAGE[row["target"], row["manylinux"]], row["artifact"])
         self.assertEqual(linux, 4)
 
     def test_maturin_is_one_exact_version(self) -> None:
