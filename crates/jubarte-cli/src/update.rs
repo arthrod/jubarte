@@ -45,11 +45,14 @@ const SUMS_ASSET: &str = "SHA256SUMS.txt";
 /// The `the_shipped_keys_are_the_committed_public_keys` test keeps this list
 /// and `keys/*.pub` equal. docs/SELF_UPDATE.md has the steps, including key
 /// rotation.
-const RELEASE_KEYS: &[ReleaseKey] = &[];
+const RELEASE_KEYS: &[ReleaseKey] = &[[
+    0x42, 0x12, 0x0d, 0xe8, 0xa3, 0x4f, 0x29, 0xf2, 0xda, 0xd6, 0x7b, 0x49, 0xfb, 0x71, 0x77, 0x42,
+    0xf2, 0x31, 0x12, 0x4b, 0xb6, 0x13, 0xc0, 0x6f, 0xcd, 0x89, 0x84, 0xdf, 0x6a, 0xab, 0x51, 0xac,
+]];
 
 /// The first release whose archives `release.yml` signed, without a leading
 /// `v` (`Some("0.11.0")`). `None` until [`RELEASE_KEYS`] holds a key.
-const FIRST_SIGNED_RELEASE: Option<&str> = None;
+const FIRST_SIGNED_RELEASE: Option<&str> = Some("0.21.0");
 
 /// Bytes `jubarte self-update` will download, or inflate from the one
 /// expected member of a release zip, before it refuses and leaves the
