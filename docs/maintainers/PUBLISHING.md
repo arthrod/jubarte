@@ -88,7 +88,7 @@ phases out. Any other flag passes through to `release.sh`, for example
 - **The changelog:** `## [Unreleased]` holds the release's changes, and cites every user-facing PR merged since the last release (release.sh step 2 checks the citations). The release turns that section into the dated `## [X.Y.Z]` section and adds its link footer. `--promote-changelog X.Y.Z` previews the change.
 - **bench-ops:** `uv tool install git+https://github.com/arthrod/bench-ops` gives `bench`; a clone of bench-ops gives it its `repos.toml`: at its default root, `$HOME/T/bench`, or wherever `BENCH_ROOT` names. `bench fetch` pins the site's benchmark release in the app checkout.
 - **App Store, on an Apple silicon Mac:**
-  - Xcode, for `xcrun altool`;
+  - Xcode, with its license accepted (`sudo xcodebuild -license`). `release.sh`'s app gate builds the app's StoreKit library with it, and the upload uses its `altool`. `publish.sh` uses `/Applications/Xcode.app` even when `xcode-select` names the Command Line Tools;
   - the "Apple Distribution" and "3rd Party Mac Developer Installer"
     certificates of Jandira Technologies in the login keychain;
   - `~/.appstoreconnect/jubarte.json` with `key_path`, `issuer_id` and
