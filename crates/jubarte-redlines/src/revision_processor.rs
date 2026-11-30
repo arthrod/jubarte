@@ -3305,6 +3305,18 @@ fn order_tc_pr(name: &XName) -> i32 {
     }
 }
 
+/// A copy of `node` with the deleted cells of any table inside it accepted;
+/// the transform hands back `node` itself when there are none, which the
+/// caller then copies.
+fn accept_deleted_cells_in_copy(dom: &mut Dom, node: NodeId) -> NodeId {
+    let transformed = accept_deleted_cells_transform(dom, node);
+    if transformed == node {
+        dom.clone_subtree(node)
+    } else {
+        transformed
+    }
+}
+
 /// A.7 — `AcceptDeletedCellsTransform` (:2674): inside each `w:tr`, group
 /// adjacent children by (deleted-cell?, anchor), where a cell is "deleted"
 /// when it carries `w:cellDel` OR the next `w:tc` after it does, and the
@@ -3340,7 +3352,12 @@ pub fn accept_deleted_cells_transform(dom: &mut Dom, node: NodeId) -> NodeId {
 
     let tc_name = W::tc();
     let cell_del = W::cell_del();
-    let has_cell_del = |dom: &Dom, e: NodeId| !dom.descendants(e, Some(&cell_del)).is_empty();
+    // A cell's own deletion mark sits in its own `w:tcPr` (CT_TcPr); a
+    // `w:cellDel` deeper down belongs to a nested table's cell (#166).
+    let has_cell_del = |dom: &Dom, e: NodeId| {
+        dom.element(e, &W::tc_pr())
+            .is_some_and(|p| dom.element(p, &cell_del).is_some())
+    };
 
     let children = dom.elements(node, None);
     // key: (is_deleted_cell_group, disambiguator)
@@ -3365,8 +3382,9 @@ pub fn accept_deleted_cells_transform(dom: &mut Dom, node: NodeId) -> NodeId {
     dom.copy_attributes(node, tr);
     for ((is_deleted, _anchor), group) in grouped {
         if !is_deleted {
+            // A kept cell can hold a nested table with deletions of its own.
             for e in group {
-                let c = dom.clone_subtree(e);
+                let c = accept_deleted_cells_in_copy(dom, e);
                 dom.add(tr, c);
             }
             continue;
@@ -3413,7 +3431,7 @@ pub fn accept_deleted_cells_transform(dom: &mut Dom, node: NodeId) -> NodeId {
             .filter(|&e| dom.name(e).as_ref() != Some(&tcpr_name))
             .collect();
         for e in body_kids {
-            let c = dom.clone_subtree(e);
+            let c = accept_deleted_cells_in_copy(dom, e);
             dom.add(new_tc, c);
         }
         dom.add(tr, new_tc);
@@ -5026,6 +5044,56 @@ mod revision_boundary_coverage_tests {
         ] {
             let (mut dom, root) = parse(&body);
             assert_eq!(merge_adjacent_tables_like_word(&mut dom, root), root);
+        }
+    }
+
+    // #166: a nested table's `w:cellDel` is that inner cell's, not the
+    // enclosing cell's. Accept All keeps the outer cell and its text and
+    // accepts the deletion inside the nested table.
+    #[test]
+    fn a_nested_tables_deleted_cell_is_accepted_inside_it_not_in_the_outer_cell() {
+        let inner = table(
+            "",
+            &[100, 100, 100],
+            "",
+            &(cell("a", "<w:tcW w:w='100'/>")
+                + &cell("b-gone", "<w:tcW w:w='100'/><w:cellDel/>")
+                + &cell("c", "<w:tcW w:w='100'/>")),
+        );
+        let outer_cell = format!(
+            "<w:tc><w:tcPr><w:tcW w:w='300'/></w:tcPr>{}{inner}<w:p/></w:tc>",
+            paragraph("keep outer")
+        );
+        for (cells, outer_count) in [
+            (outer_cell.clone(), 1),
+            (cell("first", "<w:tcW w:w='300'/>") + &outer_cell, 2),
+        ] {
+            let (mut dom, root) = parse(&table("", &[300, 300], "", &cells));
+            let result = accept_deleted_cells_transform(&mut dom, root);
+            let outer = dom.element(result, &W::tbl()).unwrap();
+            let row = dom.element(outer, &W::tr()).unwrap();
+            assert_eq!(
+                dom.elements(row, Some(&W::tc())).len(),
+                outer_count,
+                "{}",
+                dom.serialize_element(result)
+            );
+            assert!(
+                dom.value(result).contains("keep outer"),
+                "{}",
+                dom.value(result)
+            );
+            assert!(
+                !dom.value(result).contains("b-gone"),
+                "{}",
+                dom.value(result)
+            );
+            assert!(dom.descendants(result, Some(&W::cell_del())).is_empty());
+            let nested = dom.descendants(row, Some(&W::tbl()))[0];
+            let inner_row = dom.element(nested, &W::tr()).unwrap();
+            let inner_cells = dom.elements(inner_row, Some(&W::tc()));
+            assert_eq!(inner_cells.len(), 2);
+            assert_eq!(span(&dom, inner_cells[0]), Some("2".into()));
         }
     }
 
