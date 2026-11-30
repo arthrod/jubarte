@@ -22,6 +22,18 @@
 #       the section is missing; this flag does it alone, uncommitted, to
 #       review.
 #
+#   scripts/publish.sh --setup-github
+#       Once: protects the release on jandira-tech/jubarte. Only admins may
+#       push a v* tag, and the release and signing environments take v* tags
+#       only. (--setup-mcp, the other one-time step, sets the MCP Registry
+#       variables.)
+#
+#   scripts/publish.sh --setup-signing VERSION
+#       Once: turns on signed self-update from VERSION (the next release).
+#       Generates the zipsign key (the private half stays outside the
+#       repository), stores it in the signing environment, builds the public
+#       key into the updater and commits it. docs/SELF_UPDATE.md has the why.
+#
 #   scripts/publish.sh --rehearse VERSION
 #       The whole release without publishing. Readiness is reported but does
 #       not stop the run. Upstream is not synced. The release tree is a clone
@@ -82,6 +94,9 @@ PYPI_JSON=${PYPI_JSON:-https://pypi.org/pypi}
 UA="jubarte-release (github.com/$UPSTREAM)"
 # The repository variables release.yml's MCP Registry job reads.
 MCP_VARS="MCP_REGISTRY_NAMESPACE MCP_PUBLISHER_VERSION MCP_PUBLISHER_SHA256"
+TAG_RULESET="release tags"
+SIGNING_KEYS="$ROOT/keys"
+UPDATE_RS="$ROOT/crates/jubarte-cli/src/update.rs"
 NOTE_KEYS="changelog crates npm pypi github docs"
 
 # The app's StoreKit library and altool need Xcode, not the Command Line
@@ -303,12 +318,41 @@ check_github_settings() {
   if ls keys/*.pub >/dev/null 2>&1 && ! printf '%s\n' "$envs" | grep -x signing >/dev/null; then
     fail signing "keys/ holds a public key but $UPSTREAM has no 'signing' environment → docs/SELF_UPDATE.md, Signed releases"
   fi
+  # #332: only a maintainer may push a v* tag, and only a v* tag may deploy
+  # to the environments that hold the trusted publishers and the signing key.
+  if gh api "repos/$UPSTREAM/rulesets" --jq '.[] | select(.target == "tag" and .enforcement == "active") | .name' 2>/dev/null | grep -x "$TAG_RULESET" >/dev/null; then
+    ok tags "ruleset '$TAG_RULESET' limits who may push a v* tag"
+  else
+    fail tags "$UPSTREAM has no active '$TAG_RULESET' tag ruleset → scripts/publish.sh --setup-github"
+  fi
+  for v in release signing; do
+    [ "$v" = release ] || printf '%s\n' "$envs" | grep -x "$v" >/dev/null || continue
+    if gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" --jq '.branch_policies[] | select(.type == "tag") | .name' 2>/dev/null | grep -xF 'v*' >/dev/null; then
+      ok github "environment '$v' deploys v* tags only"
+    else
+      fail github "environment '$v' takes any branch or tag → scripts/publish.sh --setup-github"
+    fi
+  done
   vars=$(gh variable list -R "$UPSTREAM" 2>/dev/null | cut -f1 || true)
   for v in $MCP_VARS; do printf '%s\n' "$vars" | grep -x "$v" >/dev/null || missing="$missing $v"; done
   if [ -z "$missing" ]; then
     ok mcp "MCP Registry variables set; release.yml publishes the server records"
   else
     fail mcp "unset on $UPSTREAM:$missing → scripts/publish.sh --setup-mcp (release.yml would skip the MCP Registry)"
+  fi
+}
+
+# #334: self-update trusts SHA256SUMS.txt alone until the updater carries
+# a release key, so a release is not ready until one is committed and built in.
+check_signing() {
+  local pubs
+  pubs=$(find "$SIGNING_KEYS" -maxdepth 1 -name '*.pub' 2>/dev/null | head -1 || true)
+  if [ -z "$pubs" ]; then
+    fail signing "self-update trusts no release key (an archive and its SHA256SUMS.txt can be replaced together) → scripts/publish.sh --setup-signing VERSION"
+  elif grep -q 'const RELEASE_KEYS: &\[ReleaseKey\] = &\[\];' "$UPDATE_RS"; then
+    fail signing "keys/ holds a public key but RELEASE_KEYS in crates/jubarte-cli/src/update.rs is empty → scripts/publish.sh --setup-signing VERSION"
+  else
+    ok signing "self-update checks release signatures ($(grep -o 'FIRST_SIGNED_RELEASE: Option<&str> = Some("[^"]*")' "$UPDATE_RS" | cut -d'"' -f2) on)"
   fi
 }
 
@@ -386,6 +430,7 @@ readiness() {
   check_npm
   check_pypi
   check_github_settings
+  check_signing
   check_app "$skip_app" "$ver"
   printf '\n  %d FAIL, %d warn\n' "$FAILS" "$WARNS"
   [ "$FAILS" = 0 ]
@@ -432,6 +477,79 @@ setup_mcp() {
   gh variable set MCP_PUBLISHER_VERSION -R "$UPSTREAM" --body "$tag"
   gh variable set MCP_PUBLISHER_SHA256 -R "$UPSTREAM" --body "$sha"
   step "MCP Registry: namespace io.github.${UPSTREAM%%/*}, mcp-publisher $tag ($sha)"
+}
+
+# Protects the release on the upstream (#332): a tag ruleset lets only
+# repository admins create, move or delete a v* tag, and the release and
+# signing environments take deployments from v* tags only. Each
+# environment keeps the reviewers it already has. Rerunning changes nothing.
+setup_github() {
+  local v reviewers
+  if gh api "repos/$UPSTREAM/rulesets" --jq ".[] | select(.name == \"$TAG_RULESET\") | .id" 2>/dev/null | grep -q .; then
+    step "tag ruleset '$TAG_RULESET' already exists"
+  else
+    gh api -X POST "repos/$UPSTREAM/rulesets" --input - >/dev/null <<JSON
+{"name":"$TAG_RULESET","target":"tag","enforcement":"active","conditions":{"ref_name":{"include":["refs/tags/v*"],"exclude":[]}},"rules":[{"type":"creation"},{"type":"update"},{"type":"deletion"}],"bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]}
+JSON
+    step "tag ruleset '$TAG_RULESET': only admins push v* tags"
+  fi
+  for v in release signing; do
+    reviewers=$(gh api "repos/$UPSTREAM/environments/$v" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]' 2>/dev/null || echo '[]')
+    [ -n "$reviewers" ] || reviewers='[]'
+    gh api -X PUT "repos/$UPSTREAM/environments/$v" --input - >/dev/null <<JSON
+{"reviewers":$reviewers,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
+JSON
+    gh api -X POST "repos/$UPSTREAM/environments/$v/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null 2>&1 || true
+    step "environment '$v': v* tags only"
+  done
+}
+
+# Turns release signing on (#334, docs/SELF_UPDATE.md "Signed releases"):
+# generates the zipsign key pair, keeps the private key outside the
+# repository (JUBARTE_SIGNING_KEY, default ~/.config/jubarte/release-signing.key),
+# stores it as the signing environment's ZIPSIGN_PRIVATE_KEY with the
+# maintainer as its required reviewer, builds the public key into the
+# updater from VERSION on, and commits keys/release-signing.pub with that
+# change. Keep a backup of the private key offline: it is the trust root.
+setup_signing() {
+  local ver=$1 key pub me bytes
+  key=${JUBARTE_SIGNING_KEY:-$HOME/.config/jubarte/release-signing.key}
+  case "$key" in "$ROOT"/*) die "the private key must live outside the repository, not at $key" ;; esac
+  command -v zipsign >/dev/null || die "no zipsign → cargo install zipsign --locked --version 0.2.1"
+  pub="$SIGNING_KEYS/release-signing.pub"
+  if [ -s "$pub" ]; then
+    step "keys/release-signing.pub already exists; its private key is $key"
+  else
+    [ -e "$key" ] && die "$key exists but keys/release-signing.pub does not; restore the public key or move the old key aside"
+    mkdir -p "$(dirname "$key")" "$SIGNING_KEYS"
+    chmod 700 "$(dirname "$key")"
+    (umask 077; zipsign gen-key "$key" "$pub") >/dev/null
+    chmod 600 "$key"
+    step "generated the release key: private $key, public keys/release-signing.pub"
+  fi
+  [ "$(wc -c < "$pub" | tr -d ' ')" = 32 ] || die "$pub is not a 32-byte ed25519 public key"
+  setup_github
+  # The signing environment needs a required reviewer (release.sh step 0):
+  # the maintainer, unless it already has one.
+  if [ "$(gh api "repos/$UPSTREAM/environments/signing" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]')" = "[]" ]; then
+    me=$(gh api user --jq .id)
+    gh api -X PUT "repos/$UPSTREAM/environments/signing" --input - >/dev/null <<JSON
+{"reviewers":[{"type":"User","id":$me}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
+JSON
+    step "environment 'signing': you are its required reviewer"
+  fi
+  base64 < "$key" | tr -d '\n' | gh secret set ZIPSIGN_PRIVATE_KEY --env signing --repo "$UPSTREAM"
+  step "environment 'signing': ZIPSIGN_PRIVATE_KEY set"
+  bytes=$(od -An -v -tx1 "$pub" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//; s/\([0-9a-f][0-9a-f]\)/0x\1,/g')
+  KEY_BYTES="$bytes" VER="$ver" perl -0pi -e '
+    s/const RELEASE_KEYS: &\[ReleaseKey\] = &\[[^;]*\];/const RELEASE_KEYS: &[ReleaseKey] = &[[$ENV{KEY_BYTES}]];/;
+    s/const FIRST_SIGNED_RELEASE: Option<&str> = [^;]*;/const FIRST_SIGNED_RELEASE: Option<&str> = Some("$ENV{VER}");/;
+  ' "$UPDATE_RS"
+  if command -v rustfmt >/dev/null; then rustfmt --edition 2024 "$UPDATE_RS" || true; fi
+  git -C "$ROOT" add "$pub" "$UPDATE_RS"
+  git -C "$ROOT" commit -q -m "feat(self-update): trust the release signing key from $ver" -- "$pub" "$UPDATE_RS"
+  step "committed keys/release-signing.pub and the updater's RELEASE_KEYS; FIRST_SIGNED_RELEASE is $ver"
+  step "back up $key offline now: whoever holds it can sign releases every signed-era binary installs"
 }
 
 # ---- the release ---------------------------------------------------------------
@@ -672,6 +790,8 @@ main() {
       --rehearse) mode=rehearse ;;
       --init-notes) mode=init ;;
       --setup-mcp) mode=setup ;;
+      --setup-github) mode=setup-github ;;
+      --setup-signing) mode=setup-signing ;;
       --promote-changelog) mode=promote ;;
       --skip-app-store) skip_app=1 ;;
       --skip-upstream-sync) skip_sync=1 ;;
@@ -685,6 +805,8 @@ main() {
     check) readiness "$ver" "$skip_app" ;;
     init) [ -n "$ver" ] || usage 2; init_notes "$ver" ;;
     setup) setup_mcp ;;
+    setup-github) setup_github ;;
+    setup-signing) [ -n "$ver" ] || usage 2; setup_signing "$ver" ;;
     promote) [ -n "$ver" ] || usage 2; promote_changelog "$ver" ;;
     rehearse) [ -n "$ver" ] || usage 2; rehearse "$ver" ${pass[@]+"${pass[@]}"} ;;
     release)

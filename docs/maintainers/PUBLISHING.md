@@ -78,6 +78,22 @@ phases out. Any other flag passes through to `release.sh`, for example
     its archive's sha256.
 
   Rerun it to move to a newer `mcp-publisher`.
+- **Release protection:** `scripts/publish.sh --setup-github` adds a tag
+  ruleset that lets only admins push a `v*` tag, and gives the `release`
+  and `signing` environments a deployment policy of `v*` tags only. Each
+  environment keeps the reviewers it has. `release.yml` also refuses a
+  lightweight tag and a tag whose commit is not on main, before any other
+  job runs.
+- **Signed self-update:** `scripts/publish.sh --setup-signing 0.21.0`, once,
+  before the first signed release. It generates the zipsign key pair, keeps
+  the private key outside the repository
+  (`~/.config/jubarte/release-signing.key`, or `JUBARTE_SIGNING_KEY`),
+  stores it as the `signing` environment's `ZIPSIGN_PRIVATE_KEY` with you as
+  its required reviewer, and commits `keys/release-signing.pub` with the
+  updater's `RELEASE_KEYS` and `FIRST_SIGNED_RELEASE`. Until then
+  `self-update` trusts `SHA256SUMS.txt` alone, which whoever can replace a
+  release asset can replace too. Back the private key up offline:
+  `docs/SELF_UPDATE.md`, Signed releases.
 - **crates.io:** `cargo login` with a token that can publish new crates,
   while any crate is new (`jubarte-mcp` until its first release). After that
   first publish, add its trusted publisher: repository

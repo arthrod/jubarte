@@ -36,7 +36,10 @@ class Base(unittest.TestCase):
         """Sources publish.sh (main does not run when sourced) and runs body."""
         script = f'source "{PUBLISH}"\n{body}\n'
         full = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", CALLS=str(self.log), **env)
-        return subprocess.run(["bash", "-c", script], env=full, capture_output=True, text=True, timeout=120)
+        return subprocess.run(
+            ["bash", "-c", script], env=full, capture_output=True, text=True, timeout=120,
+            stdin=subprocess.DEVNULL,
+        )
 
     def calls(self) -> list[str]:
         return self.log.read_text().splitlines() if self.log.exists() else []
@@ -174,11 +177,17 @@ case "$url" in */{missing}|*/{missing}/json) printf 404 ;; *) printf 200 ;; esac
 
 
 class GithubSettings(Base):
-    def gh(self, variables: str) -> None:
+    SET = "MCP_REGISTRY_NAMESPACE\\tx\\nMCP_PUBLISHER_VERSION\\tv1.2.3\\nMCP_PUBLISHER_SHA256\\tabc\\n"
+
+    def gh(self, variables: str, rulesets: str = "release tags", tag_policy: str = "v*") -> None:
         write_exe(
             self.bin / "gh",
-            f"""case "$*" in
+            f"""echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) echo '{tag_policy}' ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) echo '{tag_policy}' ;;
   "api repos/jandira-tech/jubarte/environments"*) echo release ;;
+  "api repos/jandira-tech/jubarte/rulesets"*) echo '{rulesets}' ;;
   "variable list"*) printf '{variables}' ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
@@ -193,10 +202,123 @@ esac
         self.assertIn("fails=1", r.stdout)
 
     def test_set_mcp_variables_pass(self) -> None:
-        self.gh("MCP_REGISTRY_NAMESPACE\\tx\\nMCP_PUBLISHER_VERSION\\tv1.2.3\\nMCP_PUBLISHER_SHA256\\tabc\\n")
+        self.gh(self.SET)
         r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
         self.assertIn("ok    mcp", r.stdout)
         self.assertIn("fails=0", r.stdout)
+
+    def test_unprotected_release_tags_fail_and_name_the_setup(self) -> None:
+        # #332: without the ruleset anyone who can push may push a v* tag.
+        self.gh(self.SET, rulesets="")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("FAIL  tags", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_an_environment_any_ref_may_deploy_to_fails(self) -> None:
+        # #332: the release environment takes only the v* tags.
+        self.gh(self.SET, tag_policy="")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("FAIL  github", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_setup_github_protects_the_tags_and_both_environments(self) -> None:
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '[{"type":"User","id":7}]' ;;
+  "api repos/jandira-tech/jubarte/environments/release --jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        self.assertIn("gh api -X POST repos/jandira-tech/jubarte/rulesets --input -", log)
+        self.assertIn('"include":["refs/tags/v*"]', log)
+        for env in ("release", "signing"):
+            self.assertIn(f"gh api -X PUT repos/jandira-tech/jubarte/environments/{env} --input -", log)
+            self.assertIn(
+                f"gh api -X POST repos/jandira-tech/jubarte/environments/{env}/deployment-branch-policies", log
+            )
+        # The signing environment keeps the reviewer it had.
+        self.assertIn('"reviewers":[{"type":"User","id":7}]', log)
+
+
+class Signing(Base):
+    """#334: self-update trusts a release key the maintainer holds offline."""
+
+    UPDATE = HERE.parent / "crates" / "jubarte-cli" / "src" / "update.rs"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.keys = self.tmp / "keys"
+        self.update = self.tmp / "update.rs"
+        self.update.write_text(self.UPDATE.read_text())
+        self.env = f'SIGNING_KEYS="{self.keys}"; UPDATE_RS="{self.update}"'
+
+    def test_no_trusted_key_fails_and_names_the_setup(self) -> None:
+        r = self.run_fn(f'{self.env}; check_signing; echo "fails=$FAILS"')
+        self.assertIn("FAIL  signing", r.stdout)
+        self.assertIn("--setup-signing", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_a_committed_key_the_updater_does_not_trust_fails(self) -> None:
+        self.keys.mkdir()
+        (self.keys / "release-signing.pub").write_bytes(bytes(range(32)))
+        r = self.run_fn(f'{self.env}; check_signing; echo "fails=$FAILS"')
+        self.assertIn("RELEASE_KEYS", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_setup_signing_keeps_the_private_key_out_of_the_repository(self) -> None:
+        r = self.run_fn(f'{self.env}; JUBARTE_SIGNING_KEY="{HERE.parent}/x.key" setup_signing 0.21.0')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("outside the repository", r.stderr)
+
+    def test_setup_signing_generates_stores_and_trusts_the_key(self) -> None:
+        key = self.tmp / "secure" / "release.key"
+        write_exe(
+            self.bin / "zipsign",
+            """echo "zipsign $*" >> "$CALLS"
+[ "$1" = gen-key ] || exit 9
+printf 'PRIVATE' > "$2"
+printf '\\001\\002\\003\\004\\005\\006\\007\\010\\011\\012\\013\\014\\015\\016\\017\\020\\021\\022\\023\\024\\025\\026\\027\\030\\031\\032\\033\\034\\035\\036\\037\\040' > "$3"
+""",
+        )
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "secret set"*) echo "stdin=$(cat)" >> "$CALLS" ;;
+  "api user"*) echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" ;;
+esac
+""",
+        )
+        write_exe(self.bin / "git", 'echo "git $*" >> "$CALLS"\n')
+        r = self.run_fn(f'{self.env}; JUBARTE_SIGNING_KEY="{key}" setup_signing 0.21.0')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(key.read_text(), "PRIVATE")
+        self.assertEqual(oct(key.stat().st_mode & 0o777), "0o600")
+        self.assertEqual(len((self.keys / "release-signing.pub").read_bytes()), 32)
+        log = "\n".join(self.calls())
+        self.assertIn("gh secret set ZIPSIGN_PRIVATE_KEY --env signing --repo jandira-tech/jubarte", log)
+        self.assertIn("stdin=UFJJVkFURQ==", log)
+        # The signing environment gets the maintainer as its reviewer.
+        self.assertIn('"reviewers":[{"type":"User","id":42}]', log)
+        rust = self.update.read_text()
+        self.assertIn("const FIRST_SIGNED_RELEASE: Option<&str> = Some(\"0.21.0\");", rust)
+        self.assertIn("0x01, 0x02, 0x03", rust)
+        self.assertNotIn("const RELEASE_KEYS: &[ReleaseKey] = &[];", rust)
+        self.assertIn(" commit -q -m feat(self-update): trust the release signing key from 0.21.0", log)
+        # The updater's test reads the committed key: the two agree.
+        r2 = self.run_fn(f'{self.env}; check_signing; echo "fails=$FAILS"')
+        self.assertIn("fails=0", r2.stdout, r2.stdout)
 
 
 class ReleaseCall(Base):

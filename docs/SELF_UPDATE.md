@@ -88,6 +88,11 @@ name, fails the check.
 
 ### Turning signing on (maintainers)
 
+`scripts/publish.sh --setup-signing X.Y.Z` does steps 2 to 4 below in one
+run (it needs `zipsign` from step 1 and `scripts/publish.sh --setup-github`'s
+environment policies, which it applies itself), and `scripts/publish.sh
+--check` reports a release as not ready until it has. The steps it takes:
+
 Do these steps once, in order, before the release that should be the
 first signed one. `X.Y.Z` below is that release.
 
@@ -128,17 +133,21 @@ first signed one. `X.Y.Z` below is that release.
    anyone, which is a harmless dry run.
 
 4. Commit the public key and turn the check on, in one commit. In
-   `crates/jubarte-cli/src/update.rs`:
+   `crates/jubarte-cli/src/update.rs`, list the key's 32 bytes as a
+   literal (the published crate packs only its own folder, so
+   `include_bytes!` of the root `keys/` would not build from crates.io):
 
    ```rust
-   const RELEASE_KEYS: &[ReleaseKey] =
-       &[*include_bytes!("../keys/release-signing.pub")];
+   const RELEASE_KEYS: &[ReleaseKey] = &[[
+       0x26, 0x36, /* … the 32 bytes of keys/release-signing.pub … */
+   ]];
    const FIRST_SIGNED_RELEASE: Option<&str> = Some("X.Y.Z");
    ```
 
-   A key file that is not exactly 32 bytes fails the build, and the
-   `the_shipped_key_set_and_threshold_agree` test fails if only one of
-   the two constants is set. Never raise `FIRST_SIGNED_RELEASE` once it
+   The `the_shipped_keys_are_the_committed_public_keys` test fails unless
+   `RELEASE_KEYS` lists exactly the committed `keys/*.pub`.
+   The `the_shipped_key_set_and_threshold_agree` test fails if only one
+   of the two constants is set. Never raise `FIRST_SIGNED_RELEASE` once it
    ships: later builds would then accept unsigned archives for the
    releases in between.
 

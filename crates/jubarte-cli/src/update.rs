@@ -36,17 +36,15 @@ const SUMS_ASSET: &str = "SHA256SUMS.txt";
 /// one of which must have signed a release from [`FIRST_SIGNED_RELEASE`] on.
 ///
 /// Empty until the owner commits a key, and with no key the updater checks
-/// `SHA256SUMS.txt` alone, as before. To trust a key, commit the 32-byte file
-/// `zipsign gen-key` writes and list it here:
-///
-/// ```text
-/// const RELEASE_KEYS: &[ReleaseKey] =
-///     &[*include_bytes!("../../../keys/release-signing.pub")];
-/// ```
-///
-/// A file that is not exactly 32 bytes fails the build. Set
-/// [`FIRST_SIGNED_RELEASE`] in the same commit; docs/SELF_UPDATE.md has the
-/// steps, including key rotation.
+/// `SHA256SUMS.txt` alone, as before. `scripts/publish.sh --setup-signing
+/// VERSION` turns signing on: it generates the zipsign key pair, commits the
+/// public half as `keys/release-signing.pub`, and writes its 32 bytes here
+/// as a literal, with [`FIRST_SIGNED_RELEASE`], in the same commit. A
+/// literal, not `include_bytes!` of `keys/`: the published crate packs only
+/// its own folder, so a path outside it would not build from crates.io.
+/// The `the_shipped_keys_are_the_committed_public_keys` test keeps this list
+/// and `keys/*.pub` equal. docs/SELF_UPDATE.md has the steps, including key
+/// rotation.
 const RELEASE_KEYS: &[ReleaseKey] = &[];
 
 /// The first release whose archives `release.yml` signed, without a leading
@@ -1357,6 +1355,31 @@ mod tests {
             assert!(!first.starts_with('v'), "write {first} without the v");
             assert_eq!(signature_required(first, Some(first), true), Ok(true));
         }
+    }
+
+    /// #334: the keys built in are the public keys the release signs
+    /// against (`keys/*.pub`, which release.yml's sign job checks every
+    /// archive with), no more and no fewer. Outside the repository (the
+    /// published crate) there is no `keys/` to compare.
+    #[test]
+    fn the_shipped_keys_are_the_committed_public_keys() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../keys");
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            assert!(RELEASE_KEYS.is_empty() || !dir.join("..").join("Cargo.toml").exists());
+            return;
+        };
+        let mut committed: Vec<Vec<u8>> = entries
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "pub"))
+            .map(|path| std::fs::read(path).unwrap())
+            .collect();
+        committed.sort();
+        let mut shipped: Vec<Vec<u8>> = RELEASE_KEYS.iter().map(|key| key.to_vec()).collect();
+        shipped.sort();
+        assert_eq!(
+            shipped, committed,
+            "RELEASE_KEYS must list exactly keys/*.pub (scripts/publish.sh --setup-signing)"
+        );
     }
 
     /// ZIP-16 (#639): the binary swap must never install a link or a
