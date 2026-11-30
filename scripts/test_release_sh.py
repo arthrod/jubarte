@@ -1134,7 +1134,7 @@ GH_RELEASE_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$*" in
       echo jubarte_redlines-9.9.9.tar.gz
     fi ;;
   "run list"*)
-    echo "42 ${RUN_STATE:-in_progress}" ;;
+    echo "42 ${GH_RUN_STATE:-in_progress}" ;;
   *)
     echo "unexpected gh $*" >&2; exit 9 ;;
 esac
@@ -1144,7 +1144,11 @@ esac
 class ReleaseWait(unittest.TestCase):
     """0.11.2: release.yml creates the GitHub release and then uploads its
     assets; step 11 stopped waiting once the release existed, found no wheel
-    and died, minutes before all seven wheels and the sdist were attached."""
+    and died, minutes before all seven wheels and the sdist were attached.
+
+    The stub reads GH_RUN_STATE, never RUN_STATE: wait_for_release declares a
+    local RUN_STATE, and under macOS's bash 3.2 that empty local is what the
+    stub would inherit, so the run never read as completed there."""
 
     def setUp(self) -> None:
         self.tmp = Path(tempfile.mkdtemp(prefix="relwait-"))
@@ -1175,13 +1179,13 @@ class ReleaseWait(unittest.TestCase):
 
     def test_a_finished_run_ends_the_wait_on_a_partial_release(self) -> None:
         # the download below then names the missing wheels; no second release
-        r = self.wait(PARTIAL="1", RUN_STATE="completed")
+        r = self.wait(PARTIAL="1", GH_RUN_STATE="completed")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("from artifacts", r.stdout)
         self.assertLessEqual(int(r.stdout.rsplit("listings ", 1)[1]), 3)
 
     def test_a_run_without_a_release_is_released_from_its_artifacts(self) -> None:
-        r = self.wait(NOREL="1", RUN_STATE="completed")
+        r = self.wait(NOREL="1", GH_RUN_STATE="completed")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("from artifacts 42", r.stdout)
 
