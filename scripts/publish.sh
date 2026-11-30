@@ -511,7 +511,13 @@ run_release() {
   [ "$#" = 0 ] || args+=("$@")
   local pybin
   pybin=$(python312_path "$(dirname "$tree")")
-  (cd "$tree" && PATH="$pybin:$PATH" JUBARTE_APP_DIR="$tree/jubarte-app" scripts/release.sh "${args[@]}")
+  # release.sh step 3 hashes the evidence's samples against the bench's own
+  # files when it finds a bench checkout; the release tree has none beside
+  # it, so point it at the one beside this checkout.
+  local bench=${NEUROTIC_DOCX_BENCH:-$(dirname "$ROOT")/neurotic_docx_bench}
+  [ -d "$bench" ] || bench=""
+  (cd "$tree" && PATH="$pybin:$PATH" JUBARTE_APP_DIR="$tree/jubarte-app" NEUROTIC_DOCX_BENCH="$bench" \
+    scripts/release.sh "${args[@]}")
 }
 
 asc_field() { jq -r ".$1" "$ASC_CONFIG"; }
