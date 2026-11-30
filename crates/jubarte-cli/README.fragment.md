@@ -55,7 +55,8 @@ None is on by default (the facade's binary turns on all three).
 | Feature | What it adds |
 |---|---|
 | `render` | The layout-dependent surface through `jubarte-render` (and the `render` features of `jubarte-doc`, `jubarte-markdown` and `jubarte-edit`): the `fields` and `jubarte_render` re-exports and parse-time checking of `--revision-palette` specs. |
-| `embedded-fonts` | Forwards to `jubarte-render/embedded-fonts`: the 16 embedded font programs the layout draws with when a family is not installed. Without them (and without the family or its open substitute on the machine) a layout is refused with `FONT_UNAVAILABLE`. |
+| `embedded-fonts` | Forwards to `jubarte-render/embedded-fonts`: the 16 embedded font programs the layout draws with when a family is not installed. Without them (and without the family or its open substitute on the machine) a layout is refused with `FONT_UNAVAILABLE`. It does not turn on `render`: for the layout with embedded fonts, ask for both, `features = ["render", "embedded-fonts"]`. |
+| `mcp` | Declares the `jubarte mcp --root DIR` command in the parser. The server itself is `jubarte-mcp`, which the facade binary runs; this crate does not depend on it. The facade's `mcp` feature turns this on; its default build does not. |
 | `self-update` | The `update` module behind `jubarte self-update`: finds a GitHub release, checks its SHA-256 and signature, and replaces the binary. Pulls in `self_update` and `ed25519-dalek`. |
 
 ## Example
