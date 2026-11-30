@@ -106,7 +106,7 @@ All entries use the same facts. A valid package is not the same as an accepted l
 
 | Field | Draft |
 | --- | --- |
-| Current command in README | `codex mcp add jubarte -- "$(pwd)/skill/jubarte/bin/jubarte" mcp --root /absolute/documents` [S3] |
+| Current command in README | `codex mcp add jubarte -- "$(pwd)/skill/jubarte/bin/jubarte" mcp --root DIR`, where `DIR` is the absolute documents folder [S3] |
 | Launch call | The bundled binary, as the README already shows; read tools carry the MCP read-only hint, so hosts can approve only writes. [S4] [S5] |
 | Status | `[DECIDE: plugin manifest owner and final command.] [S3]` |
 
