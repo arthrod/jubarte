@@ -369,7 +369,7 @@ class AppStore(Base):
             'grep -q "^upload" "$CALLS" 2>/dev/null || exit 0\n'
             '[ "$n" -ge 2 ] && echo "9.9.9 (1) $FINAL" || echo "9.9.9 (1) PROCESSING"\n',
         )
-        write_exe(self.bin / "xcrun", 'echo "upload $*" >> "$CALLS"\n')
+        write_exe(self.bin / "xcrun", 'case "$*" in *--upload-app*) echo "upload $*" >> "$CALLS" ;; esac\n')
         write_exe(self.bin / "uv", 'echo "uv $*" >> "$CALLS"\n')
         self.asc = self.tmp / "asc.json"
         self.asc.write_text('{"key_id": "KID", "issuer_id": "ISS", "key_path": "/k.p8"}')

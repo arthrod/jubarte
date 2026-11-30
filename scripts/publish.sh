@@ -84,6 +84,18 @@ UA="jubarte-release (github.com/$UPSTREAM)"
 MCP_VARS="MCP_REGISTRY_NAMESPACE MCP_PUBLISHER_VERSION MCP_PUBLISHER_SHA256"
 NOTE_KEYS="changelog crates npm pypi github docs"
 
+# The app's StoreKit library and altool need Xcode, not the Command Line
+# Tools: where xcode-select names the latter and Xcode is installed, use
+# Xcode for this run (DEVELOPER_DIR needs no sudo, unlike xcode-select -s).
+if [ -z "${DEVELOPER_DIR:-}" ] && [ "$(uname -s)" = Darwin ] \
+   && xcode-select -p 2>/dev/null | grep -q CommandLineTools \
+   && [ -d /Applications/Xcode.app/Contents/Developer ] \
+   && DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun --find altool >/dev/null 2>&1; then
+  # Only a usable Xcode: one whose license is not accepted fails every xcrun
+  # shim, git included. --check then reports the license instead.
+  export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+
 say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 step() { printf '  - %s\n' "$*"; }
 die()  { printf '\033[31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -339,8 +351,19 @@ check_app() {
   else fail app-store "no 'Apple Distribution: Jandira Technologies' identity in the keychain"; fi
   if printf '%s\n' "$ids" | grep "3rd Party Mac Developer Installer: Jandira Technologies" >/dev/null; then ok app-store "Mac installer certificate"
   else fail app-store "no '3rd Party Mac Developer Installer: Jandira Technologies' identity in the keychain"; fi
-  if xcrun --find altool >/dev/null 2>&1; then ok app-store "xcrun altool"
-  else fail app-store "xcrun altool missing → install Xcode"; fi
+  # altool through the Xcode this run uses (DEVELOPER_DIR, set above when
+  # Xcode is usable), else through the installed Xcode, to tell a missing
+  # Xcode from one whose license is not accepted.
+  local altool dev=${DEVELOPER_DIR:-}
+  [ -n "$dev" ] || [ ! -d /Applications/Xcode.app/Contents/Developer ] \
+    || dev=/Applications/Xcode.app/Contents/Developer
+  if altool=$(DEVELOPER_DIR=$dev xcrun --find altool 2>&1) && [ -n "$dev" ]; then
+    ok app-store "xcrun altool, Xcode at $dev (it builds the app's StoreKit library too)"
+  elif printf '%s' "$altool" | grep -q "license"; then
+    fail app-store "Xcode's license is not accepted → sudo xcodebuild -license (the app gate and the upload need Xcode)"
+  else
+    fail app-store "no Xcode with altool → install Xcode (the app gate builds the StoreKit library with it, and the upload uses altool)"
+  fi
   local app
   app=$(app_checkout)
   if [ -f "$app/src-tauri/embedded.provisionprofile" ] && [ -f "$app/src-tauri/finder.provisionprofile" ]; then
