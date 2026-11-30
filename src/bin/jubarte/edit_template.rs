@@ -271,6 +271,7 @@ fn generate(
             replace_through: &|_| false,
             alias: &|path| refuse_output_alias(path, &[(options.file.as_path(), "the source")]),
             source: &|| recheck_edit_source(&options.file, source),
+            replaced: &|_, _| Ok(()),
         },
     )
     .map_err(edit_typed::publish_failure)?;

@@ -103,9 +103,9 @@ The first three are meant for 0.20.0.
    Make them members of the root workspace with one lockfile.
 3. **Triage the open issues.** Close duplicates and fixed ones, give the
    rest a milestone, and keep about ten labelled `good first issue`.
-4. **Sign release archives.** Add the zipsign public key under `keys/` and
-   the private key as a release secret, so `jubarte self-update` verifies
-   what it downloads.
+4. **Sign release archives.** Run `scripts/publish.sh --setup-signing
+   X.Y.Z` before release X.Y.Z, so `jubarte self-update` verifies what it
+   downloads (docs/SELF_UPDATE.md, Signed releases).
 5. **Split `tests/convert_docx_to_pdf.rs`** (2.4 MB in one file) and rename
    the corpus folders whose names describe work in progress
    (`batch_to_fix`, `broken_ones_two`).

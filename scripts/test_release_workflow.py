@@ -18,6 +18,7 @@ Run with PyYAML: `uv run --with pyyaml python3 scripts/test_release_workflow.py`
 from __future__ import annotations
 
 import re
+import shlex
 import sys
 import unittest
 from pathlib import Path
@@ -300,6 +301,46 @@ class TrustedPublishing(unittest.TestCase):
                     self.assertRegex(uses, SHA_PIN, f"{name}: {uses}")
 
 
+def upstream(jobs: dict, name: str) -> set[str]:
+    """Every job `name` waits for, directly or through another job."""
+    needs = jobs[name].get("needs", [])
+    needs = [needs] if isinstance(needs, str) else needs
+    found = set(needs)
+    for need in needs:
+        found |= upstream(jobs, need)
+    return found
+
+
+class TagGate(unittest.TestCase):
+    """#332: a `v*` tag alone runs nothing privileged. The `version` job
+    refuses a lightweight tag and a tag whose commit is not on main, and
+    every other job waits for it."""
+
+    def setUp(self) -> None:
+        self.jobs = load()["jobs"]
+        self.check = runs(self.jobs["version"])
+
+    def test_every_job_waits_for_the_tag_checks(self) -> None:
+        for name in self.jobs:
+            if name != "version":
+                with self.subTest(job=name):
+                    self.assertIn("version", upstream(self.jobs, name))
+
+    def test_the_tagged_commit_must_be_on_main(self) -> None:
+        self.assertIn("refs/heads/main:refs/remotes/origin/main", self.check)
+        self.assertIn('git merge-base --is-ancestor "$GITHUB_SHA" origin/main', self.check)
+
+    def test_the_tag_must_be_annotated(self) -> None:
+        # release.sh writes an annotated tag (`git tag -a`); a lightweight
+        # one was pushed by hand.
+        self.assertIn('git cat-file -t "$GITHUB_REF"', self.check)
+
+    def test_the_checkout_holds_the_history_the_ancestry_check_reads(self) -> None:
+        checkout = self.jobs["version"]["steps"][0]
+        self.assertIn("actions/checkout@", checkout["uses"])
+        self.assertEqual(checkout["with"].get("fetch-depth"), 0)
+
+
 class Matrices(unittest.TestCase):
     """Each platform list is written in more than one place; they agree."""
 
@@ -391,24 +432,430 @@ class Provenance(unittest.TestCase):
         self.assertEqual(self.steps[i]["with"], {"subject-checksums": "dist/SHA256SUMS.txt"})
 
     def test_attests_the_signed_bytes_before_anything_is_published(self) -> None:
-        # Signing rewrites the archives, so the attestation follows it.
+        # Signing rewrites the archives, so the checksums and the attestation
+        # are taken over the sign job's output, never the unsigned builds.
+        self.assertIn("sign", self.job["needs"])
         i = step_index(self.job, lambda s: s.get("uses", "").startswith("actions/attest@"))
-        self.assertLess(self.named("Sign archives"), self.named("Checksums"))
+        signed = step_index(
+            self.job,
+            lambda s: s.get("uses", "").startswith("actions/download-artifact@")
+            and (s.get("with") or {}).get("name") == SIGNED_ARTIFACT
+            and str((s.get("with") or {}).get("path", "")).rstrip("/") == "dist",
+        )
+        self.assertLess(signed, self.named("Checksums"))
         self.assertLess(self.named("Checksums"), i)
         self.assertLess(i, self.named("Publish release"))
 
 
-LINUX_RUNNER = "${{ vars.LINUX_RUNNER || 'self-hosted' }}"
+SIGNED_ARTIFACT = "signed-archives"
+SIGNING_KEY = "secrets.ZIPSIGN_PRIVATE_KEY"
+# Commands that run code from a package registry: a build script, an install
+# hook or a proc macro. Any of them can leave a process behind that reads a
+# later step's environment (`/proc/<pid>/environ`): the runner reaps
+# processes when the job ends, not between steps.
+BUILDS = re.compile(
+    r"\b(cargo\s+(\+\S+\s+)?(install|build|run|test|nextest|publish|bench|check|clippy|doc)"
+    r"|pip3?\s+install|python3?\s+-m\s+pip\s+install|pipx\s+(run|install)|uvx|uv\s+(pip|sync|run|tool|build)"
+    r"|pnpm\s+(install|i|add|dlx|exec)|npx|npm\s+(install|ci|i|exec)|maturin"
+    r"|docker\s+(run|build)|go\s+(install|build|run))\b"
+)
+GITHUB_OWN_ACTIONS = ("actions/checkout@", "actions/download-artifact@", "actions/upload-artifact@")
+
+
+# What the release job may download into dist/, the folder it checksums,
+# attests and publishes whole: the sign job's archives, the wheels and the
+# sdist, each selected by exactly this name or pattern.
+RELEASE_DIST_DOWNLOADS = {("name", SIGNED_ARTIFACT), ("pattern", "wheel-*"), ("pattern", "sdist-*")}
+
+
+def release_download_problems(job: dict) -> list[str]:
+    """Each actions/download-artifact step that could put anything but
+    RELEASE_DIST_DOWNLOADS into dist/, and each of those it lacks."""
+    problems, seen = [], set()
+    for s in job["steps"]:
+        if not s.get("uses", "").startswith("actions/download-artifact@"):
+            continue
+        w = s.get("with") or {}
+        sel = ("name", w["name"]) if "name" in w else ("pattern", w["pattern"]) if "pattern" in w else None
+        if sel is None:
+            problems.append(f"downloads every artifact into {w.get('path', '.')}")
+        elif str(w.get("path", "")).rstrip("/") == "dist":
+            if sel in RELEASE_DIST_DOWNLOADS:
+                seen.add(sel)
+            else:
+                problems.append(f"downloads {sel[0]} {sel[1]} into dist")
+    problems += [f"never downloads {k} {v} into dist" for k, v in sorted(RELEASE_DIST_DOWNLOADS - seen)]
+    return problems
+
+
+def reads_a_secret(job: dict) -> bool:
+    """A job that can see any secret but the per-run GITHUB_TOKEN."""
+    # `secrets` in any other form counts: `toJSON(secrets)`, `secrets[...]`,
+    # and a reusable workflow's `secrets: inherit` all hand over every secret.
+    text = yaml.safe_dump(job)
+    return re.search(r"\bsecrets\b(?!\.GITHUB_TOKEN\b)", text) is not None
+
+
+def referenced_scripts(job: dict) -> list[str]:
+    """The repository's scripts/*.sh files that a job's `run:` steps name."""
+    return sorted(set(re.findall(r"\bscripts/[\w./-]+\.sh\b", runs(job))))
+
+
+def runs_and_scripts(job: dict) -> str:
+    """A job's `run:` text followed by the text of every script it names."""
+    return "\n".join([runs(job)] + [(HERE.parent / n).read_text(encoding="utf-8") for n in referenced_scripts(job)])
+
+
+def all_workflows() -> dict[str, dict]:
+    return {
+        f.name: yaml.safe_load(f.read_text(encoding="utf-8"))
+        for f in sorted(WORKFLOW.parent.glob("*.y*ml"))
+    }
+
+
+def env_name(job: dict):
+    env = job.get("environment")
+    return env.get("name") if isinstance(env, dict) else env
+
+
+class Signing(unittest.TestCase):
+    """The release signing key (docs/SELF_UPDATE.md, "Signed releases").
+
+    It lives in the `signing` environment, which a maintainer approves and
+    which no registry trusts, and reaches one job: `sign`, on a fresh
+    GitHub-hosted runner that builds nothing. zipsign is built by the
+    `zipsign` job on another machine and handed over as an artifact.
+    """
+
+    def setUp(self) -> None:
+        self.jobs = load()["jobs"]
+
+    def test_the_key_reaches_the_sign_job_alone(self) -> None:
+        holders = [n for n, j in self.jobs.items() if SIGNING_KEY in yaml.safe_dump(j)]
+        self.assertEqual(holders, ["sign"])
+
+    def test_the_sign_job_runs_in_the_signing_environment(self) -> None:
+        env = self.jobs["sign"].get("environment")
+        env = env.get("name") if isinstance(env, dict) else env
+        # Not `release`: a token minted there is one the registries accept.
+        self.assertEqual(env, "signing")
+
+    def test_the_sign_job_runs_on_a_fresh_github_hosted_runner(self) -> None:
+        # Never the LINUX_RUNNER fallback: a persistent runner outlives the
+        # job that held the key.
+        self.assertEqual(self.jobs["sign"]["runs-on"], "ubuntu-latest")
+
+    def test_the_sign_job_reads_the_repository_and_nothing_more(self) -> None:
+        self.assertEqual(self.jobs["sign"].get("permissions"), {"contents": "read"})
+
+    def test_the_sign_job_runs_only_github_own_actions(self) -> None:
+        for s in self.jobs["sign"]["steps"]:
+            uses = s.get("uses")
+            if uses:
+                self.assertTrue(uses.startswith(GITHUB_OWN_ACTIONS), uses)
+
+    def test_no_job_that_can_see_a_secret_builds_anything(self) -> None:
+        # Job, not step: steps share the machine and its processes. The
+        # scripts a job runs count as its own text (review of #328).
+        for name, job in self.jobs.items():
+            if reads_a_secret(job):
+                with self.subTest(job=name):
+                    self.assertIsNone(BUILDS.search(runs_and_scripts(job)), name)
+                    for s in job["steps"]:
+                        self.assertNotIn("maturin-action", s.get("uses", ""), name)
+
+    def test_the_download_guard_catches_unsigned_inputs(self) -> None:
+        # Review of #328: a download-all step, or one more pattern, into
+        # dist/ would bring the unsigned archives (or zipsign) back.
+        def job(*withs: dict) -> dict:
+            return {"steps": [{"uses": "actions/download-artifact@x", "with": w} for w in withs]}
+
+        good = ({"name": SIGNED_ARTIFACT, "path": "dist"}, {"pattern": "wheel-*", "path": "dist"},
+                {"pattern": "sdist-*", "path": "dist"})
+        self.assertEqual(release_download_problems(job(*good)), [])
+        self.assertTrue(release_download_problems(job(*good, {"path": "dist"})))
+        self.assertTrue(release_download_problems(job(*good, {"pattern": "jubarte-9*", "path": "dist/"})))
+        self.assertTrue(release_download_problems(job(*good, {"name": "zipsign-tool", "path": "dist"})))
+        self.assertTrue(release_download_problems(job(*good[1:])))
+
+    def test_the_build_guard_reads_the_scripts_a_job_runs(self) -> None:
+        # The sign job's `run:` only names scripts/sign_archives.sh; a
+        # `cargo install` added inside it must count as the job's.
+        text = runs_and_scripts(self.jobs["sign"])
+        self.assertIn("zipsign sign", text)
+        self.assertEqual(referenced_scripts({"steps": [{"run": "scripts/sign_archives.sh dist keys"}]}),
+                         ["scripts/sign_archives.sh"])
+
+    def test_the_build_guard_sees_the_old_in_step_install(self) -> None:
+        # The layout this replaced: the key in the env of the step that ran
+        # `cargo install zipsign`. The guard must catch it.
+        old = {"steps": [{"env": {"K": "${{ " + SIGNING_KEY + " }}"},
+                          "run": 'cargo install zipsign --locked --version "$V"'}]}
+        self.assertTrue(reads_a_secret(old))
+        self.assertIsNotNone(BUILDS.search(runs(old)))
+
+    def test_zipsign_is_built_by_a_job_that_holds_no_secret(self) -> None:
+        job = self.jobs["zipsign"]
+        self.assertFalse(reads_a_secret(job))
+        self.assertIn("cargo install zipsign --locked --version", runs(job))
+        self.assertNotIn("environment", job)
+        self.assertIn("zipsign", self.jobs["sign"]["needs"])
+
+    def test_no_other_job_can_see_a_secret(self) -> None:
+        # Stronger than the BUILDS list: whatever a later edit runs, only
+        # `sign` can read a secret, and `sign` runs GitHub's actions only.
+        self.assertEqual([n for n, j in self.jobs.items() if reads_a_secret(j)], ["sign"])
+
+    def test_reads_a_secret_sees_every_spelling(self) -> None:
+        for text in ("${{ toJSON(secrets) }}", "${{ secrets['ZIPSIGN_PRIVATE_KEY'] }}", "${{ secrets.X }}"):
+            self.assertTrue(reads_a_secret({"steps": [{"run": text}]}), text)
+        self.assertTrue(reads_a_secret({"uses": "./.github/workflows/x.yml", "secrets": "inherit"}))
+        self.assertFalse(reads_a_secret({"steps": [{"env": {"T": "${{ secrets.GITHUB_TOKEN }}"}}]}))
+
+    def test_builds_sees_the_usual_spellings(self) -> None:
+        for cmd in ("cargo +nightly build", "pip3 install x", "python -m pip install x", "uvx ruff",
+                    "npx foo", "pnpm dlx foo", "docker run img", "go install x@latest",
+                    # release.yml's sdist job runs both (review of #204).
+                    "pipx run uv build jubarte-python/compat", "uv build x", "pipx install x"):
+            self.assertIsNotNone(BUILDS.search(cmd), cmd)
+
+    def test_no_secret_at_workflow_level_and_no_reusable_jobs(self) -> None:
+        # A workflow-level `env:` reaches every job, and a job-level `uses:`
+        # runs a workflow this test does not read.
+        wf = load()
+        self.assertNotRegex(yaml.safe_dump(wf.get("env") or {}), r"\bsecrets\b")
+        self.assertEqual([n for n, j in self.jobs.items() if "uses" in j], [])
+
+    def test_sign_is_the_only_job_in_any_workflow_in_the_signing_environment(self) -> None:
+        holders = [
+            f"{name}:{job_name}"
+            for name, wf in all_workflows().items()
+            for job_name, job in (wf.get("jobs") or {}).items()
+            if env_name(job) == "signing"
+        ]
+        self.assertEqual(holders, ["release.yml:sign"])
+
+    def test_each_hand_over_artifact_has_one_producer(self) -> None:
+        # The signed archives and the zipsign binary are each uploaded by
+        # the one job that made them, so no build job can supply either.
+        producers: dict[str, list[str]] = {}
+        for n, j in self.jobs.items():
+            for s in j.get("steps", []):
+                if s.get("uses", "").startswith("actions/upload-artifact@"):
+                    producers.setdefault(str(s["with"]["name"]), []).append(n)
+        self.assertEqual(producers.get(SIGNED_ARTIFACT), ["sign"])
+        self.assertEqual(producers.get("zipsign-tool"), ["zipsign"])
+
+    def test_the_release_ships_the_sign_job_output_only(self) -> None:
+        # The unsigned `jubarte-*` build artifacts must not reach dist/ of
+        # the GitHub release, where they would overwrite or sit beside the
+        # signed ones.
+        release = self.jobs["release"]
+        self.assertEqual(release_download_problems(release), [])
+        sign = self.jobs["sign"]
+        uploads = [s for s in sign["steps"] if s.get("uses", "").startswith("actions/upload-artifact@")]
+        self.assertEqual([s["with"]["name"] for s in uploads], [SIGNED_ARTIFACT])
+        self.assertIn("scripts/sign_archives.sh", runs(sign))
+
+
+# Build containers are named by digest (#2559): a tag can be moved to another
+# image, a digest cannot. The tag stays in the reference for the reader
+# (docker ignores a tag next to a digest); docs/maintainers/build-images.md
+# says how to bump one.
+DIGEST_PIN = re.compile(r"\A[a-z0-9][a-z0-9./_-]*(:[\w.-]+)?@sha256:[0-9a-f]{64}\Z")
+# A shell `image=` assignment, bare or in a `case` arm (`x86_64) image=… ;;`).
+IMAGE_ASSIGNMENT = re.compile(r"^\s*(?:(\S+)\)\s*)?(?:export\s+)?image=([^\s;]*)", re.M)
+# `docker run` options that take a value as the next word.
+DOCKER_RUN_VALUE_OPTIONS = {
+    "-v", "--volume", "-w", "--workdir", "-e", "--env", "--env-file", "-u", "--user",
+    "--name", "--platform", "--entrypoint", "--network", "--mount", "-p", "--publish",
+}
+# The image maturin-action e83996d (v1.51.0) picks for each Linux row when
+# `container:` is empty (src/index.ts DEFAULT_CONTAINERS, on a runner of the
+# row's own architecture). A pin keeps the action's choice, so a wheel is
+# built in the image it was built in before the pin.
+MATURIN_DEFAULT_IMAGE = {
+    ("x86_64", "2_28"): "quay.io/pypa/manylinux_2_28_x86_64",
+    ("aarch64", "2_28"): "quay.io/pypa/manylinux_2_28_aarch64",
+    ("x86_64", "musllinux_1_2"): "ghcr.io/rust-cross/rust-musl-cross:x86_64-musl",
+    ("aarch64", "musllinux_1_2"): "ghcr.io/rust-cross/rust-musl-cross:aarch64-musl",
+}
+MATURIN_COMMAND = re.compile(r"\bmaturin\s+(?:sdist|build|publish|develop|upload)\b")
+PINNED_MATURIN_COMMAND = re.compile(r"\bpipx run --spec maturin==(\d+\.\d+\.\d+) maturin\s+(?:sdist|build|publish|develop|upload)\b")
+
+
+def joined(run: str) -> str:
+    """A run script with its backslash line continuations joined."""
+    return re.sub(r"\\\n\s*", " ", run)
+
+
+def docker_run_images(line: str) -> list[str | None]:
+    """The image word of each `docker run` on `line`; None where none is found."""
+    images: list[str | None] = []
+    for segment in re.split(r"\bdocker\s+run\b", line)[1:]:
+        try:
+            words = shlex.split(segment)
+        except ValueError:
+            images.append(None)
+            continue
+        image, i = None, 0
+        while i < len(words):
+            if words[i] in DOCKER_RUN_VALUE_OPTIONS:
+                i += 2
+            elif words[i].startswith("-"):
+                i += 1
+            else:
+                image = words[i]
+                break
+        images.append(image)
+    return images
+
+
+def build_invocations(job: dict) -> list[tuple[str | None, str]]:
+    """(image, line) for each line of `job` that runs scripts/build_*.
+
+    The image is the `docker run` image on that line, `$image` when it is
+    the variable, and None when the build runs outside a container."""
+    found = []
+    for step in job["steps"]:
+        for line in joined(step.get("run", "")).splitlines():
+            if "scripts/build_" in line:
+                images = docker_run_images(line)
+                found.append((images[0] if len(images) == 1 else None, line.strip()))
+    return found
+
+
+def image_assignments(job: dict) -> list[tuple[str, str]]:
+    """(case arm or "", value) for every `image=` in a step that runs scripts/build_*."""
+    found = []
+    for step in job["steps"]:
+        text = joined(step.get("run", ""))
+        if "scripts/build_" in text:
+            found += IMAGE_ASSIGNMENT.findall(text)
+    return found
+
+
+def image_name(ref: str) -> str:
+    """`repo` for a manylinux ref, `repo:tag` for rust-musl-cross (its tag names the target)."""
+    name = ref.split("@", 1)[0]
+    repo = name.rpartition(":")[0] if ":" in name.split("/")[-1] else name
+    return name if repo.startswith("ghcr.io/rust-cross/") else repo
+
+
+def build_image_problems(job: dict) -> list[str]:
+    """Why the builds of `job` do not run in digest-pinned images; empty when they do."""
+    problems = []
+    assignments = image_assignments(job)
+    for arm, value in assignments:
+        if not DIGEST_PIN.search(value):
+            problems.append(f"image={value!r} is not pinned by digest")
+        if arm in ("x86_64", "aarch64") and arm not in image_name(value):
+            problems.append(f"the {arm} arm builds in {value!r}")
+    for image, line in build_invocations(job):
+        if image is None:
+            problems.append(f"no single container image for: {line}")
+        elif image == "$image":
+            if not assignments:
+                problems.append(f"$image is never assigned for: {line}")
+        elif not DIGEST_PIN.search(image):
+            problems.append(f"{image!r} is not pinned by digest: {line}")
+    return problems
+
+
+class BuildPins(unittest.TestCase):
+    def setUp(self) -> None:
+        self.jobs = load()["jobs"]
+
+    def test_the_binaries_build_in_digest_pinned_images(self) -> None:
+        binaries = self.jobs["binaries"]
+        self.assertEqual(build_image_problems(binaries), [])
+        # The glibc build (two arms) and the musl build.
+        self.assertEqual(len(build_invocations(binaries)), 2)
+        self.assertEqual(sorted(arm for arm, _ in image_assignments(binaries)), ["aarch64", "x86_64"])
+
+    def test_the_guard_catches_an_unpinned_build(self) -> None:
+        pin = "quay.io/pypa/manylinux_2_28_x86_64:t@sha256:" + "a" * 64
+        aarch = "quay.io/pypa/manylinux_2_28_aarch64:t@sha256:" + "b" * 64
+        case = f'case "$a" in\n x86_64) image={pin} ;;\n aarch64) image={aarch} ;;\nesac\n'
+        build = 'docker run --rm -v "$PWD":/work -w /work "$image" \\\n  bash scripts/build_manylinux_binary.sh "$t"\n'
+        bad = {
+            "tag-only case arm": case.replace(pin, "quay.io/pypa/manylinux_2_28_x86_64") + build,
+            "tag-only override after the case": case + "image=quay.io/pypa/manylinux_2_28_x86_64:latest\n" + build,
+            "arms swapped": case.replace(pin, "@X").replace(aarch, pin).replace("@X", aarch) + build,
+            "tag-only literal": "docker run --rm -v x:/w rust:1-alpine \\\n  sh scripts/build_musl_binary.sh t",
+            "through sh -ec": "docker run --rm rust:1-alpine sh -ec 'scripts/build_musl_binary.sh t'",
+            "on the host": "sh -ec 'scripts/build_musl_binary.sh t'",
+            "another variable": case + build.replace('"$image"', '"$IMAGE"'),
+        }
+        for label, run in bad.items():
+            with self.subTest(label):
+                self.assertNotEqual(build_image_problems({"steps": [{"run": run}]}), [])
+        self.assertEqual(build_image_problems({"steps": [{"run": case + build}]}), [])
+
+    def test_a_digest_pin_is_the_whole_reference(self) -> None:
+        pin = "quay.io/pypa/manylinux_2_28_x86_64:t@sha256:" + "a" * 64
+        self.assertRegex(pin, DIGEST_PIN)
+        for bad in (pin + "\n", pin + " ", " " + pin, pin[:-1], "quay.io/pypa/manylinux_2_28_x86_64:t"):
+            self.assertIsNone(DIGEST_PIN.search(bad), repr(bad))
+
+    def test_every_linux_wheel_names_its_container_by_digest(self) -> None:
+        wheels = self.jobs["wheels"]
+        (step,) = [s for s in wheels["steps"] if s.get("uses", "").startswith("PyO3/maturin-action@")]
+        self.assertEqual(step["with"].get("container"), "${{ matrix.container }}")
+        linux = 0
+        for row in wheels["strategy"]["matrix"]["include"]:
+            if "manylinux" not in row:
+                self.assertNotIn("container", row, row["artifact"])
+                continue
+            linux += 1
+            ref = row.get("container", "")
+            self.assertRegex(ref, DIGEST_PIN, row["artifact"])
+            self.assertEqual(image_name(ref), MATURIN_DEFAULT_IMAGE[row["target"], row["manylinux"]], row["artifact"])
+        self.assertEqual(linux, 4)
+
+    def test_maturin_is_one_exact_version(self) -> None:
+        # Without it the action installs the newest maturin that fits
+        # jubarte-python/pyproject.toml's range, so a new maturin release
+        # changes the build of an unchanged tag. The sdist job runs maturin
+        # through pipx, which must name the same version.
+        (step,) = [s for s in self.jobs["wheels"]["steps"] if s.get("uses", "").startswith("PyO3/maturin-action@")]
+        version = str(step["with"].get("maturin-version", ""))
+        self.assertRegex(version, r"^v\d+\.\d+\.\d+$")
+        for name, job in self.jobs.items():
+            for s in job.get("steps", []):
+                run = joined(s.get("run", ""))
+                commands = MATURIN_COMMAND.findall(run)
+                pinned = PINNED_MATURIN_COMMAND.findall(run)
+                self.assertEqual(len(pinned), len(commands), f"{name}: {run}")
+                self.assertEqual(set(pinned) - {version[1:]}, set(), name)
+
+    def test_the_local_publish_fallback_builds_with_the_same_maturin(self) -> None:
+        # release.sh --local-publish --no-wait builds the wheel and sdist
+        # PyPI gets on the maintainer's machine: a bare `uvx maturin` there
+        # takes the newest release, not the workflow's (review of #205).
+        (step,) = [s for s in self.jobs["wheels"]["steps"] if s.get("uses", "").startswith("PyO3/maturin-action@")]
+        version = str(step["with"]["maturin-version"])[1:]
+        text = (HERE / "release.sh").read_text(encoding="utf-8")
+        # Commands, not the comments and the step table that name them.
+        code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#") and "|" not in line[:3])
+        commands = MATURIN_COMMAND.findall(code)
+        pinned = re.findall(r"\buv(?:x --no-build --from| run --no-build --with) maturin==(\d+\.\d+\.\d+) maturin\s+(?:sdist|build|publish|develop|upload)\b", code)
+        self.assertEqual(len(commands), 4, commands)
+        self.assertEqual(len(pinned), len(commands), "a release.sh maturin command names no version")
+        self.assertEqual(set(pinned), {version})
+
+    def test_the_sdist_is_built_by_the_pinned_maturin(self) -> None:
+        runs_ = [joined(s.get("run", "")) for s in self.jobs["sdist"]["steps"]]
+        self.assertTrue(any(PINNED_MATURIN_COMMAND.search(r) for r in runs_), runs_)
 
 
 class Crates(unittest.TestCase):
     def setUp(self) -> None:
         self.job = load()["jobs"]["publish-crates"]
 
-    def test_runs_on_the_self_hosted_runners(self) -> None:
-        # Self-hosted unless the LINUX_RUNNER variable names a GitHub-hosted
-        # runner while the self-hosted ones are down.
-        self.assertEqual(self.job["runs-on"], LINUX_RUNNER)
+    def test_runs_on_a_fresh_github_hosted_runner(self) -> None:
+        # Never a self-hosted runner: those also run pull requests (#333).
+        self.assertEqual(self.job["runs-on"], "ubuntu-latest")
 
     def test_the_token_comes_from_the_auth_action(self) -> None:
         i = step_index(self.job, lambda s: "rust-lang/crates-io-auth-action@" in s.get("uses", ""))
@@ -463,10 +910,9 @@ class PyPI(unittest.TestCase):
     def setUp(self) -> None:
         self.job = load()["jobs"]["publish-pypi"]
 
-    def test_runs_on_the_self_hosted_runners(self) -> None:
-        # Self-hosted unless the LINUX_RUNNER variable names a GitHub-hosted
-        # runner while the self-hosted ones are down.
-        self.assertEqual(self.job["runs-on"], LINUX_RUNNER)
+    def test_runs_on_a_fresh_github_hosted_runner(self) -> None:
+        # Never a self-hosted runner: those also run pull requests (#333).
+        self.assertEqual(self.job["runs-on"], "ubuntu-latest")
 
     def test_waits_for_every_wheel(self) -> None:
         self.assertIn("wheels", self.job["needs"])

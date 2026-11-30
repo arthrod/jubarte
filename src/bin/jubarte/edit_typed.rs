@@ -868,6 +868,9 @@ fn prepare_and_publish(
                     refuse_output_alias(path, &filtered)
                 },
                 source: &|| recheck_edit_source(action.file(), source),
+                replaced: &|path, current| {
+                    super::replaced_matches(path, current, &jubarte::inspect::source_sha256(source))
+                },
             },
         )
         .map_err(publish_failure)?;

@@ -3,7 +3,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# One-stop release for the whole jubarte family:
+# One-stop release for the whole jubarte family. scripts/publish.sh is the
+# command a maintainer runs: it checks every channel, syncs jandira-tech/jubarte,
+# runs this script in a fresh clone and then publishes the App Store build
+# (docs/maintainers/PUBLISHING.md).
 #
 #   scripts/release.sh 0.9.2 \
 #     --changelog-summary "…"  required → `> **Summary.** …` under ## [0.9.2]
@@ -171,7 +174,7 @@ before|you|Decide where the release runs: a clean worktree on main, release PR m
 before|you|release_info: the bench wrote the six evidence files for @V@ BEFORE this script runs (its step 3 refuses without them); with a bench checkout at hand the sha256 columns are verified against the real files. An interrupted flow resumes with --only and the stages still owed (install, sample, generate, export, measure, convert, score, write; the order never changes). LibreOffice renders the fixtures it lacks only as 26.8.0.3, the build its work folder names, and the flow refuses another — when the soffice on PATH is newer, install 26.8.0.3 beside it and export SOFFICE=<that LibreOffice.app>/Contents/MacOS/soffice|cd ../neurotic_docx_bench && uv run python -m neurotic_docx_bench.jubarte_release_info @V@ --engine-dir <engine> --binary <candidate>
 before|you|identity: the candidate that produced the scored outputs is byte-identical in output to the release commit's binary on the release samples (the two-binary identity run, exit 0 and its identity.log kept), or the assumption is stated in the release notes when skipped|python3 scripts/identity.py <candidate> <release-commit binary> <out dir> release_info/sample_*_@V@_*.csv --root ../neurotic_docx_bench (outputs named by row index; keeps only differences)
 before|you|parity: the CLI, PyO3 and WASM bindings agree on the samples, build identity proven (--expect-commit HEAD), stale artifacts refused|bash tools/parity/build.sh tools/parity/parity-work; uv run --python 3.12 --script tools/parity/parity_check.py --cli target/release/jubarte --py-python jubarte-python/.venv/bin/python --wasm tools/parity/parity-work/wasm-pkg --expect-commit "$(git rev-parse HEAD)" --engine-dir . --pairs release_info/sample_redline_@V@_*.csv
-0|auto|release.yml reviewed before the tag, by scripts/test_release_workflow.py on Python 3.12: the wheel matrix (7 jobs) equals the README's supported-environments row and scripts/check_release_artifacts.py REQUIRED_WHEEL_TAGS, the binary matrix (5 jobs) equals step 11's list, the three publish jobs (crates.io, PyPI, npm) run in the release environment the trusted publishers name (#1642) and alone with the GitHub-release attestation may mint an id-token, every action is SHA-pinned; GitHub holds the release environment and, whenever keys/ holds a public key, the ZIPSIGN_PRIVATE_KEY secret — the signed era refuses unsigned archives|uv run --no-project --python 3.12 --with pyyaml python scripts/test_release_workflow.py; gh api repos/jandira-tech/jubarte/environments/release (docs/SELF_UPDATE.md, Signed releases)
+0|auto|release.yml reviewed before the tag, by scripts/test_release_workflow.py on Python 3.12: the wheel matrix (7 jobs) equals the README's supported-environments row and scripts/check_release_artifacts.py REQUIRED_WHEEL_TAGS, the binary matrix (5 jobs) equals step 11's list, the three publish jobs (crates.io, PyPI, npm) run in the release environment the trusted publishers name (#1642) and alone with the GitHub-release attestation may mint an id-token, every action is SHA-pinned; GitHub holds the release environment, no repository-level ZIPSIGN_PRIVATE_KEY and, whenever keys/ holds a public key, a signing environment with a required reviewer, a deployment policy of `v*` tags alone and that secret; a failed secret listing stops the run — the signed era refuses unsigned archives|uv run --no-project --python 3.12 --with pyyaml python scripts/test_release_workflow.py; gh api repos/jandira-tech/jubarte/environments/release (docs/SELF_UPDATE.md, Signed releases)
 before|you|CI of the release PR: read each red check's log — fix only genuine test or coverage failures; billing, quota, paused-bot and runner-offline reds are reported and left; pushes that start hosted runners are batched into ONE|gh run view <run-id> --log-failed (one batched push per review round)
 8|auto|main takes the release: scripts/push_main.sh pushes, or opens a pull request for the release commits and merges it at once; a refusal (a "Restrict updates" rule with an empty bypass list refuses even an admin merge, and only the owner changes rulesets) stops the run with nothing published|gh api repos/jandira-tech/jubarte/rulesets
 before|you|a run in flight owns its worktree: the version bump stays uncommitted from step 1 to step 8 by design — nobody commits, pushes, edits or tidies there until the script ends (0.11.2: the bump was committed mid-run with a .gitignore line that made step 8 unable to stage the vendored app); and only release.sh pushes main and the tag — a hand-pushed tag starts release.yml while steps 9 to 13 never run here (0.13.0: step 13 never ran, so jubarte.pro and the app's facts stayed on 0.12.0); an interrupted run resumes by running release.sh again with the same summaries|git -C <release worktree> status --short (changes there during a run are the release, not dirt)
@@ -926,7 +929,8 @@ gh auth status >/dev/null 2>&1 || die "gh not authenticated — run \`gh auth lo
 # release.yml publishes the registries through OIDC; tokens are asked for
 # only when this machine publishes instead.
 if [ "$LOCAL_PUBLISH" = 1 ] || [ "$LOCAL_CRATES" = 1 ]; then
-  [ -s "$HOME/.cargo/credentials.toml" ] || [ -s "$HOME/.cargo/credentials" ] \
+  # Where cargo reads them, and scripts/publish.sh's readiness too.
+  [ -s "${CARGO_HOME:-$HOME/.cargo}/credentials.toml" ] || [ -s "${CARGO_HOME:-$HOME/.cargo}/credentials" ] \
     || [ -n "${CARGO_REGISTRY_TOKEN:-}" ] \
     || die "no crates.io credentials — run \`cargo login\`"
 fi
@@ -955,10 +959,28 @@ uv run -q --no-project --python 3.12 --with pyyaml python scripts/test_release_w
   || die "release.yml fails its review — run: uv run --no-project --python 3.12 --with pyyaml python scripts/test_release_workflow.py"
 gh api repos/jandira-tech/jubarte/environments/release >/dev/null 2>&1 \
   || die "no \`release\` environment on GitHub — the registries trust release.yml in that environment (#1642)"
+# The signing key is a secret of the `signing` environment, which release.yml's
+# `sign` job alone runs in (docs/SELF_UPDATE.md, "Signed releases"). A
+# repository-level copy is readable by every workflow, pull requests
+# included, so one is refused even before keys/ holds a public key. The list
+# is read first: a failed `gh` must stop the release, not pass as "no secret".
+repo_secrets=$(gh secret list -R jandira-tech/jubarte --json name -q '.[].name' </dev/null 2>/dev/null) \
+  || die "cannot list the repository's secrets (gh secret list -R jandira-tech/jubarte) — a repository-level ZIPSIGN_PRIVATE_KEY would go unnoticed"
+printf '%s\n' "$repo_secrets" | grep -x ZIPSIGN_PRIVATE_KEY >/dev/null \
+  && die "ZIPSIGN_PRIVATE_KEY is a repository secret, readable by every workflow — delete it (gh secret delete ZIPSIGN_PRIVATE_KEY -R jandira-tech/jubarte) and keep it in the signing environment only"
 if compgen -G 'keys/*.pub' >/dev/null; then
-  gh secret list -R jandira-tech/jubarte --json name -q '.[].name' </dev/null 2>/dev/null \
+  gh api repos/jandira-tech/jubarte/environments/signing --jq '[.protection_rules[].type]' </dev/null 2>/dev/null \
+    | grep -q required_reviewers \
+    || die "keys/ holds a release public key but the \`signing\` environment is missing or has no required reviewer — release.yml's sign job holds the key there"
+  # Only `v*` tags may deploy to `signing` — one tag rule and no branch rule —
+  # so a run from a branch cannot ask for the key (docs/SELF_UPDATE.md step 3).
+  gh api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies \
+    --jq '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' </dev/null 2>/dev/null \
+    | grep -x 'tag v\*' >/dev/null \
+    || die "the \`signing\` environment does not limit deployments to \`v*\` tags alone — set its deployment policy (docs/SELF_UPDATE.md step 3)"
+  gh secret list -R jandira-tech/jubarte --env signing --json name -q '.[].name' </dev/null 2>/dev/null \
     | grep -x ZIPSIGN_PRIVATE_KEY >/dev/null \
-    || die "keys/ holds a release public key but the ZIPSIGN_PRIVATE_KEY secret is not set — signed-era binaries would refuse this release"
+    || die "keys/ holds a release public key but the signing environment has no ZIPSIGN_PRIVATE_KEY secret — signed-era binaries would refuse this release"
 fi
 step "release.yml reviewed; the release environment and the signing secret are in place"
 
@@ -1112,34 +1134,42 @@ say "3. release_info — the benchmark evidence of $VER"
 # evidence names real, unmodified files. Without one, the sha256 columns
 # are format-checked only (present, paired, 64 lowercase hex), and that is
 # said out loud below.
-BENCH_ROOT=""
-if [ -n "${NEUROTIC_DOCX_BENCH:-}" ] && [ -d "$NEUROTIC_DOCX_BENCH" ]; then
-  BENCH_ROOT="$NEUROTIC_DOCX_BENCH"
-elif [ -d ../neurotic_docx_bench ]; then
-  BENCH_ROOT="$(cd ../neurotic_docx_bench && pwd)"
-fi
-if [ -n "$BENCH_ROOT" ]; then
-  python3 scripts/check_release_info.py "$VER" --bench-root "$BENCH_ROOT" \
-    || die "release_info/ does not carry $VER's six files, or they do not match the bench's files — run the bench flow that writes them (release_info/README.md), commit them, then rerun"
-  step "six files verified: samples + results + website/app data (sha256 columns checked against $BENCH_ROOT)"
+# A dry run before the bench has scored the candidate (scripts/publish.sh
+# --rehearse) has no evidence yet: it says so and goes on, so the steps
+# after this one are rehearsed too. A release, or a dry run where any of
+# this version's evidence exists, checks all of it.
+if [ "$DRY_RUN" = 1 ] && ! ls release_info/*_"$VER"_* >/dev/null 2>&1; then
+  echo "  ! DRY RUN: release_info/ holds no $VER evidence yet — its checks are skipped; a release stops here until the bench flow writes the six files" >&2
 else
-  echo "  ! no bench checkout found (NEUROTIC_DOCX_BENCH, ../neurotic_docx_bench) — the samples' sha256 columns are format-checked only, not verified against real files" >&2
-  python3 scripts/check_release_info.py "$VER" \
-    || die "release_info/ does not carry $VER's six files — run the bench flow that writes them (release_info/README.md), commit them, then rerun"
-  step "six files verified: samples + results + website/app data (sha256 columns format-checked only)"
+  BENCH_ROOT=""
+  if [ -n "${NEUROTIC_DOCX_BENCH:-}" ] && [ -d "$NEUROTIC_DOCX_BENCH" ]; then
+    BENCH_ROOT="$NEUROTIC_DOCX_BENCH"
+  elif [ -d ../neurotic_docx_bench ]; then
+    BENCH_ROOT="$(cd ../neurotic_docx_bench && pwd)"
+  fi
+  if [ -n "$BENCH_ROOT" ]; then
+    python3 scripts/check_release_info.py "$VER" --bench-root "$BENCH_ROOT" \
+      || die "release_info/ does not carry $VER's six files, or they do not match the bench's files — run the bench flow that writes them (release_info/README.md), commit them, then rerun"
+    step "six files verified: samples + results + website/app data (sha256 columns checked against $BENCH_ROOT)"
+  else
+    echo "  ! no bench checkout found (NEUROTIC_DOCX_BENCH, ../neurotic_docx_bench) — the samples' sha256 columns are format-checked only, not verified against real files" >&2
+    python3 scripts/check_release_info.py "$VER" \
+      || die "release_info/ does not carry $VER's six files — run the bench flow that writes them (release_info/README.md), commit them, then rerun"
+    step "six files verified: samples + results + website/app data (sha256 columns format-checked only)"
+  fi
+  # The candidate the bench scored was built from the commit both results
+  # name; its CLI engine inputs must be this tree's (#1752). HEAD is the
+  # committed tree: step 1's bump is not committed yet, and a resumed run's
+  # release commit changes only what the check sets aside.
+  python3 scripts/check_evidence_engine.py "$VER" \
+    || die "the evidence was not scored on this tree's engine (above) — rebuild the candidate from HEAD and rerun the bench flow, or take the engine change out"
+  # The measured sentence ships in the CHANGELOG (from --changelog-summary, step
+  # 4), the GitHub notes, the app's changelog and About window and jubarte.pro:
+  # each figure must be the evidence's own, at two decimals (#1753).
+  python3 scripts/check_release_info.py "$VER" --summary "$CHANGELOG_SUMMARY" --changelog "$APP_REPO/CHANGELOG.md" >/dev/null \
+    || die "the measured sentence of --changelog-summary or $APP_REPO/CHANGELOG.md does not state the evidence's aggregates (above)"
+  step "the measured sentence states the evidence's aggregates (the changelog summary and the app's changelog)"
 fi
-# The candidate the bench scored was built from the commit both results
-# name; its CLI engine inputs must be this tree's (#1752). HEAD is the
-# committed tree: step 1's bump is not committed yet, and a resumed run's
-# release commit changes only what the check sets aside.
-python3 scripts/check_evidence_engine.py "$VER" \
-  || die "the evidence was not scored on this tree's engine (above) — rebuild the candidate from HEAD and rerun the bench flow, or take the engine change out"
-# The measured sentence ships in the CHANGELOG (from --changelog-summary, step
-# 4), the GitHub notes, the app's changelog and About window and jubarte.pro:
-# each figure must be the evidence's own, at two decimals (#1753).
-python3 scripts/check_release_info.py "$VER" --summary "$CHANGELOG_SUMMARY" --changelog "$APP_REPO/CHANGELOG.md" >/dev/null \
-  || die "the measured sentence of --changelog-summary or $APP_REPO/CHANGELOG.md does not state the evidence's aggregates (above)"
-step "the measured sentence states the evidence's aggregates (the changelog summary and the app's changelog)"
 check_now 3
 
 # =============================================================================
@@ -1334,7 +1364,7 @@ if [ "$SKIP_GATES" = 0 ]; then
   # jubarte-python/uv.lock is tracked; whatever uv rewrites in it ships in
   # the release commit (step 8), so the tree stays clean for a resumed run.
   (cd jubarte-python \
-    && uv run --with maturin maturin develop --release >/dev/null \
+    && uv run --no-build --with maturin==1.16.0 maturin develop --release >/dev/null \
     && uv run --with pytest pytest -q)
   # every package folder carries the root LICENSE and NOTICE, and the
   # THIRD_PARTY_NOTICES.md beside each file adapted from another project
@@ -1439,7 +1469,7 @@ fi
 # sdists and the `head -1` below picked the lexicographically oldest (a
 # leftover 0.11.1 sorts before 0.11.2), killing the grep on a healthy tree.
 rm -rf target/release-check
-uvx maturin sdist --manifest-path jubarte-python/Cargo.toml --out target/release-check >/dev/null
+uvx --no-build --from maturin==1.16.0 maturin sdist --manifest-path jubarte-python/Cargo.toml --out target/release-check >/dev/null
 # The pypi summary must survive into the sdist or we stop here.
 sdist=$(find target/release-check -maxdepth 1 -name '*.tar.gz' 2>/dev/null | head -1)
 [ -n "$sdist" ] || die "maturin produced no sdist"
@@ -1720,13 +1750,16 @@ release_from_artifacts() {
   local run_id=$1 a missing=""
   rm -rf dist/release dist/release-art
   mkdir -p dist/release
-  # The run's sdist artifact is the one publish-pypi uploads: the release
-  # takes it as is, never a second maturin build with other bytes.
-  gh run download "$run_id" -D dist/release-art -R jandira-tech/jubarte
-  # The raw skill-<target> uploads carry the same names as the gate's
-  # checked copies (skill-checked), without their hashes: only the checked
-  # set may reach the flat folder, or one would overwrite the other.
-  find dist/release-art -mindepth 1 -maxdepth 1 -type d -name 'skill-*' ! -name skill-checked -exec rm -rf {} +
+  # Only the artifacts the release job ships, each in its own folder: the
+  # sign job's archives (never the unsigned jubarte-* builds, which
+  # signed-era binaries refuse), the wheels, the sdist (the one
+  # publish-pypi uploads, never a second maturin build with other bytes)
+  # and the skill gate's checked copies (never the raw skill-<target>
+  # uploads of the same names). zipsign-tool and the rest stay out.
+  gh run download "$run_id" -D dist/release-art -R jandira-tech/jubarte \
+    -n signed-archives -n skill-checked -p 'wheel-*' -p 'sdist-*'
+  [ -d dist/release-art/signed-archives ] \
+    || die "release.yml run $run_id has no signed-archives artifact (its sign job did not finish) — no GitHub release was created; approve or rerun the sign job on $TAG, then rerun this script"
   find dist/release-art -type f -exec mv {} dist/release/ \;
   rm -rf dist/release-art
   # A run that lost a wheel job (or the sdist) never becomes a public
@@ -1819,8 +1852,8 @@ elif [ "$LOCAL_PUBLISH" = 1 ]; then
       *[[:space:]]*) die "whitespace in \$HOME or the checkout path; cargo splits RUSTFLAGS on it" ;;
     esac
     RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$repo_logical=jubarte-redlines --remap-path-prefix=$repo_physical=jubarte-redlines" \
-      uvx maturin build --release --manifest-path jubarte-python/Cargo.toml --out dist/pypi
-    uvx maturin sdist --manifest-path jubarte-python/Cargo.toml --out dist/pypi
+      uvx --no-build --from maturin==1.16.0 maturin build --release --manifest-path jubarte-python/Cargo.toml --out dist/pypi
+    uvx --no-build --from maturin==1.16.0 maturin sdist --manifest-path jubarte-python/Cargo.toml --out dist/pypi
     uv build jubarte-python/compat --out-dir dist/pypi
     echo "  ! only the local-platform wheel + sdist will reach PyPI (--no-wait given)" >&2
   fi
