@@ -407,7 +407,7 @@ SIGNING_KEY = "secrets.ZIPSIGN_PRIVATE_KEY"
 # processes when the job ends, not between steps.
 BUILDS = re.compile(
     r"\b(cargo\s+(\+\S+\s+)?(install|build|run|test|nextest|publish|bench|check|clippy|doc)"
-    r"|pip3?\s+install|python3?\s+-m\s+pip\s+install|uvx|uv\s+(pip|sync|run|tool)"
+    r"|pip3?\s+install|python3?\s+-m\s+pip\s+install|pipx\s+(run|install)|uvx|uv\s+(pip|sync|run|tool|build)"
     r"|pnpm\s+(install|i|add|dlx|exec)|npx|npm\s+(install|ci|i|exec)|maturin"
     r"|docker\s+(run|build)|go\s+(install|build|run))\b"
 )
@@ -507,7 +507,9 @@ class Signing(unittest.TestCase):
 
     def test_builds_sees_the_usual_spellings(self) -> None:
         for cmd in ("cargo +nightly build", "pip3 install x", "python -m pip install x", "uvx ruff",
-                    "npx foo", "pnpm dlx foo", "docker run img", "go install x@latest"):
+                    "npx foo", "pnpm dlx foo", "docker run img", "go install x@latest",
+                    # release.yml's sdist job runs both (review of #204).
+                    "pipx run uv build jubarte-python/compat", "uv build x", "pipx install x"):
             self.assertIsNotNone(BUILDS.search(cmd), cmd)
 
     def test_no_secret_at_workflow_level_and_no_reusable_jobs(self) -> None:
