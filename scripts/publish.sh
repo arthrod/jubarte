@@ -309,7 +309,7 @@ check_app() {
   if command -v bench >/dev/null 2>&1 && [ -f "${BENCH_ROOT:-$HOME/T/bench}/repos.toml" ]; then
     ok app "bench (bench-ops): bench fetch pins the site's benchmark release"
   elif command -v bench >/dev/null 2>&1; then
-    fail app "bench has no repos.toml → git clone https://github.com/arthrod/bench-ops ~/T/bench (or set BENCH_ROOT)"
+    fail app "bench has no repos.toml → clone https://github.com/arthrod/bench-ops into its default root, $HOME/T/bench, or set BENCH_ROOT to a clone"
   else
     fail app "no bench command → uv tool install git+https://github.com/arthrod/bench-ops"
   fi
