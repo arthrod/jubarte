@@ -197,9 +197,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--market-dir", type=Path, help="new directory for Claude/Gemini/Codex wrapper")
-    parser.add_argument("--mcpb-dir", type=Path, help="new directory containing only the Claude Desktop bundle")
+    parser.add_argument(
+        "--market-dir",
+        type=Path,
+        help="new directory for Claude/Gemini/Codex wrapper; records the digest of the .mcpb already in --output",
+    )
+    parser.add_argument(
+        "--mcpb-dir",
+        type=Path,
+        help="new directory containing only the Claude Desktop bundle; package it before --market-dir, in its own call",
+    )
     args = parser.parse_args(argv)
+    if args.market_dir is not None and args.mcpb_dir is not None:
+        # The market wrapper records the .mcpb's digest: in one call it was
+        # staged before that .mcpb existed, or beside a stale one (#327).
+        print(
+            "REFUSED: --market-dir and --mcpb-dir in one call; run --mcpb-dir, "
+            "write the .mcpb into --output, then run --market-dir",
+            file=sys.stderr,
+        )
+        return 1
     try:
         print(package(args.root, args.variant, args.target, args.binary, args.output, args.market_dir, args.mcpb_dir))
     except (ValueError, OSError) as error:

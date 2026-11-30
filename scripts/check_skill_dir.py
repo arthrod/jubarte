@@ -27,8 +27,11 @@ MAX_SKL_LINES = 500
 MAX_SKL_BYTES = 24576
 MAX_REF_BYTES = 262144
 
-# A link's destination, before an optional CommonMark title ("…", '…' or (…)).
-LINK_RE = re.compile(r"""\[[^\]]*\]\(([^)\s]+)(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)""")
+# A link's destination, before an optional CommonMark title ("…", '…' or (…)):
+# either <…>, which may hold spaces, or a bare run without them.
+LINK_RE = re.compile(
+    r"""\[[^\]]*\]\((?:<([^<>\n]*)>|([^)\s<][^)\s]*))(?:\s+(?:"[^"]*"|'[^']*'|\([^)]*\)))?\s*\)"""
+)
 
 
 def slugify(heading: str) -> str:
@@ -104,7 +107,8 @@ def check(skill_dir: Path) -> list[str]:
         else []
     )
     for md in md_files:
-        for target in LINK_RE.findall(md.read_text(encoding="utf-8")):
+        for angled, bare in LINK_RE.findall(md.read_text(encoding="utf-8")):
+            target = angled or bare
             if re.match(r"[a-zA-Z][a-zA-Z0-9+.-]*:", target):
                 continue  # absolute URI scheme: not a skill file link
             if target.startswith("#"):

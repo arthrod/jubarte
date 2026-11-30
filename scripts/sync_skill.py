@@ -41,7 +41,17 @@ def main() -> int:
     source = snapshot(SOURCE)
     if "SKILL.md" not in source:
         raise ValueError("canonical skill is missing SKILL.md")
-    copy = snapshot(DESTINATION, require_manifest=args.check)
+    if args.check:
+        copy = snapshot(DESTINATION)
+    else:
+        # The copy is generated output: drop it, stray files included (a
+        # Finder .DS_Store, a non-Markdown file, a link), and write every
+        # source file again. Only --check reports an unexpected file (#327).
+        if DESTINATION.is_symlink() or DESTINATION.is_file():
+            DESTINATION.unlink()
+        elif DESTINATION.exists():
+            shutil.rmtree(DESTINATION)
+        copy = {}
     changed = [name for name in sorted(source.keys() | copy.keys())
                if source.get(name) != copy.get(name)]
     if args.check:
@@ -67,7 +77,7 @@ def main() -> int:
                          key=lambda p: len(p.parts), reverse=True):
         if not any(folder.iterdir()):
             folder.rmdir()
-    print(f"synced {len(source)} skill files ({len(changed)} changed)")
+    print(f"synced {len(source)} skill files")
     return 0
 
 

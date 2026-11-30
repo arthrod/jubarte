@@ -50,13 +50,30 @@ async function card(width, args) {
   const q = new URLSearchParams({ tool: "docx_view", args: JSON.stringify(args), authorization: h.authorizeCall("docx_view", args) });
   await page.goto(`${h.hostUrl}?${q}`);
   await page.addStyleTag({ content: "body{padding:8px !important} .turn{max-width:none !important}" });
-  let view;
-  for (let i = 0; i < 150 && !view; i++) {
-    view = page.frames().find((f) => f.url() === "about:srcdoc");
-    if (!view) await page.waitForTimeout(100);
-  }
+  // The view is the sandbox proxy's srcdoc frame: already there, or the
+  // next frame to navigate to it. No polling delay (review of #327).
+  const isView = (f) => f.url() === "about:srcdoc";
+  const view = page.frames().find(isView)
+    ?? await page.waitForEvent("framenavigated", { predicate: isView, timeout: 15_000 });
   assert.ok(view, "the view loaded inside the sandbox proxy");
   return { page, view };
+}
+
+/**
+ * Retries `check` until it passes or `timeout` ms go by, then throws its
+ * last failure: layout settles after the pages exist (fonts, scheduled
+ * alignment), and a fixed delay either wastes time or measures too early.
+ */
+async function eventually(check, timeout = 10_000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    try {
+      return await check();
+    } catch (error) {
+      if (Date.now() >= end) throw error;
+      await new Promise((ok) => setTimeout(ok, 50));
+    }
+  }
 }
 
 /** What #314 asks of the card, read from its own frame. */
@@ -105,23 +122,25 @@ for (const [state, args] of Object.entries(STATES)) {
       try {
         if (state === "list") await view.locator("#files-grid .file").first().waitFor({ timeout: 60_000 });
         else await view.waitForFunction((n) => document.querySelectorAll("[data-document-column]:not([hidden]) .premirror-page-viewport").length === n, state === "three" || state === "uneven" ? 3 : 1, { timeout: 60_000 });
-        await page.waitForTimeout(1000);
-        const m = await view.evaluate(measure);
-        assert.equal(m.overflow, 0, "no horizontal scroll");
-        assert.deepEqual(m.past, [], "nothing past the frame's edge");
-        for (const p of m.pages) {
-          assert.ok(p.fits, "the page fits its column");
-          assert.ok(p.centered, "the page sits in the middle of its column");
-          assert.ok(p.sized, "the page is as wide as it can be: its own width, or its column's");
-        }
-        // Columns that share a row start their pages at one height, also
-        // when the columns wrap onto a second row.
-        const byRow = Map.groupBy(m.pages, (p) => p.row);
-        for (const [row, pages] of byRow) {
-          if (pages.length > 1) assert.equal(new Set(pages.map((p) => p.top)).size, 1, `row ${row}: pages start at one height: ${pages.map((p) => p.top)}`);
-        }
-        if (state === "three" && width === 1440) assert.ok(m.sideBySide, "three columns side by side on a desktop");
-        assert.equal(m.controls, state === "three" || state === "uneven", "layout controls only with two documents or more");
+        await view.evaluate(() => document.fonts.ready.then(() => undefined));
+        await eventually(async () => {
+          const m = await view.evaluate(measure);
+          assert.equal(m.overflow, 0, "no horizontal scroll");
+          assert.deepEqual(m.past, [], "nothing past the frame's edge");
+          for (const p of m.pages) {
+            assert.ok(p.fits, "the page fits its column");
+            assert.ok(p.centered, "the page sits in the middle of its column");
+            assert.ok(p.sized, "the page is as wide as it can be: its own width, or its column's");
+          }
+          // Columns that share a row start their pages at one height, also
+          // when the columns wrap onto a second row.
+          const byRow = Map.groupBy(m.pages, (p) => p.row);
+          for (const [row, pages] of byRow) {
+            if (pages.length > 1) assert.equal(new Set(pages.map((p) => p.top)).size, 1, `row ${row}: pages start at one height: ${pages.map((p) => p.top)}`);
+          }
+          if (state === "three" && width === 1440) assert.ok(m.sideBySide, "three columns side by side on a desktop");
+          assert.equal(m.controls, state === "three" || state === "uneven", "layout controls only with two documents or more");
+        });
       } finally {
         await page.close();
       }

@@ -18,7 +18,7 @@ downward:
 | 4 | [`jubarte-markdown`](https://jubarte.readthedocs.io/projects/jubarte-markdown/en/latest/) | Markdown in and out, CriticMarkup, Word 97-2003 `.doc` reading | dom, opc, redlines, doc; render (feature `render`) |
 | 4 | [`jubarte-edit`](https://jubarte.readthedocs.io/projects/jubarte-edit/en/latest/) | edit plans written as tracked changes, text diffs, capabilities, publication | dom, opc, redlines, doc, markdown; render (feature `render`) |
 | 5 | [`jubarte-cli`](https://jubarte.readthedocs.io/projects/jubarte-cli/en/latest/) | the clap command line and `self-update` | every crate above |
-| 5 | [`jubarte-mcp`](https://docs.rs/jubarte-mcp) | opt-in stdio MCP adapter | no workspace dependencies yet; never cli |
+| 5 | [`jubarte-mcp`](https://docs.rs/jubarte-mcp) | opt-in stdio MCP adapter | edit (with `render`), doc, render, and what they use; never cli |
 | 6 | [`jubarte`](https://jubarte.readthedocs.io/en/latest/) | the facade: every module under `jubarte::`, and the `jubarte` binary | every crate above |
 
 The CLI and MCP adapters are peers: neither may depend on the other.

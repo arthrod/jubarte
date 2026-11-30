@@ -69,7 +69,7 @@ All entries use the same facts. A valid package is not the same as an accepted l
 | Plugin name | `[DECIDE: final plugin id]` |
 | Server entry | stdio command pointing at the bundled binary with an absolute `--root`. [S5] |
 | Marketplace entry | generated from the same target table as the other packages. [S5] |
-| Caveat | The current README shows `uvx` commands for Claude Code; this launch calls for a binary. `[DECIDE: confirm the final install command.]` [S3] [S5] |
+| Caveat | The current README installs with `/plugin install jubarte-slim-macos-aarch64 --marketplace jandira-tech/jubarte`, which runs the bundled binary. `[DECIDE: confirm the final install command.]` [S3] [S5] |
 | Status | `[DECIDE: marketplace owner and acceptance.]` |
 
 **Listing copy:** Add jubarte as a project MCP server for DOCX review. Keep all agent file access under one root. [S4] [S5]
@@ -93,8 +93,8 @@ All entries use the same facts. A valid package is not the same as an accepted l
 
 | Field | Draft |
 | --- | --- |
-| Current command in README | `gemini extensions install https://github.com/jandira-tech/jubarte` [S3] |
-| Launch call | Binary instead of `uvx`. [S5] |
+| Current command in README | `gemini extensions install "$(pwd)/plugin"` [S3] |
+| Launch call | The bundled binary, which the README's `plugin` folder already carries. [S5] |
 | Caveat | The repository command and the launch plan differ. `[DECIDE: final Gemini CLI command.] [S3] [S5]` |
 | Status | `[DECIDE: extension manifest owner.]` |
 
@@ -106,8 +106,8 @@ All entries use the same facts. A valid package is not the same as an accepted l
 
 | Field | Draft |
 | --- | --- |
-| Current command in README | `codex mcp add jubarte -- uvx --from 'jubarte-docx[mcp]' jubarte-mcp --root .` [S3] |
-| Launch call | Binary instead of `uvx`; read tools carry the MCP read-only hint, so hosts can approve only writes. [S4] [S5] |
+| Current command in README | `codex mcp add jubarte -- "$(pwd)/skill/jubarte/bin/jubarte" mcp --root DIR`, where `DIR` is the absolute documents folder [S3] |
+| Launch call | The bundled binary, as the README already shows; read tools carry the MCP read-only hint, so hosts can approve only writes. [S4] [S5] |
 | Status | `[DECIDE: plugin manifest owner and final command.] [S3]` |
 
 **Listing copy:** A DOCX tool server for Codex with read-only tools separated from file-writing tools. [S4]

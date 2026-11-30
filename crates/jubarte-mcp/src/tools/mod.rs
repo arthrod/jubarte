@@ -156,7 +156,8 @@ fn success_schema(name: &str) -> Value {
         "docx_edit_plan" => {
             json!({"type":"object","required":["dry_run","report"],"properties":{"dry_run":{"type":"boolean"},"report":{"type":"object"}}})
         }
-        "docx_changes" => records(&["id", "kind", "author"]),
+        // A revision without `w:author` lists with no author.
+        "docx_changes" => records(&["id", "kind"]),
         "docx_comments_list" => records(&["id", "ref", "text", "author", "done"]),
         "docx_validate" => records(&["code", "message", "severity", "part", "location"]),
         "docx_diff" => {
@@ -420,6 +421,8 @@ fn read_view(
 }
 fn compute(root: &Root, permit: &JobPermit, name: &str, args: Value) -> Result<Work> {
     let read = |file: &str| root.read(permit, file).map_err(Failure::from);
+    let read_within =
+        |file: &str, limit: u64| root.read_within(permit, file, limit).map_err(Failure::from);
     match name {
         "docx_read" => {
             let p: Read = decode(args)?;
@@ -480,8 +483,10 @@ fn compute(root: &Root, permit: &JobPermit, name: &str, args: Value) -> Result<W
             } else {
                 &p.revised
             };
-            let mut images = load_images(&read, base, original)?;
-            images.extend(load_images(&read, base, revised)?);
+            let mut images = std::collections::BTreeMap::new();
+            let mut budget = confinement::MAX_INPUT_BYTES;
+            load_images(&read_within, base, original, &mut images, &mut budget)?;
+            load_images(&read_within, base, revised, &mut images, &mut budget)?;
             let loader = |name: &str| images.get(name).cloned();
             let options = markdown::RedlineOptions {
                 settings: settings(p.author.as_deref(), p.datetime.as_deref(), p.mode)?,
@@ -544,7 +549,7 @@ fn compute(root: &Root, permit: &JobPermit, name: &str, args: Value) -> Result<W
             }
             Ok(Work::data(json!(findings)))
         }
-        "docx_convert" => convert_document(&read, decode(args)?),
+        "docx_convert" => convert_document(&read_within, decode(args)?),
         "docx_diff" => {
             let p: Diff = decode(args)?;
             let a = read(&p.old)?;
@@ -627,7 +632,11 @@ fn comments(read: &impl Fn(&str) -> Result<Vec<u8>>, p: &Comments) -> Result<Wor
     Ok(Work::file(out.into(), result.redline))
 }
 
-fn convert_document(read: &impl Fn(&str) -> Result<Vec<u8>>, p: Convert) -> Result<Work> {
+fn convert_document(
+    read_within: &impl Fn(&str, u64) -> Result<Vec<u8>>,
+    p: Convert,
+) -> Result<Work> {
+    let read = |file: &str| read_within(file, confinement::MAX_INPUT_BYTES);
     if let Some(date) = &p.datetime {
         jubarte_edit::util::datetime::parse_datetime(date).map_err(invalid)?;
     }
@@ -670,11 +679,22 @@ fn convert_document(read: &impl Fn(&str) -> Result<Vec<u8>>, p: Convert) -> Resu
             }
         };
     }
-    let images = load_images(read, &p.file, source(&p.file, &raw)?)?;
+    let mut images = std::collections::BTreeMap::new();
+    let mut budget = confinement::MAX_INPUT_BYTES;
+    load_images(
+        read_within,
+        &p.file,
+        source(&p.file, &raw)?,
+        &mut images,
+        &mut budget,
+    )?;
     let loader = |name: &str| images.get(name).cloned();
+    // The writer's fidelity warnings (a picture written as its alt text)
+    // reach the result, as the CLI prints them.
+    let mut warnings = Vec::new();
     let bytes = match source(&p.file, &raw)? {
         markdown::Source::Markdown(text) => {
-            markdown::markdown_to_docx(
+            let written = markdown::markdown_to_docx(
                 text,
                 &markdown::DocxOptions {
                     author: p.author.clone().unwrap_or_else(|| "Jubarte".into()),
@@ -686,8 +706,9 @@ fn convert_document(read: &impl Fn(&str) -> Result<Vec<u8>>, p: Convert) -> Resu
                     ..Default::default()
                 },
             )
-            .map_err(engine)?
-            .docx
+            .map_err(engine)?;
+            warnings = written.warnings;
+            written.docx
         }
         markdown::Source::Docx(bytes) => {
             // Validate even a conversion that simply returns a settled DOCX.
@@ -703,8 +724,8 @@ fn convert_document(read: &impl Fn(&str) -> Result<Vec<u8>>, p: Convert) -> Resu
             }
         }
     };
-    match p.to {
-        Format::Docx => Ok(Work::file(p.out, bytes)),
+    let mut work = match p.to {
+        Format::Docx => Work::file(p.out, bytes),
         Format::Md => unreachable!("Markdown handled before settling"),
         Format::Pdf | Format::Png => {
             let png = matches!(p.to, Format::Png);
@@ -744,24 +765,32 @@ fn convert_document(read: &impl Fn(&str) -> Result<Vec<u8>>, p: Convert) -> Resu
                     work.files.push((path, bytes));
                 }
             }
-            Ok(work)
+            work
         }
-    }
+    };
+    work.warnings.splice(..0, warnings);
+    Ok(work)
 }
 
 /// Load Markdown resources through the same root capability as document inputs.
 /// Embedded drawing/data payloads are handled by the byte-only Markdown writer.
+/// Every picture of one request draws on one `budget` of bytes; a target
+/// already in `images` is not read again.
 fn load_images(
-    read: &impl Fn(&str) -> Result<Vec<u8>>,
+    read_within: &impl Fn(&str, u64) -> Result<Vec<u8>>,
     file: &str,
     source: markdown::Source<'_>,
-) -> Result<std::collections::BTreeMap<String, Vec<u8>>> {
-    let mut images = std::collections::BTreeMap::new();
+    images: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    budget: &mut u64,
+) -> Result<()> {
     let markdown::Source::Markdown(text) = source else {
-        return Ok(images);
+        return Ok(());
     };
     for target in markdown::image_targets(text) {
-        if target.starts_with("data:") || target.starts_with("drawing:") {
+        if target.starts_with("data:")
+            || target.starts_with("drawing:")
+            || images.contains_key(&target)
+        {
             continue;
         }
         let mut decoded = Vec::new();
@@ -795,7 +824,62 @@ fn load_images(
             .parent()
             .unwrap_or_else(|| Path::new(""))
             .join(decoded);
-        images.insert(target, read(&path.to_string_lossy())?);
+        let bytes = read_within(&path.to_string_lossy(), *budget)?;
+        *budget = budget.saturating_sub(bytes.len() as u64);
+        images.insert(target, bytes);
     }
-    Ok(images)
+    Ok(())
+}
+
+#[cfg(test)]
+mod image_budget_tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    // Review of #327 (CodeRabbit): one request's Markdown pictures share
+    // one byte budget, and a target is read once.
+    #[test]
+    fn markdown_images_share_one_budget_and_are_read_once() {
+        let reads = RefCell::new(Vec::new());
+        let read = |path: &str, limit: u64| {
+            reads.borrow_mut().push(path.to_string());
+            if limit < 6 {
+                return Err(Failure::from(confinement::Error::InputTooLarge));
+            }
+            Ok(b"pixels".to_vec())
+        };
+        let text = "![a](a.png) ![b](b.png) ![a](a.png)\n";
+        let mut images = std::collections::BTreeMap::new();
+        let mut budget = 12;
+        load_images(
+            &read,
+            "doc.md",
+            markdown::Source::Markdown(text),
+            &mut images,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(*reads.borrow(), ["a.png", "b.png"]);
+        assert_eq!(budget, 0);
+        // The other side of a comparison draws on what is left.
+        let error = load_images(
+            &read,
+            "doc.md",
+            markdown::Source::Markdown("![c](c.png)\n"),
+            &mut images,
+            &mut budget,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "TOO_LARGE");
+        // A target already loaded costs nothing.
+        load_images(
+            &read,
+            "doc.md",
+            markdown::Source::Markdown(text),
+            &mut images,
+            &mut budget,
+        )
+        .unwrap();
+        assert_eq!(reads.borrow().len(), 3);
+    }
 }

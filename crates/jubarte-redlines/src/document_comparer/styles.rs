@@ -4121,8 +4121,14 @@ pub(super) fn materialize_revised_paragraph_defaults(dom: &mut Dom, b_root: Node
 /// A revision with no `w:docDefaults` at all is left to the passes above:
 /// its defaults are not adopted, and the redline keeps the original's,
 /// which already carry the revision's values under them (as under `word`).
-pub(super) fn materialize_output_paragraph_defaults(out: &mut PartFs) {
-    let Some(xml) = out.part_string("word/styles.xml") else {
+///
+/// The stylesheet is the one `out_main` relates, found as
+/// [`adopt_revised_package_defaults`] finds it.
+pub(super) fn materialize_output_paragraph_defaults(out: &mut PartFs, out_main: &str) {
+    let Some(styles) = revised_part(out, out_main, "/styles", "word/styles.xml") else {
+        return;
+    };
+    let Some(xml) = out.part_string(&styles) else {
         return;
     };
     let mut dom = Dom::new();
@@ -4133,7 +4139,7 @@ pub(super) fn materialize_output_paragraph_defaults(out: &mut PartFs) {
     let paragraph = materialize_builtin_paragraph_defaults(&mut dom, root);
     let run = materialize_factory_run_defaults(&mut dom, root);
     if paragraph || run {
-        out.set_part("word/styles.xml", dom.serialize_element(root).into_bytes());
+        out.set_part(&styles, dom.serialize_element(root).into_bytes());
     }
 }
 

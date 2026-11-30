@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const URI: &str = "ui://jubarte/document.html";
-const PIN: &str = "71739f408f97c8e3d441c9984eb83dcaa6bc228628eec7cd3c6c62f4be7a2d74";
+const PIN: &str = "f4757048a55d7b4d1eadca20ad8e0bcddefc74173d4c8375f51de2a94e366568";
 
 fn start(legacy: bool) -> Server {
     let mut server = Server::start();
@@ -46,7 +46,7 @@ fn mcp_ui_resource_pin_both_protocols() {
         let content = &response["result"]["contents"][0];
         assert_eq!(content["mimeType"], "text/html;profile=mcp-app");
         let bytes = content["text"].as_str().unwrap().as_bytes();
-        assert_eq!(bytes.len(), 3_510_547);
+        assert_eq!(bytes.len(), 3_510_736);
         let digest: String = Sha256::digest(bytes)
             .iter()
             .map(|b| format!("{b:02x}"))
@@ -569,6 +569,11 @@ fn mcp_ui_listing_depth_visit_limits_and_escape() {
     let result = call(&mut server, false, "docx_view", json!({}));
     assert_eq!(result["structuredContent"]["files"], json!([]));
     assert_eq!(result["structuredContent"]["truncated"], true);
+    server.eof();
+    // The visit cap alone, on a fresh root with no deep tree: the hidden
+    // files are skipped, so only the cap can say `truncated` (review of
+    // #327, CodeRabbit).
+    let mut server = start(false);
     for n in 0..5_001 {
         std::fs::write(server._root.path().join(format!(".hidden{n}")), b"").unwrap();
     }
@@ -799,7 +804,8 @@ fn mcp_ui_view_render_arguments_are_bounded() {
     let mut server = start(false);
     letter(&server);
     request(&mut server, false, "tools/list", json!({})); // startup creates its private staging directory
-    let before: Vec<_> = std::fs::read_dir(server._root.path())
+    // A set: `read_dir` promises no order (review of #327, CodeRabbit).
+    let before: std::collections::BTreeSet<_> = std::fs::read_dir(server._root.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
@@ -816,17 +822,22 @@ fn mcp_ui_view_render_arguments_are_bounded() {
         assert_eq!(result["isError"], true, "{result}");
         assert_eq!(result["structuredContent"]["code"], "INVALID_ARGUMENT");
     }
-    let result = call(
-        &mut server,
-        false,
-        "docx_view",
-        json!({"path":"letter.docx","pages":[999]}),
-    );
-    assert_eq!(
-        result["structuredContent"]["code"], "INVALID_ARGUMENT",
-        "{result}"
-    );
-    let after: Vec<_> = std::fs::read_dir(server._root.path())
+    // A page past the last is known only once the document is laid out;
+    // the slim harness has no face to lay it out with (review of #327).
+    #[cfg(feature = "embedded-fonts")]
+    {
+        let result = call(
+            &mut server,
+            false,
+            "docx_view",
+            json!({"path":"letter.docx","pages":[999]}),
+        );
+        assert_eq!(
+            result["structuredContent"]["code"], "INVALID_ARGUMENT",
+            "{result}"
+        );
+    }
+    let after: std::collections::BTreeSet<_> = std::fs::read_dir(server._root.path())
         .unwrap()
         .map(|e| e.unwrap().file_name())
         .collect();
@@ -903,6 +914,8 @@ fn mcp_ui_view_schema_describes_path_choice() {
         json!({}),
         json!({"path":"a.docx"}),
         json!({"paths":["a.docx","b.docx","c.docx"]}),
+        json!({"path":"a.docx","pages":[1]}),
+        json!({"paths":["a.docx"],"pages":[1]}),
     ] {
         assert!(schema.is_valid(&args), "{args}");
     }
@@ -911,6 +924,9 @@ fn mcp_ui_view_schema_describes_path_choice() {
         json!({"paths":[]}),
         json!({"paths":["a","b","c","d"]}),
         json!({"path":"a.docx","dpi":96}),
+        // Pages need a document to render (review of #327, CodeRabbit).
+        json!({"pages":[1]}),
+        json!({"path":"","pages":[1]}),
     ] {
         assert!(!schema.is_valid(&args), "schema should refuse {args}");
     }
@@ -1002,6 +1018,13 @@ fn mcp_ui_view_renders_five_pages_at_the_boundary() {
 #[cfg(unix)]
 fn unlistable_root_is_an_error(legacy: bool) {
     use std::os::unix::fs::PermissionsExt;
+    /// Gives the root its mode back however the test leaves.
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
     let mut server = start(legacy);
     letter(&server);
     // The server has opened its root once it has answered.
@@ -1010,10 +1033,19 @@ fn unlistable_root_is_an_error(legacy: bool) {
         listed["structuredContent"]["files"][0]["path"],
         "letter.docx"
     );
-    let root = server._root.path().to_path_buf();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let root = Restore(server._root.path().to_path_buf());
+    std::fs::set_permissions(&root.0, std::fs::Permissions::from_mode(0o000)).unwrap();
+    // A process that ignores directory modes (root, CAP_DAC_READ_SEARCH)
+    // still lists it, and so would the server: nothing to test there
+    // (review of #327, CodeRabbit).
+    if std::fs::read_dir(&root.0).is_ok() {
+        eprintln!("skipped: mode 000 does not stop this process listing a folder");
+        drop(root);
+        server.eof();
+        return;
+    }
     let result = call(&mut server, legacy, "docx_view", json!({}));
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    drop(root);
     assert_eq!(result["isError"], true, "{result}");
 }
 
