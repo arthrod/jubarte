@@ -3746,19 +3746,29 @@ fn merge_adjacent_tables(dom: &mut Dom, node: NodeId, mode: TableMerge) -> NodeI
             }
             continue;
         }
-        // union of cumulative grid widths across the group, ascending
-        let mut rolled: Vec<i64> = Vec::new();
+        // union of cumulative grid widths across the group, ascending. A
+        // boundary keeps the most times any one member repeats it: a member's
+        // zero-width column (a bare `w:gridCol`) stays a column of the merged
+        // grid, so its cell keeps a column of its own (#176).
+        let mut boundaries: std::collections::BTreeMap<i64, usize> = Default::default();
         for &tbl in &group {
             let mut sum = 0i64;
+            let mut own: std::collections::BTreeMap<i64, usize> = Default::default();
             for g in dom.elements(tbl, Some(&W::tbl_grid())) {
                 for gc in dom.elements(g, Some(&W::grid_col())) {
                     sum = sum.saturating_add(grid_col_width(dom, gc));
-                    rolled.push(sum);
+                    *own.entry(sum).or_default() += 1;
                 }
             }
+            for (boundary, count) in own {
+                let kept = boundaries.entry(boundary).or_default();
+                *kept = (*kept).max(count);
+            }
         }
-        rolled.sort_unstable();
-        rolled.dedup();
+        let rolled: Vec<i64> = boundaries
+            .into_iter()
+            .flat_map(|(boundary, count)| std::iter::repeat_n(boundary, count))
+            .collect();
 
         let new_table = dom.new_element(tbl_name.clone());
         for pr in dom.elements(group[0], Some(&W::tbl_pr())) {
@@ -3807,6 +3817,8 @@ fn merge_adjacent_tables(dom: &mut Dom, node: NodeId, mode: TableMerge) -> NodeI
                     dom.add(new_row, c);
                 }
                 let mut width_to_left = 0i64;
+                // The first grid column no earlier cell of the row holds.
+                let mut next_column = 0usize;
                 for tc in wrapped_children(dom, new_row, &W::tc()) {
                     let w: Option<i64> = dom
                         .element(tc, &W::tc_pr())
@@ -3821,11 +3833,17 @@ fn merge_adjacent_tables(dom: &mut Dom, node: NodeId, mode: TableMerge) -> NodeI
                         std::iter::once(0).chain(rolled.iter().copied()).collect();
                     let start = rolled_pairs.iter().position(|&gv| gv >= cell_start);
                     let Some(start_idx) = start else { continue };
+                    // A cell never starts in a column an earlier one holds
+                    // (a zero-width cell's start equals the next cell's).
+                    let start_idx = start_idx.max(next_column).min(rolled_pairs.len() - 1);
                     let start_value = rolled_pairs[start_idx];
-                    let grids_required = rolled_pairs[start_idx..]
+                    // Every cell spans at least one column: never gridSpan 0.
+                    let grids_required = (rolled_pairs[start_idx..]
                         .iter()
                         .take_while(|&&gv| gv - start_value < w)
-                        .count() as i64;
+                        .count() as i64)
+                        .max(1);
+                    next_column = start_idx + grids_required as usize;
 
                     let mut tcpr_kids: Vec<NodeId> = Vec::new();
                     let props: Vec<NodeId> = dom
@@ -4887,7 +4905,15 @@ mod revision_boundary_coverage_tests {
         let result = merge_adjacent_tables_transform(&mut dom, root);
         let merged = dom.elements(result, Some(&W::tbl()))[0];
         // Cumulative widths: A 1000, 1000 (the bare column); B 1440, 2940.
-        assert_eq!(widths(&dom, merged), ["1000", "440", "1500"]);
+        // The bare column stays a zero-width column of the merged grid, so
+        // A's zero-width cell B holds a column of its own (never gridSpan 0).
+        assert_eq!(widths(&dom, merged), ["1000", "0", "440", "1500"]);
+        let spans: Vec<Option<String>> = dom
+            .descendants(merged, Some(&W::grid_span()))
+            .into_iter()
+            .map(|g| dom.attribute(g, &W::val()).map(str::to_string))
+            .collect();
+        assert!(!spans.contains(&Some("0".to_string())), "{spans:?}");
         assert_eq!(dom.value(result), "ABCD");
         let source = dom.elements(root, Some(&W::tbl()))[0];
         let fixed = fix_widths(&mut dom, source);

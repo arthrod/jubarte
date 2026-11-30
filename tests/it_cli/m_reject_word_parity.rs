@@ -2539,3 +2539,93 @@ fn accept_and_reject_settle_a_table_whose_grid_column_has_no_width() {
         assert_eq!(paragraphs(&settled), ["Kept", text, ""], "{command}");
     }
 }
+
+/// Each row's cells as (grid column it starts at, twips left of it), read
+/// against the table's own `tblGrid`. A `gridSpan` of 0 is returned as 0.
+fn cell_starts(xml: &str) -> Vec<Vec<(i64, i64)>> {
+    let mut dom = Dom::new();
+    let doc = dom.parse_xdocument(xml);
+    let root = dom.root(doc).unwrap();
+    let tbl = dom.descendants(root, Some(&W::tbl()))[0];
+    let grid: Vec<i64> = dom
+        .descendants(tbl, Some(&W::grid_col()))
+        .into_iter()
+        .map(|g| dom.attribute(g, &W::w()).unwrap().parse().unwrap())
+        .collect();
+    dom.elements(tbl, Some(&W::tr()))
+        .into_iter()
+        .map(|tr| {
+            let mut column = 0i64;
+            dom.elements(tr, Some(&W::tc()))
+                .into_iter()
+                .map(|tc| {
+                    let start = (column, grid.iter().take(column as usize).sum::<i64>());
+                    column += dom
+                        .descendants(tc, Some(&W::grid_span()))
+                        .first()
+                        .map_or(1, |&s| {
+                            dom.attribute(s, &W::val()).unwrap().parse().unwrap()
+                        });
+                    start
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A bare `w:gridCol` in the middle of a table merged with a table without
+/// one: the zero-width cell keeps a column of its own (never `gridSpan` 0),
+/// and the cell after it still starts 1000 twips in, as it did before the
+/// merge (#176 follow-up, PR #321 review).
+#[test]
+fn a_merged_table_keeps_the_cell_after_a_zero_width_column_in_place() {
+    let cell = |w: u32, text: &str| {
+        format!(
+            r#"<w:tc><w:tcPr><w:tcW w:w="{w}" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#
+        )
+    };
+    let body = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>{}{}</w:tr></w:tbl><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol/><w:gridCol w:w="1000"/></w:tblGrid><w:tr>{}{}<w:tc><w:tcPr><w:tcW w:w="1000" w:type="dxa"/></w:tcPr><w:p><w:del w:id="1" {REV}><w:r><w:delText>Old</w:delText></w:r></w:del><w:ins w:id="2" {REV}><w:r><w:t>New</w:t></w:r></w:ins></w:p></w:tc></w:tr></w:tbl><w:p/>"#,
+        cell(1000, "A1"),
+        cell(1000, "B1"),
+        cell(1000, "A2"),
+        cell(0, "Z2"),
+    );
+    for (command, settled) in [
+        ("accept", accept_revisions(&docx(&body)).unwrap()),
+        ("reject", reject_revisions(&docx(&body)).unwrap()),
+    ] {
+        assert_word_valid_package(&settled);
+        let xml = part_string(&settled, "word/document.xml").unwrap();
+        assert_eq!(xml.matches("<w:tbl>").count(), 1, "{command}:\n{xml}");
+        assert!(
+            !xml.contains(r#"w:gridSpan w:val="0""#),
+            "{command}:\n{xml}"
+        );
+        let columns = xml.matches("<w:gridCol ").count() as i64;
+        let rows = cell_starts(&xml);
+        assert_eq!(rows.len(), 2, "{command}:\n{xml}");
+        // Row 1: A1 at 0, B1 at 1000.
+        assert_eq!(
+            rows[0].iter().map(|c| c.1).collect::<Vec<_>>(),
+            [0, 1000],
+            "{command}:\n{xml}"
+        );
+        // Row 2: A2 at 0, the empty column at 1000, the third cell at 1000.
+        assert_eq!(
+            rows[1].iter().map(|c| c.1).collect::<Vec<_>>(),
+            [0, 1000, 1000],
+            "{command}:\n{xml}"
+        );
+        // Each cell has a column of its own, and no row runs past the grid.
+        let starts: Vec<i64> = rows[1].iter().map(|c| c.0).collect();
+        assert!(
+            starts.windows(2).all(|w| w[0] < w[1]),
+            "{command}: {starts:?}\n{xml}"
+        );
+        assert!(
+            starts[2] < columns,
+            "{command}: {starts:?} of {columns}\n{xml}"
+        );
+    }
+}
