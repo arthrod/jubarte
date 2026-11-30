@@ -263,6 +263,10 @@ class Rehearsal(Base):
         subprocess.run(["git", "init", "-q", "-b", "work", str(src)], check=True)
         (src / "scripts").mkdir()
         (src / "scripts" / "fetch_fixtures.py").write_text("")
+        (src / "CHANGELOG.md").write_text(
+            "## [Unreleased]\n\n- a change (#1)\n\n## [0.20.0] - 2026-11-23\n\n"
+            "[0.20.0]: https://github.com/jandira-tech/jubarte/releases/tag/v0.20.0\n"
+        )
         write_exe(
             src / "scripts" / "release.sh",
             'printf "%s\\n" "$@" > "$CALLS"; git rev-parse --abbrev-ref HEAD >> "$CALLS"\n',
@@ -284,6 +288,9 @@ class Rehearsal(Base):
         calls = self.calls()
         self.assertIn("--dry-run", calls)
         self.assertEqual(calls[-1], "main")
+        tree_log = (self.tmp / "work" / "jubarte" / "CHANGELOG.md").read_text()
+        self.assertIn("## [9.9.9] - ", tree_log)
+        self.assertNotIn("9.9.9", (src / "CHANGELOG.md").read_text())
         self.assertIn("a rehearsal goes on", r.stdout)
         self.assertIn("xcrun altool --upload-app", r.stdout)
 

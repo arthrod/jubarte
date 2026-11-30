@@ -308,6 +308,15 @@ check_app() {
   fi
   if gh repo view "$APP_REPO" --json name >/dev/null 2>&1; then ok app-store "app repository $APP_REPO reachable"
   else fail app-store "cannot read $APP_REPO → gh auth with access to it"; fi
+  if [ -n "${2:-}" ]; then
+    local log
+    log=$(gh api "repos/$APP_REPO/contents/CHANGELOG.md" -H "Accept: application/vnd.github.raw" 2>/dev/null || true)
+    if printf '%s\n' "$log" | grep -q "^## \[$2\]" && printf '%s\n' "$log" | grep -qF "jubarte-redlines $2"; then
+      ok app "$APP_REPO's CHANGELOG.md has ## [$2] on the jubarte-redlines $2 engine"
+    else
+      fail app "$APP_REPO's CHANGELOG.md needs a ## [$2] section naming the jubarte-redlines $2 engine (release.sh step 0 runs the app's preflight)"
+    fi
+  fi
   if [ -s "$ASC_CONFIG" ]; then
     local key
     key=$(jq -r '.key_path // empty' "$ASC_CONFIG" 2>/dev/null || true)
@@ -347,7 +356,7 @@ readiness() {
   check_npm
   check_pypi
   check_github_settings
-  check_app "$skip_app"
+  check_app "$skip_app" "$ver"
   printf '\n  %d FAIL, %d warn\n' "$FAILS" "$WARNS"
   [ "$FAILS" = 0 ]
 }
@@ -574,6 +583,20 @@ rehearse() {
   release_tree "$work" "$ROOT"
   say "release.sh $ver --dry-run"
   [ -f "$file" ] || die "no notes file → scripts/publish.sh --init-notes $ver"
+  # Stand-ins for what a human writes, only in the rehearsal's own clones,
+  # so the dry run shows what else would stop: the engine's dated section
+  # (the release promotes [Unreleased]) and the app's section on this engine.
+  (cd "$work/jubarte" && promote_changelog "$ver" >/dev/null \
+    && git commit -q -m "docs(changelog): $ver (rehearsal)" -- CHANGELOG.md && git push -q origin main)
+  if [ -f "$work/jubarte/jubarte-app/CHANGELOG.md" ] \
+     && ! grep -q "^## \[$ver\]" "$work/jubarte/jubarte-app/CHANGELOG.md"; then
+    (cd "$work/jubarte/jubarte-app" \
+      && printf '## [%s] - %s\n\nRehearsal stand-in: the app on the jubarte-redlines %s engine.\n\n' "$ver" "$(date +%F)" "$ver" > CHANGELOG.rehearsal \
+      && awk 'NR == FNR { add = add $0 "\n"; next } !done && /^## \[/ { printf "%s", add; done = 1 } { print }' CHANGELOG.rehearsal CHANGELOG.md > CHANGELOG.tmp \
+      && mv CHANGELOG.tmp CHANGELOG.md && rm CHANGELOG.rehearsal \
+      && git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -q -am "rehearsal: $ver section")
+    step "rehearsal stand-in: the app's ## [$ver] section (write the real one in $APP_REPO)"
+  fi
   # A dry run publishes nothing, so a new crate's token is not needed yet;
   # readiness above already reported it.
   NEW_CRATES=""
