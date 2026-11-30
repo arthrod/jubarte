@@ -359,6 +359,26 @@ esac
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("POST repos/jandira-tech/jubarte/rulesets", "\n".join(self.calls()))
 
+    def test_setup_github_creates_a_missing_signing_environment(self) -> None:
+        # 2026-12-01: gh prints the 404 body on stdout, which went into the
+        # PUT as the reviewer list (HTTP 400).
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        self.assertNotIn("Not Found", log)
+        self.assertIn('{"reviewers":[],"deployment_branch_policy"', log)
+
     def test_setup_github_protects_the_tags_and_both_environments(self) -> None:
         write_exe(
             self.bin / "gh",

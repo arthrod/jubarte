@@ -539,6 +539,12 @@ v_tag_ruleset() {
   return 1
 }
 
+# The required reviewers of environment $1 as [{type, id}]; fails when the
+# environment cannot be read.
+env_reviewers() {
+  gh api "repos/$UPSTREAM/environments/$1" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]' 2>/dev/null
+}
+
 # Protects the release on the upstream (#332): a tag ruleset lets only
 # repository admins create, move or delete a v* tag, and the release and
 # signing environments take deployments from v* tags only. Each
@@ -554,8 +560,10 @@ JSON
     step "tag ruleset '$TAG_RULESET': only admins push v* tags"
   fi
   for v in release signing; do
-    reviewers=$(gh api "repos/$UPSTREAM/environments/$v" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]' 2>/dev/null || echo '[]')
-    [ -n "$reviewers" ] || reviewers='[]'
+    # A missing environment (404) has no reviewers; gh prints the error
+    # body on stdout, so only a successful read is kept.
+    reviewers=$(env_reviewers "$v") || reviewers='[]'
+    case "$reviewers" in \[*) ;; *) reviewers='[]' ;; esac
     gh api -X PUT "repos/$UPSTREAM/environments/$v" --input - >/dev/null <<JSON
 {"reviewers":$reviewers,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
 JSON
@@ -591,7 +599,9 @@ setup_signing() {
   setup_github
   # The signing environment needs a required reviewer (release.sh step 0):
   # the maintainer, unless it already has one.
-  if [ "$(gh api "repos/$UPSTREAM/environments/signing" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]')" = "[]" ]; then
+  local held
+  held=$(env_reviewers signing) || held='[]'
+  if [ "$held" = "[]" ]; then
     me=$(gh api user --jq .id)
     gh api -X PUT "repos/$UPSTREAM/environments/signing" --input - >/dev/null <<JSON
 {"reviewers":[{"type":"User","id":$me}],"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
