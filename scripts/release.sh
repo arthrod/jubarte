@@ -1128,34 +1128,42 @@ say "3. release_info — the benchmark evidence of $VER"
 # evidence names real, unmodified files. Without one, the sha256 columns
 # are format-checked only (present, paired, 64 lowercase hex), and that is
 # said out loud below.
-BENCH_ROOT=""
-if [ -n "${NEUROTIC_DOCX_BENCH:-}" ] && [ -d "$NEUROTIC_DOCX_BENCH" ]; then
-  BENCH_ROOT="$NEUROTIC_DOCX_BENCH"
-elif [ -d ../neurotic_docx_bench ]; then
-  BENCH_ROOT="$(cd ../neurotic_docx_bench && pwd)"
-fi
-if [ -n "$BENCH_ROOT" ]; then
-  python3 scripts/check_release_info.py "$VER" --bench-root "$BENCH_ROOT" \
-    || die "release_info/ does not carry $VER's six files, or they do not match the bench's files — run the bench flow that writes them (release_info/README.md), commit them, then rerun"
-  step "six files verified: samples + results + website/app data (sha256 columns checked against $BENCH_ROOT)"
+# A dry run before the bench has scored the candidate (scripts/publish.sh
+# --rehearse) has no evidence yet: it says so and goes on, so the steps
+# after this one are rehearsed too. A release, or a dry run where any of
+# this version's evidence exists, checks all of it.
+if [ "$DRY_RUN" = 1 ] && ! ls release_info/*_"$VER"_* >/dev/null 2>&1; then
+  echo "  ! DRY RUN: release_info/ holds no $VER evidence yet — its checks are skipped; a release stops here until the bench flow writes the six files" >&2
 else
-  echo "  ! no bench checkout found (NEUROTIC_DOCX_BENCH, ../neurotic_docx_bench) — the samples' sha256 columns are format-checked only, not verified against real files" >&2
-  python3 scripts/check_release_info.py "$VER" \
-    || die "release_info/ does not carry $VER's six files — run the bench flow that writes them (release_info/README.md), commit them, then rerun"
-  step "six files verified: samples + results + website/app data (sha256 columns format-checked only)"
+  BENCH_ROOT=""
+  if [ -n "${NEUROTIC_DOCX_BENCH:-}" ] && [ -d "$NEUROTIC_DOCX_BENCH" ]; then
+    BENCH_ROOT="$NEUROTIC_DOCX_BENCH"
+  elif [ -d ../neurotic_docx_bench ]; then
+    BENCH_ROOT="$(cd ../neurotic_docx_bench && pwd)"
+  fi
+  if [ -n "$BENCH_ROOT" ]; then
+    python3 scripts/check_release_info.py "$VER" --bench-root "$BENCH_ROOT" \
+      || die "release_info/ does not carry $VER's six files, or they do not match the bench's files — run the bench flow that writes them (release_info/README.md), commit them, then rerun"
+    step "six files verified: samples + results + website/app data (sha256 columns checked against $BENCH_ROOT)"
+  else
+    echo "  ! no bench checkout found (NEUROTIC_DOCX_BENCH, ../neurotic_docx_bench) — the samples' sha256 columns are format-checked only, not verified against real files" >&2
+    python3 scripts/check_release_info.py "$VER" \
+      || die "release_info/ does not carry $VER's six files — run the bench flow that writes them (release_info/README.md), commit them, then rerun"
+    step "six files verified: samples + results + website/app data (sha256 columns format-checked only)"
+  fi
+  # The candidate the bench scored was built from the commit both results
+  # name; its CLI engine inputs must be this tree's (#1752). HEAD is the
+  # committed tree: step 1's bump is not committed yet, and a resumed run's
+  # release commit changes only what the check sets aside.
+  python3 scripts/check_evidence_engine.py "$VER" \
+    || die "the evidence was not scored on this tree's engine (above) — rebuild the candidate from HEAD and rerun the bench flow, or take the engine change out"
+  # The measured sentence ships in the CHANGELOG (from --changelog-summary, step
+  # 4), the GitHub notes, the app's changelog and About window and jubarte.pro:
+  # each figure must be the evidence's own, at two decimals (#1753).
+  python3 scripts/check_release_info.py "$VER" --summary "$CHANGELOG_SUMMARY" --changelog "$APP_REPO/CHANGELOG.md" >/dev/null \
+    || die "the measured sentence of --changelog-summary or $APP_REPO/CHANGELOG.md does not state the evidence's aggregates (above)"
+  step "the measured sentence states the evidence's aggregates (the changelog summary and the app's changelog)"
 fi
-# The candidate the bench scored was built from the commit both results
-# name; its CLI engine inputs must be this tree's (#1752). HEAD is the
-# committed tree: step 1's bump is not committed yet, and a resumed run's
-# release commit changes only what the check sets aside.
-python3 scripts/check_evidence_engine.py "$VER" \
-  || die "the evidence was not scored on this tree's engine (above) — rebuild the candidate from HEAD and rerun the bench flow, or take the engine change out"
-# The measured sentence ships in the CHANGELOG (from --changelog-summary, step
-# 4), the GitHub notes, the app's changelog and About window and jubarte.pro:
-# each figure must be the evidence's own, at two decimals (#1753).
-python3 scripts/check_release_info.py "$VER" --summary "$CHANGELOG_SUMMARY" --changelog "$APP_REPO/CHANGELOG.md" >/dev/null \
-  || die "the measured sentence of --changelog-summary or $APP_REPO/CHANGELOG.md does not state the evidence's aggregates (above)"
-step "the measured sentence states the evidence's aggregates (the changelog summary and the app's changelog)"
 check_now 3
 
 # =============================================================================
