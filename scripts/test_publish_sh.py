@@ -206,6 +206,38 @@ class Main(Base):
         self.assertEqual(r.returncode, 0)
         self.assertIn("--check", r.stdout)
         self.assertIn("--init-notes", r.stdout)
+        self.assertIn("--rehearse", r.stdout)
+
+
+class Rehearsal(Base):
+    def test_a_rehearsal_clones_this_head_and_runs_release_sh_dry(self) -> None:
+        src = self.tmp / "src"
+        subprocess.run(["git", "init", "-q", "-b", "work", str(src)], check=True)
+        (src / "scripts").mkdir()
+        (src / "scripts" / "fetch_fixtures.py").write_text("")
+        write_exe(
+            src / "scripts" / "release.sh",
+            'printf "%s\\n" "$@" > "$CALLS"; git rev-parse --abbrev-ref HEAD >> "$CALLS"\n',
+        )
+        git = ["git", "-C", str(src), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "add", "-A"], check=True)
+        subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
+        notes = self.tmp / "notes.md"
+        notes.write_text("".join(f"## {k}\n{k}\n" for k in ("changelog", "crates", "npm", "pypi", "github", "docs")))
+        app = self.tmp / "app.git"
+        subprocess.run(["git", "init", "-q", "--bare", str(app)], check=True)
+        r = self.run_fn(
+            f'cd "{src}"; ROOT="{src}"; readiness() {{ return 1; }}; NEW_CRATES=""; rehearse 9.9.9',
+            JUBARTE_NOTES=str(notes),
+            JUBARTE_RELEASE_WORK=str(self.tmp / "work"),
+            JUBARTE_APP_URL=str(app),
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        self.assertIn("--dry-run", calls)
+        self.assertEqual(calls[-1], "main")
+        self.assertIn("a rehearsal goes on", r.stdout)
+        self.assertIn("xcrun altool --upload-app", r.stdout)
 
 
 class UpstreamSync(Base):

@@ -16,6 +16,12 @@
 #       Writes the notes template (.scratch/release-vVERSION/notes.md). The
 #       release reads its six summaries from that file.
 #
+#   scripts/publish.sh --rehearse VERSION
+#       The whole release without publishing. Readiness is reported but does
+#       not stop the run. Upstream is not synced. The release tree is a clone
+#       of this checkout's HEAD. release.sh runs with --dry-run, and the App
+#       Store commands are printed instead of run.
+#
 #   scripts/publish.sh VERSION [release.sh flags…]
 #       The release. It runs these steps in order and stops at the first
 #       failure. Rerunning resumes, because every step skips what is
@@ -82,7 +88,7 @@ ok()   { printf '  ok    %-11s %s\n' "$1" "$2"; }
 warn() { printf '  warn  %-11s %s\n' "$1" "$2"; WARNS=$((WARNS + 1)); }
 fail() { printf '  FAIL  %-11s %s\n' "$1" "$2"; FAILS=$((FAILS + 1)); }
 
-usage() { sed -n '6,24p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '6,/^# Environment/p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 valid_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
 
@@ -382,14 +388,18 @@ sync_upstream() {
 # A fresh clone of the upstream, with the corpus submodule and the app beside
 # it. A clone that already exists (a resumed release) is reused.
 release_tree() {
-  local work=$1 tree="$1/jubarte"
-  if [ -d "$tree/.git" ]; then
+  local work=$1 tree="$1/jubarte" src=${2:-$UPSTREAM_URL}
+  if [ -d "$tree/.git" ] && [ "$src" != "$UPSTREAM_URL" ]; then
+    git -C "$tree" fetch -q origin && git -C "$tree" checkout -q -B main "$(git rev-parse HEAD)"
+  elif [ -d "$tree/.git" ]; then
     git -C "$tree" fetch -q origin main
     git -C "$tree" checkout -q main
     git -C "$tree" merge -q --ff-only origin/main
   else
     mkdir -p "$work"
-    git clone -q --recurse-submodules "$UPSTREAM_URL" "$tree"
+    git clone -q --recurse-submodules "$src" "$tree"
+    # A rehearsal clones this checkout: its HEAD is the tree's main.
+    [ "$src" = "$UPSTREAM_URL" ] || git -C "$tree" checkout -q -B main "$(git rev-parse HEAD)"
   fi
   if [ ! -d "$tree/jubarte-app/.git" ]; then
     git clone -q "$APP_URL" "$tree/jubarte-app"
@@ -494,12 +504,32 @@ release() {
   step "v$ver is out on crates.io, npm, PyPI, the MCP Registry and GitHub"
 }
 
+rehearse() {
+  local ver=$1
+  shift
+  local work file
+  work=${JUBARTE_RELEASE_WORK:-$ROOT/.scratch/rehearse-v$ver}
+  file=$(notes_file "$ver")
+  readiness "$ver" 0 || step "readiness has FAILs (above); a rehearsal goes on, a release would stop here"
+  say "Upstream — not synced in a rehearsal"
+  say "Release tree (a clone of this checkout)"
+  release_tree "$work" "$ROOT"
+  say "release.sh $ver --dry-run"
+  [ -f "$file" ] || die "no notes file → scripts/publish.sh --init-notes $ver"
+  run_release "$ver" "$work/jubarte" "$file" --dry-run "$@"
+  say "App Store — what a release runs"
+  step "build:  ENGINE_SRC=$UPSTREAM_URL jubarte-app/scripts/build-release-app.sh v$ver ${JUBARTE_APP_BUILD:-$HOME/Library/Caches/jubarte-release/app-v$ver}"
+  step "upload: xcrun altool --upload-app -f …/Jubarte.pkg -t macos --apiKey <key_id> --apiIssuer <issuer_id>"
+  step "then:   asc-build-status.sh until VALID; asc-new-version.py $ver --apply"
+}
+
 main() {
   local mode=release ver="" skip_app=0 skip_sync=0 pass=()
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -h|--help) usage 0 ;;
       --check) mode=check ;;
+      --rehearse) mode=rehearse ;;
       --init-notes) mode=init ;;
       --setup-mcp) mode=setup ;;
       --skip-app-store) skip_app=1 ;;
@@ -514,6 +544,7 @@ main() {
     check) readiness "$ver" "$skip_app" ;;
     init) [ -n "$ver" ] || usage 2; init_notes "$ver" ;;
     setup) setup_mcp ;;
+    rehearse) [ -n "$ver" ] || usage 2; rehearse "$ver" ${pass[@]+"${pass[@]}"} ;;
     release)
       [ -n "$ver" ] || usage 2
       release "$ver" "$skip_app" "$skip_sync" ${pass[@]+"${pass[@]}"} ;;
