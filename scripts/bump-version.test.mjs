@@ -83,6 +83,35 @@ test("the workspace version and every = pin bump together", () => {
   assert.ok(bumped.includes('serde = "1"'));
 });
 
+test("a third-party exact pin keeps its version", () => {
+  // jubarte-mcp pins rmcp exactly (`=3.12.0`). The blanket `=x.y.z` rewrite
+  // moved it to the release's version, a release of rmcp that does not
+  // exist, and step 1 of the 0.21.0 rehearsal stopped on it.
+  const cargo = [
+    "[workspace.package]",
+    'version = "0.20.0"',
+    "[workspace.dependencies]",
+    'jubarte-dom = { path = "crates/jubarte-dom", version = "=0.20.0" }',
+    'jubarte-mcp = { path = "crates/jubarte-mcp", version = "=0.20.0", default-features = false }',
+    'rmcp = { version = "=3.12.0", default-features = false, features = ["server"] }',
+    'other = "=0.20.0"',
+    "",
+  ].join("\n");
+  const bumped = bumpCargoVersions(cargo, "0.21.0");
+  assert.equal((bumped.match(/version = "=0\.21\.0"/g) ?? []).length, 2);
+  assert.ok(bumped.includes('rmcp = { version = "=3.12.0"'), bumped);
+  assert.ok(bumped.includes('other = "=0.20.0"'), bumped);
+});
+
+test("the real manifest keeps every third-party pin", () => {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  const cargo = fs.readFileSync(path.join(here, "..", "Cargo.toml"), "utf8");
+  const bumped = bumpCargoVersions(cargo, "9.9.9");
+  for (const line of cargo.split("\n").filter((l) => /^[\w-]+ = \{.*version = "=/.test(l) && !l.includes('path = "'))) {
+    assert.ok(bumped.includes(line), line);
+  }
+});
+
 test("the real manifest's workspace version bumps, its comment kept", () => {
   // Cargo.toml's version line carries a trailing comment; a pattern anchored
   // at the line's end moved the pins and left the workspace version behind.

@@ -44,9 +44,9 @@ export function escapeRegExp(text) {
 /** The Cargo manifest's version lines moved to `next`: the standalone
  * `version = "x.y.z"` of `[workspace.package]`, and every exact
  * `version = "=x.y.z"` pin with which the workspace crates hold each other
- * (plan A3; the pins never exist outside [workspace.dependencies], so a
- * blanket replace cannot touch a third-party requirement). Exported for
- * scripts/bump-version.test.mjs.
+ * (plan A3). Only a dependency line that also names a `path` is a workspace
+ * crate: a third-party crate can be pinned exactly too (rmcp is), and its
+ * version is never ours to move. Exported for scripts/bump-version.test.mjs.
  * @param {string} cargo the manifest text
  * @param {string} next the new x.y.z
  * @returns {string} the manifest with every workspace version moved */
@@ -56,9 +56,8 @@ export function bumpCargoVersions(cargo, next) {
     /^version = "\d+\.\d+\.\d+"(?=[ \t]*(?:#.*)?$)/m,
     `version = "${next}"`,
   );
-  return standalone.replace(
-    /version = "=\d+\.\d+\.\d+"/g,
-    `version = "=${next}"`,
+  return standalone.replace(/^.*\bpath = "[^"]*".*$/gm, (line) =>
+    line.replace(/version = "=\d+\.\d+\.\d+"/, `version = "=${next}"`),
   );
 }
 
