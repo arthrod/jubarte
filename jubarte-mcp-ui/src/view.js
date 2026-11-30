@@ -287,8 +287,19 @@ function createColumn(column, prefix = "") {
     });
   }
 
-  /** Asks the server for the document behind `path`; a newer request wins. */
-  async function open(path, { fromList = false } = {}) {
+  /**
+   * Asks the server for the document behind `path`; a newer request wins.
+   * Its callers do not wait for it, so whatever it throws is shown on the
+   * card instead of left an unhandled rejection under "Opening…".
+   */
+  function open(path, { fromList = false } = {}) {
+    const current = generation + 1;
+    load(path, { fromList }).catch((error) => {
+      if (generation === current) fail("The document could not be opened", error);
+    });
+  }
+
+  async function load(path, { fromList }) {
     const current = ++generation;
     column.dataset.path = path;
     if (!fromList) listing = null;
@@ -577,7 +588,8 @@ document.addEventListener("click", (event) => {
   else if (action.kind === "external") app.openLink({ url: action.url }).catch(() => {});
 });
 window.addEventListener("resize", fit);
-document.fonts?.ready.then(alignColumns);
+// FontFaceSet.ready only ever resolves (CSS Font Loading Module); nothing to catch.
+void document.fonts?.ready.then(alignColumns);
 $("appbar-ver").textContent = VERSION ? `v${VERSION}` : "";
 try {
   await app.connect();

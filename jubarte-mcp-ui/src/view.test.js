@@ -128,6 +128,29 @@ it("a failure outside the list offers no way back", async () => {
   expect($("empty-back")?.hidden ?? true).toBe(true);
 });
 
+// SonarCloud javascript:S9383 on #327: the bridge calls open() without
+// awaiting it, so a throw inside it was an unhandled rejection and the card
+// stayed on "Opening the document…".
+it("an opening that throws is reported on the card, not left busy", async () => {
+  const rejections = [];
+  const onRejection = (reason) => rejections.push(reason);
+  process.on("unhandledRejection", onRejection);
+  vi.spyOn(host.app, "getHostCapabilities").mockImplementationOnce(() => {
+    throw new Error("bridge gone");
+  });
+  try {
+    host.app.ontoolinput({ arguments: { path: "gone.docx" } });
+    host.app.ontoolresult({ structuredContent: { path: "gone.docx" } });
+    await settle();
+  } finally {
+    process.off("unhandledRejection", onRejection);
+  }
+  expect(rejections).toEqual([]);
+  expect($("empty").classList.contains("busy")).toBe(false);
+  expect($("empty").classList.contains("failed")).toBe(true);
+  expect($("empty-text").textContent).toContain("bridge gone");
+});
+
 const text = (mount) => mount.result.doc.textContent;
 const pick = (view) => document.querySelector(`.view[data-mode="${view}"]`);
 const tracked = {
