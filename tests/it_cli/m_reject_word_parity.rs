@@ -2500,3 +2500,42 @@ fn reject_1724_c3_two_rows_empties_the_continued_merge_cell() {
         );
     }
 }
+
+/// A `w:gridCol` without `w:w` (the bench pair 6b2515b2e1 × 3fe23ce412)
+/// once panicked the adjacent-table merge that both Accept All and Reject All
+/// run (#146, #176). Through the real binary, each exits 0, merges the two
+/// tables, and leaves the side's text with no revision left.
+#[test]
+fn accept_and_reject_settle_a_table_whose_grid_column_has_no_width() {
+    let body = format!(
+        r#"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>Kept</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="2000" w:type="dxa"/></w:tcPr><w:p><w:del w:id="1" {REV}><w:r><w:delText>Old</w:delText></w:r></w:del><w:ins w:id="2" {REV}><w:r><w:t>New</w:t></w:r></w:ins></w:p></w:tc></w:tr></w:tbl><w:p/>"#
+    );
+    let input = docx(&body);
+    let xml = part_string(&input, "word/document.xml").unwrap();
+    assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+    assert!(xml.contains("<w:gridCol/>"), "{xml}");
+    assert!(xml.contains("<w:del ") && xml.contains("<w:ins "), "{xml}");
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("input.docx"), &input).unwrap();
+    for (command, text) in [("accept", "New"), ("reject", "Old")] {
+        let output = format!("{command}.docx");
+        let run = std::process::Command::new(env!("CARGO_BIN_EXE_jubarte"))
+            .current_dir(dir.path())
+            .args([command, "input.docx", "-o", &output])
+            .output()
+            .unwrap();
+        assert!(
+            run.status.success(),
+            "{command} failed: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let settled = std::fs::read(dir.path().join(&output)).unwrap();
+        assert_word_valid_package(&settled);
+        let xml = part_string(&settled, "word/document.xml").unwrap();
+        for mark in ["<w:ins ", "<w:del ", "w:delText"] {
+            assert!(!xml.contains(mark), "{command} left {mark}:\n{xml}");
+        }
+        assert_eq!(xml.matches("<w:tbl>").count(), 1, "{command}:\n{xml}");
+        assert_eq!(paragraphs(&settled), ["Kept", text, ""], "{command}");
+    }
+}
