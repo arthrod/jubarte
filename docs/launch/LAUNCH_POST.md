@@ -30,7 +30,7 @@ Use this when you have `original.docx` and `revised.docx` in one folder.
 1. Download the full or slim skill package for your platform and unzip it. `[DECIDE: public download location]`
 2. Point your agent at the folder that contains the unzipped skill and the two documents.
 3. Ask: “Use the jubarte skill. Compare `original.docx` with `revised.docx`, list the tracked changes, then accept only the fee changes and write `reviewed.docx`.”
-4. Ask: “Validate `reviewed.docx` and show the text diff between `revised.docx` and `reviewed.docx`.” The diff lists the non-fee changes that `reviewed.docx` does not take.
+4. Ask: “Validate `reviewed.docx` and list the tracked changes it still has.” The list shows the non-fee changes, still tracked for review. (A text diff of `revised.docx` against `reviewed.docx` would not: the diff compares the documents with their tracked changes accepted, so the two read the same.)
 
 The result is `reviewed.docx`, which takes the fee changes and keeps every other change tracked for review. Ask for `accept` on it once the rest is agreed to get a clean copy under a name you give. The example workflow in the repository uses a short consulting letter: the compare records 9 revisions, accepting all of them leaves no tracked changes, and rejecting all of them restores the original text. [S13]
 

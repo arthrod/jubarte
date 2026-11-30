@@ -269,10 +269,12 @@ the error is what you initially thought because we get this wrong routinely.
 - `word_pdf.py` answers Word's repair prompt with No, so a repairable file
   already fails there ("document loaded empty") and scores zero.
 - The ooxml validator is docx-validate (jandira-tech/docx-validate), checked
-  out beside this repository as `../docx-validate`: run `pnpm install` there
-  once, then `node ../docx-validate/dist/cli.mjs --strict FILE` (`--json` for
-  a machine report, `--verify-word` to have Word open the file too). It passes
-  only when it exits 0 and prints "All validations PASSED!". Always use it;
+  out beside this repository as `../docx-validate`: run `pnpm install` and
+  `pnpm run build` there once (`dist/` is not checked in, and the install
+  does not build it), then `node ../docx-validate/dist/cli.mjs --strict FILE`
+  (`--json` for a machine report, `--verify-word` to have Word open the file
+  too). It passes only when it exits 0 and prints "All validations
+  PASSED!". Always use it;
   `tools/validate-docx` (the .NET OpenXmlValidator) stays only as the engine
   behind the Ring-2 ratchet scripts (`scripts/redline-sweep.sh --validate`,
   `scripts/lane_validity.py`, `tools/validity_baseline.tsv`), whose keys are
