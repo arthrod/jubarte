@@ -1,3 +1,3 @@
-{"code":"EXISTING_REVISIONS","ev":"summary","message":"the document already holds tracked changes; set existing_revisions to keep, accept or reject","operation":null,"status":"failed"}
-error: plan refused: EXISTING_REVISIONS: the document already holds tracked changes; set existing_revisions to keep, accept or reject
+{"code":"EXISTING_REVISIONS","ev":"summary","message":"the document already holds tracked changes; blockers: r1, r2, r3, r4; add \"existing_revisions\": \"keep\" to the plan (it keeps every tracked change, yours and theirs; accept and reject resolve them all first)","operation":null,"status":"failed"}
+error: plan refused: EXISTING_REVISIONS: the document already holds tracked changes; blockers: r1, r2, r3, r4; add "existing_revisions": "keep" to the plan (it keeps every tracked change, yours and theirs; accept and reject resolve them all first)
 exit code: 3 (a refused plan writes nothing and exits 3)
