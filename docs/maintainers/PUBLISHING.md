@@ -86,7 +86,7 @@ phases out. Any other flag passes through to `release.sh`, for example
   from the bench's `jubarte_release_info` flow (`release_info/README.md`).
   They need Word, so they are made on the bench machine before the release.
 - **The changelog:** `## [Unreleased]` holds the release's changes, and cites every user-facing PR merged since the last release (release.sh step 2 checks the citations). The release turns that section into the dated `## [X.Y.Z]` section and adds its link footer. `--promote-changelog X.Y.Z` previews the change.
-- **bench-ops:** `uv tool install git+https://github.com/arthrod/bench-ops` gives `bench`, whose `bench fetch` pins the site's benchmark release in the app checkout.
+- **bench-ops:** `uv tool install git+https://github.com/arthrod/bench-ops` gives `bench`; `git clone https://github.com/arthrod/bench-ops ~/T/bench` gives it its `repos.toml` (or set `BENCH_ROOT`). `bench fetch` pins the site's benchmark release in the app checkout.
 - **App Store, on an Apple silicon Mac:**
   - Xcode, for `xcrun altool`;
   - the "Apple Distribution" and "3rd Party Mac Developer Installer"

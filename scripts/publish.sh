@@ -306,8 +306,10 @@ check_app() {
   if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
     fail app-store "the Mac app builds on Apple silicon macOS only"; return
   fi
-  if command -v bench >/dev/null 2>&1; then
+  if command -v bench >/dev/null 2>&1 && [ -f "${BENCH_ROOT:-$HOME/T/bench}/repos.toml" ]; then
     ok app "bench (bench-ops): bench fetch pins the site's benchmark release"
+  elif command -v bench >/dev/null 2>&1; then
+    fail app "bench has no repos.toml → git clone https://github.com/arthrod/bench-ops ~/T/bench (or set BENCH_ROOT)"
   else
     fail app "no bench command → uv tool install git+https://github.com/arthrod/bench-ops"
   fi
