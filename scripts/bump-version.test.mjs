@@ -12,7 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { bumpCargoVersions, bumpReadmePins, escapeRegExp } from "./bump-version.mjs";
+import { bumpCargoVersions, bumpReadmePins, bumpSkillVersion, escapeRegExp } from "./bump-version.mjs";
 
 test("escapeRegExp makes any string match itself, backslash included", () => {
   for (const text of ['1.\\0.$"', "0.12.0", "[a-z]+\\d{2}"]) {
@@ -179,4 +179,29 @@ test("the codemod bumps a version that carries a trailing comment", (t) => {
     fs.readFileSync(path.join(root, "Cargo.toml"), "utf8"),
     manifest.replace('"0.12.0" #', '"9.9.9" #').replace("=0.12.0", "=9.9.9"),
   );
+});
+
+// SonarCloud javascript:S5852 on #327: `[ \t]+.*\r?\n` inside a repeated
+// group backtracked over a long blank line that ends in a stray CR, quadratic
+// in its length (40 000 spaces took 0.8 s). The rewrite reads line by line.
+test("a long hostile metadata line is refused in linear time", () => {
+  const hostile = "---\nmetadata:\n" + " ".repeat(200_000) + "\rx\n---\n";
+  const start = performance.now();
+  assert.throws(() => bumpSkillVersion(hostile, "1.2.3"), /missing skill metadata\.version/);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 250, `${elapsed.toFixed(0)} ms`);
+});
+
+test("skill frontmatter written with CRLF bumps, its line endings kept", () => {
+  const skill = '---\r\nname: jubarte\r\nmetadata:\r\n  author: J\r\n  version: "0.1.0"  \r\n---\r\n  version: "0.1.0"\r\n';
+  assert.equal(bumpSkillVersion(skill, "0.2.0"), skill.replace('  version: "0.1.0"  ', '  version: "0.2.0"  '));
+});
+
+test("a skill without frontmatter or metadata.version is refused", () => {
+  for (const skill of ["name: x\n", "\n---\nmetadata:\n  version: \"1.0.0\"\n---\n", "---\nmetadata:\n  version: \"1.0.0\"\n"]) {
+    assert.throws(() => bumpSkillVersion(skill, "1.2.3"), /missing skill frontmatter/, JSON.stringify(skill));
+  }
+  for (const skill of ["---\nname: x\n---\n", "---\nmetadata:\nversion: \"1.0.0\"\n---\n", "---\nmetadata:\n  author: x\n---\n  version: \"1.0.0\"\n"]) {
+    assert.throws(() => bumpSkillVersion(skill, "1.2.3"), /missing skill metadata\.version/, JSON.stringify(skill));
+  }
 });

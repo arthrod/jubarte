@@ -37,12 +37,26 @@ def slugify(heading: str) -> str:
     return re.sub(r"\s+", "-", slug).strip("-")
 
 
+def strip_heading_id(heading: str) -> str:
+    """Drop a trailing ``{#id}`` and the blanks before it.
+
+    The same cut as ``re.sub(r"\\s*\\{#.*\\}\\s*$", "", heading)``, made with
+    string scans: that pattern is quadratic on a long run of blanks
+    (SonarCloud python:S8786 on #327).
+    """
+    body = heading.rstrip()
+    start = body.find("{#")
+    if start < 0 or not body.endswith("}") or len(body) - 1 < start + 2:
+        return heading
+    return body[:start].rstrip()
+
+
 def headings_of(path: Path) -> set[str]:
     slugs: set[str] = set()
     for line in path.read_text(encoding="utf-8").splitlines():
         m = re.match(r"#{1,6}\s+(.*)", line)
         if m:
-            slugs.add(slugify(re.sub(r"\s*\{#.*\}\s*$", "", m.group(1))))
+            slugs.add(slugify(strip_heading_id(m.group(1))))
     return slugs
 
 

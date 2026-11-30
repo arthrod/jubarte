@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -84,6 +85,28 @@ class CheckSkillDir(unittest.TestCase):
                 "---\nname: other\ndescription: d\nlicense: Apache-2.0\n---\n\nx\n"
             )
             self.assertTrue(any("name" in e for e in check_skill_dir.check(d)))
+
+    def test_heading_ids_are_dropped_from_slugs(self) -> None:
+        with tempfile.TemporaryDirectory() as t:
+            md = Path(t) / "a.md"
+            md.write_text(
+                "# Tools {#tools}\n## Two {#a} words {#b}  \n### Plain {not an id}\n#### Empty {#}\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(
+                check_skill_dir.headings_of(md),
+                {"tools", "two", "plain-not-an-id", "empty"},
+            )
+
+    def test_long_blank_heading_is_read_in_linear_time(self) -> None:
+        # SonarCloud python:S8786 on #327: `\s*\{#.*\}\s*$` retried its
+        # leading `\s*` from every blank of a long run, quadratic in its length.
+        with tempfile.TemporaryDirectory() as t:
+            md = Path(t) / "a.md"
+            md.write_text("# a" + " " * 50_000 + "b\n# x" + "{#" * 20_000 + "\n", encoding="utf-8")
+            start = time.perf_counter()
+            check_skill_dir.headings_of(md)
+            self.assertLess(time.perf_counter() - start, 0.25)
 
 
 if __name__ == "__main__":
