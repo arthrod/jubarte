@@ -9,9 +9,13 @@ runners are down.
 
 Linux jobs run on the self-hosted runners, through one switch: the
 LINUX_RUNNER repository variable, unset (self-hosted) by default, set to
-`ubuntu-latest` while the self-hosted runners are offline. mbx's cache
-server sits on the self-hosted network, so every mbx step is gated to
-those runners. macOS and Windows legs are GitHub-hosted; no job names a
+`ubuntu-latest` while the self-hosted runners are offline. A pull request
+from a fork never reaches them: the switch sends it to `ubuntu-latest`
+whatever the variable says, so code nobody reviewed cannot run beside the
+trusted jobs or reach the mbx cache server (#333). mbx's cache server sits
+on the self-hosted network, so every mbx step is gated to those runners.
+The release workflow's jobs never use the switch: they run on fresh
+GitHub-hosted runners only. macOS and Windows legs are GitHub-hosted; no job names a
 Blacksmith runner any more.
 """
 
@@ -27,8 +31,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
-SWITCH = "${{ vars.LINUX_RUNNER || 'self-hosted' }}"
-GATES = ("(vars.LINUX_RUNNER || 'self-hosted') == 'self-hosted'", "matrix.os == 'self-hosted'")
+LINUX = "github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted'"
+SWITCH = "${{ " + LINUX + " }}"
+GATES = (f"({LINUX}) == 'self-hosted'", "matrix.os == 'self-hosted'")
 
 
 def jobs():
@@ -82,6 +87,31 @@ class Runners(unittest.TestCase):
         for where, job, workflow in jobs():
             with self.subTest(job=where):
                 self.assertNotIn("self-hosted", runners(job, workflow), "use the LINUX_RUNNER switch")
+
+    def test_a_switched_job_sends_a_fork_to_github_hosted_runners(self) -> None:
+        # #333: every job that may land on a self-hosted runner names the
+        # fork-aware switch, never the bare variable.
+        for where, job, workflow in jobs():
+            for runner in runners(job, workflow):
+                if "LINUX_RUNNER" in runner:
+                    with self.subTest(job=where):
+                        self.assertEqual(runner, SWITCH)
+        for path in WORKFLOWS:
+            text = path.read_text()
+            with self.subTest(workflow=path.name):
+                self.assertNotIn("(vars.LINUX_RUNNER || 'self-hosted')", text)
+
+    def test_the_release_never_runs_on_a_self_hosted_runner(self) -> None:
+        # The trusted publishers' ID tokens and the GitHub release's write
+        # token are minted only on fresh GitHub-hosted runners (#333).
+        workflow = yaml.safe_load((ROOT / ".github/workflows/release.yml").read_text())["jobs"]
+        for name, job in workflow.items():
+            with self.subTest(job=name):
+                found = runners(job, workflow)
+                self.assertFalse(any("LINUX_RUNNER" in r or "self-hosted" in r for r in found), found)
+                self.assertFalse(
+                    any(s.get("uses") == "./.github/actions/mbx" for s in job.get("steps", [])), name
+                )
 
     def test_the_test_matrix_keeps_a_switched_linux_leg(self) -> None:
         ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
