@@ -80,6 +80,14 @@ class Packages(Base):
         self.assertEqual(r.stdout.split(), ["jubarte-wasm", "jubarte-redlines"])
 
 
+class Tools(Base):
+    def test_the_tool_list_is_release_sh_s_preflight_list(self) -> None:
+        r = self.run_fn("release_tools")
+        tools = r.stdout.split()
+        for t in ("cargo", "cargo-deny", "cargo-semver-checks", "gitleaks", "wasm-pack", "uvx"):
+            self.assertIn(t, tools)
+
+
 class Registries(Base):
     def curl(self, missing: str = "") -> None:
         # curl -sS -o /dev/null -w %{http_code} -A UA --max-time 20 URL

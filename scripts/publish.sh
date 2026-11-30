@@ -153,12 +153,18 @@ EOF
 
 # ---- readiness ---------------------------------------------------------------
 
+# release.sh's own tool list (its preflight line), so the two never drift.
+release_tools() {
+  sed -n 's/^for t in \(.*\); do$/\1/p' scripts/release.sh | grep -w cargo-deny | head -1
+}
+
 check_tools() {
-  local t missing=""
-  for t in git gh cargo uv node pnpm npm curl jq python3; do
+  local t missing="" want
+  want="git pnpm curl jq python3 $(release_tools)"
+  for t in $want; do
     command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
   done
-  if [ -n "$missing" ]; then fail tools "missing:$missing"; else ok tools "git gh cargo uv node pnpm npm curl jq python3"; fi
+  if [ -n "$missing" ]; then fail tools "missing:$missing"; else ok tools "$want"; fi
   if gh auth status >/dev/null 2>&1; then
     local perm
     perm=$(gh repo view "$UPSTREAM" --json viewerPermission -q .viewerPermission 2>/dev/null || true)
