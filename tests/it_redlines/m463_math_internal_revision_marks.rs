@@ -132,6 +132,25 @@ fn inserted_inline_math_before_a_table_keeps_words_marks_and_settles() {
         }
         out
     };
+    // A `w:ins` element, with or without attributes, that directly wraps an
+    // `m:r`: the run-level shape Word does not write around math runs.
+    let ins_wraps_math_run = |xml: &str| {
+        xml.match_indices("<w:ins").any(|(at, _)| {
+            let tag = &xml[at + "<w:ins".len()..];
+            let Some(end) = tag.find('>') else {
+                return false;
+            };
+            (tag.starts_with('>') || tag.starts_with(' '))
+                && !tag[..end].ends_with('/')
+                && (tag[end + 1..].starts_with("<m:r>") || tag[end + 1..].starts_with("<m:r "))
+        })
+    };
+    assert!(ins_wraps_math_run("<w:ins><m:r>"));
+    assert!(ins_wraps_math_run(r#"<w:ins w:id="1" w:author="a"><m:r>"#));
+    assert!(!ins_wraps_math_run(
+        r#"<m:r><w:ins w:id="1" w:author="a"/><m:t>"#
+    ));
+    assert!(!ins_wraps_math_run(r#"<w:ins w:id="1"><m:rPr>"#));
     assert_eq!(text(&a), "Kept heading|Old prose sentence.|");
     assert_eq!(text(&b), "Kept heading|x=5|Cell|");
     for mode in [CompareMode::Word, CompareMode::WordWindows] {
@@ -140,7 +159,7 @@ fn inserted_inline_math_before_a_table_keeps_words_marks_and_settles() {
         assert_word_valid_package(&redline);
         let xml = part_string(&redline, "word/document.xml").unwrap();
         assert!(xml.contains("<m:r><w:ins "), "{mode:?}: {xml}");
-        assert!(!xml.contains("<w:ins><m:r>"), "{mode:?}: {xml}");
+        assert!(!ins_wraps_math_run(&xml), "{mode:?}: {xml}");
         let accepted = accept_revisions(&redline).unwrap();
         let rejected = reject_revisions(&redline).unwrap();
         assert_eq!(text(&accepted), text(&b), "{mode:?} accept");
