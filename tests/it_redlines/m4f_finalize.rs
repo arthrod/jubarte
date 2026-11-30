@@ -338,6 +338,145 @@ fn m4_f5_fix_up_ids() {
     );
 }
 
+/// The six revision range families, by their marker stem.
+const RANGE_FAMILIES: [&str; 6] = [
+    "moveFromRange",
+    "moveToRange",
+    "customXmlInsRange",
+    "customXmlDelRange",
+    "customXmlMoveFromRange",
+    "customXmlMoveToRange",
+];
+
+/// A range end met before its start (a range crossing a paragraph that
+/// moved ahead of its start) once kept the first fresh id while the start
+/// took a second one, splitting the pair (#191). Every family now pairs:
+/// the start takes the id its earlier end was given, each pair's id is
+/// its own, and the comment anchors keep theirs.
+#[test]
+fn m4_f5_an_end_before_its_start_shares_the_starts_id_in_every_family() {
+    use jubarte::comparer::finalize::fix_up_revision_ids_with_set;
+    use jubarte::revision_processor::RevisionIds;
+    use jubarte_opc::validate_dom::has_unique_revision_id;
+    let mut d = Dom::new();
+    let body = d.new_element(W::body());
+    let mk = |d: &mut Dom, name: &str, id: &str| {
+        let e = d.new_element(W::name(name));
+        d.set_attribute_value(e, &W::id(), Some(id));
+        d.add(body, e);
+        e
+    };
+    let comment = mk(&mut d, "commentRangeStart", "4");
+    let mut pairs = Vec::new();
+    for (i, stem) in RANGE_FAMILIES.iter().enumerate() {
+        let old = (40 + i).to_string();
+        let end = mk(&mut d, &format!("{stem}End"), &old);
+        let ins = mk(&mut d, "ins", "7");
+        let start = mk(&mut d, &format!("{stem}Start"), &old);
+        let del = mk(&mut d, "del", "8");
+        pairs.push((stem, end, start, ins, del));
+    }
+    let mut ids = RevisionIds::from_used([2, 3].into_iter().collect());
+    fix_up_revision_ids_with_set(&mut d, &[body], Some(&mut ids), &has_unique_revision_id);
+    let id = |d: &Dom, e| d.attribute(e, &W::id()).unwrap().to_string();
+    assert_eq!(id(&d, comment), "4", "comment anchors keep their ids");
+    let mut seen = std::collections::HashSet::new();
+    for &(stem, end, start, ins, del) in &pairs {
+        assert_eq!(id(&d, end), id(&d, start), "{stem}: the pair is split");
+        for e in [start, ins, del] {
+            let v = id(&d, e);
+            assert!(
+                !["2", "3", "4"].contains(&v.as_str()),
+                "{stem}: reserved id {v} reused"
+            );
+            assert!(seen.insert(v.clone()), "{stem}: id {v} given twice");
+        }
+    }
+}
+
+/// Range pairs in other orders, numbered by the per-part counter. The last
+/// two rows pin today's output for overlapping endpoints; they are not a
+/// claim about what such ranges mean.
+#[test]
+fn m4_f5_range_pairs_in_every_order_keep_their_numbering() {
+    let run = |markers: &[(&str, Option<&str>)]| -> Vec<Option<String>> {
+        let mut d = Dom::new();
+        let body = d.new_element(W::body());
+        let nodes: Vec<NodeId> = markers
+            .iter()
+            .map(|&(name, id)| {
+                let e = d.new_element(W::name(name));
+                if let Some(id) = id {
+                    d.set_attribute_value(e, &W::id(), Some(id));
+                }
+                d.add(body, e);
+                e
+            })
+            .collect();
+        fix_up_revision_ids(&mut d, &[body]);
+        nodes
+            .iter()
+            .map(|&e| d.attribute(e, &W::id()).map(str::to_string))
+            .collect()
+    };
+    let ids = |v: &[Option<&str>]| -> Vec<Option<String>> {
+        v.iter().map(|s| s.map(str::to_string)).collect()
+    };
+    let (s, e) = ("moveFromRangeStart", "moveFromRangeEnd");
+    let x = Some("9");
+    for (case, markers, expected) in [
+        (
+            "forward",
+            vec![(s, x), (e, x)],
+            ids(&[Some("1"), Some("1")]),
+        ),
+        (
+            "forward twice",
+            vec![(s, x), (e, x), (s, x), (e, x)],
+            ids(&[Some("1"), Some("1"), Some("2"), Some("2")]),
+        ),
+        (
+            "end first",
+            vec![(e, x), (s, x)],
+            ids(&[Some("1"), Some("1")]),
+        ),
+        (
+            "end first, then forward",
+            vec![(e, x), (s, x), (s, x), (e, x)],
+            ids(&[Some("1"), Some("1"), Some("2"), Some("2")]),
+        ),
+        (
+            "end first, then a revision",
+            vec![(e, x), ("ins", Some("1")), (s, x), ("del", Some("2"))],
+            ids(&[Some("1"), Some("2"), Some("1"), Some("3")]),
+        ),
+        ("a lone start", vec![(s, x)], ids(&[Some("1")])),
+        ("a lone end", vec![(e, x)], ids(&[Some("1")])),
+        (
+            "a marker without an id",
+            vec![(s, None), ("ins", Some("5"))],
+            ids(&[None, Some("1")]),
+        ),
+        (
+            "another family's start leaves the end alone",
+            vec![
+                (e, x),
+                ("moveToRangeStart", x),
+                ("moveToRangeEnd", x),
+                (s, x),
+            ],
+            ids(&[Some("1"), Some("2"), Some("2"), Some("1")]),
+        ),
+        (
+            "overlapping: start, end, end, start (characterization)",
+            vec![(s, x), (e, x), (e, x), (s, x)],
+            ids(&[Some("1"), Some("1"), Some("1"), Some("2")]),
+        ),
+    ] {
+        assert_eq!(run(&markers), expected, "{case}");
+    }
+}
+
 /// Table-cell insertions and deletions are revision records too: renumbering
 /// must hand them their own ids, never leave a source id another record reuses.
 #[test]
