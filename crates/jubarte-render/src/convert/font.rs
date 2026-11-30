@@ -3155,6 +3155,21 @@ fn cached_faces(key: &str, load: impl FnOnce() -> Vec<((bool, bool), Vec<u8>)>) 
     faces
 }
 
+/// The installed faces of Word's own stand-in `sub` for an absent family.
+/// A Light stand-in that is not installed ("Segoe UI Light" on a Mac whose
+/// Office brings only Segoe UI) gives way to its regular family, so the
+/// text keeps the stand-in's design rather than the generic default's
+/// (issue #330: "Myriad Pro Light" drew in Cambria).
+fn substitute_faces(sub: &str) -> SharedFaces {
+    let faces = cached_faces(sub, || installed_family_faces(sub));
+    match sub.strip_suffix(" Light") {
+        Some(regular) if faces.is_empty() => {
+            cached_faces(regular, || installed_family_faces(regular))
+        }
+        _ => faces,
+    }
+}
+
 /// Where an installed face came from: its file and, inside a collection,
 /// its index.
 #[derive(Clone, Debug, PartialEq)]
@@ -3637,7 +3652,7 @@ pub(crate) fn add_installed_faces(
         if faces.is_empty()
             && let Some(sub) = super::word_subst::word_name_substitute(name)
         {
-            faces = cached_faces(sub, || installed_family_faces(sub));
+            faces = substitute_faces(sub);
         }
         for ((bold, italic), bytes) in faces {
             embedded.insert((lower.clone(), bold, italic), bytes);
@@ -3654,7 +3669,7 @@ pub(crate) fn add_installed_faces(
         if faces.is_empty()
             && let Some(sub) = super::word_subst::word_name_substitute(&entry.name)
         {
-            faces = cached_faces(sub, || installed_family_faces(sub));
+            faces = substitute_faces(sub);
         }
         // An absent family draws in its installed altName (b88ac900's
         // "BernhardFashion BT" → Gabriola in Word's PDF).
