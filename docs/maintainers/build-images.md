@@ -62,7 +62,11 @@ later release is built with.
    release notes). A digest from a fork or a mirror is not a bump.
 
 To bump maturin, change `maturin-version` to the new `vX.Y.Z` tag of
-`PyO3/maturin`, and the `sdist` job's `maturin==X.Y.Z` with it. Keep it inside the `pyproject.toml` range.
+`PyO3/maturin`, the `sdist` job's `maturin==X.Y.Z`, and every
+`maturin==X.Y.Z` in `scripts/release.sh` (its `uvx --from` and
+`uv run --with` commands, the local publish path). All of them name one
+version, inside the `pyproject.toml` range. The test in step 3 checks that
+they agree.
 
 ## What is still fetched unpinned
 

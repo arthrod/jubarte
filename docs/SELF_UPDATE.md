@@ -115,7 +115,8 @@ first signed one. `X.Y.Z` below is that release.
 
 3. Store the private key as the secret `ZIPSIGN_PRIVATE_KEY` of the
    `signing` environment, base64 on one line. Not a repository secret:
-   every workflow on every branch can read those, pull requests included.
+   every workflow on every branch can read those, including pull requests
+   from the repository's own branches (a fork's pull request gets none).
    Give `signing` (and `release`) a required reviewer and a deployment
    policy of tags `v*` first, so no tag signs or ships without a click:
 

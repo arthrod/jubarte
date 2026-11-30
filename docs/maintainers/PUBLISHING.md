@@ -113,5 +113,7 @@ phases out. Any other flag passes through to `release.sh`, for example
     `finder.provisionprofile` in `jubarte-app/src-tauri/` of your app
     checkout. Set `JUBARTE_APP_DIR` when that checkout is elsewhere.
 
-`scripts/test_publish_sh.py` tests the script with every outside command
-stubbed.
+`scripts/test_publish_sh.py` tests the script. The network and Apple
+commands (`curl`, `gh`, `security`, `xcrun`, the app's scripts, `pnpm`,
+`bench`, `uv`) are stubs. `git` and `jq` are the real ones, on throwaway
+repositories, so the tests need both installed.
