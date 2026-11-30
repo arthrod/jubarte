@@ -240,8 +240,9 @@ function createColumn(column, prefix = "") {
     $("outmeta").replaceChildren(...parts.flatMap((text, i) => {
       const part = document.createElement("span");
       part.className = "meta-part";
-      part.textContent = text;
-      return i ? [" · ", part] : [part];
+      // The separator wraps with the part after it: a line never ends on it (#316).
+      part.textContent = i ? `· ${text}` : text;
+      return i ? [" ", part] : [part];
     }));
     alignColumns();
     const warnings = [

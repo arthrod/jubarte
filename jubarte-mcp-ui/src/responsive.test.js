@@ -90,7 +90,7 @@ it("keeps each part of a document's meta line whole when it wraps", async () => 
   host.app.ontoolresult({ structuredContent: { path: "a.docx" } });
   await answer();
   const parts = [...$("outmeta").querySelectorAll(".meta-part")].map((el) => el.textContent);
-  expect(parts).toEqual(["1 page", "Letter portrait", "sha256 0123456789ab"]);
+  expect(parts).toEqual(["1 page", "· Letter portrait", "· sha256 0123456789ab"]);
   expect($("outmeta").textContent).toBe("1 page · Letter portrait · sha256 0123456789ab");
 });
 
@@ -150,4 +150,19 @@ it("aligns side-by-side pages without a column whose result is hidden (#318)", a
   } finally {
     spy.mockRestore();
   }
+});
+
+it("keeps each meta separator with the part after it, never ending a wrapped line (#316)", async () => {
+  host.app.ontoolinput({ arguments: { path: "a.docx" } });
+  host.app.ontoolresult({ structuredContent: { path: "a.docx" } });
+  await answer();
+  // Outside a no-wrap part, a "·" can be the last thing on a line.
+  const loose = [...$("outmeta").childNodes].filter((node) => node.nodeType === 3 && node.textContent.includes("·"));
+  expect(loose).toEqual([]);
+  expect($("outmeta").textContent).toBe("1 page · Letter portrait · sha256 0123456789ab");
+});
+
+it("sets the pages' spacing in one rule (#316)", () => {
+  const css = readFileSync("src/view.css", "utf8");
+  expect(css.match(/margin-top:\s*calc\(4px \+ var\(--align/g)).toHaveLength(1);
 });
