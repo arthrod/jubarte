@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+// @ts-check
 // The desk's three faces (SIL OFL 1.1; licences in ../licenses/), the same
 // variable files jubarte-app bundles. MCP App hosts build the view's CSP with
 // `font-src 'self'` and no `data:`, so an @font-face data URI may be refused.
@@ -76,6 +77,7 @@ export function dataUrlBytes(url) {
 export async function loadFonts(fonts = document.fonts) {
   const loaded = await Promise.allSettled(
     FACES.map(async ([family, weight, url, unicodeRange, style = "normal"]) => {
+      /** @type {FontFaceDescriptors} */
       const descriptors = {
         weight,
         style,

@@ -12,7 +12,7 @@ metadata, append documents and update fields.
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` → `jubarte`
+`jubarte-doc` → `jubarte-markdown` → `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
 `jubarte-doc` sits on `jubarte-dom`, `jubarte-opc` and `jubarte-redlines`,
 and on `jubarte-render` behind its `render` feature. `jubarte-markdown` and
@@ -49,6 +49,7 @@ None is on by default.
 | Feature | What it adds |
 |---|---|
 | `render` | The operations that need layout, through `jubarte-render`: the `fields` module (refresh `PAGEREF`, `TOC` and other field results), audit's Word layout rules and the debug render check. Without it those items do not exist. |
+| `embedded-fonts` | Forwards to `jubarte-render/embedded-fonts`: the 16 embedded font programs the layout draws with when a family is not installed. Without them (and without the family or its open substitute on the machine) a layout is refused with `FONT_UNAVAILABLE`. |
 | `schema` | Turns on `jubarte-dom/schema` and `jubarte-opc/schema` (`schemars::JsonSchema` for the id and settings types). |
 | `test-support` | Hidden helpers for jubarte's own tests; not a public API. |
 

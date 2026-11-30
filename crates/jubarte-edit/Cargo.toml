@@ -31,6 +31,10 @@ default = []
 # Layout needs the renderer (plan A4), forwarded down every layer that
 # declares one.
 render = ["dep:jubarte-render", "jubarte-doc/render", "jubarte-markdown/render"]
+# The renderer's 16 embedded font programs (#196), forwarded down: the
+# `render` feature alone lays out with whatever faces the machine has,
+# and refuses a document it cannot draw with `FONT_UNAVAILABLE`.
+embedded-fonts = ["jubarte-render/embedded-fonts"]
 # P0-LAB-01: compiled-out stage counters / coarse timers (capabilities.rs).
 perf-profile = ["jubarte-opc/perf-profile"]
 # The edit plan types' JSON Schema derives, which the plan schema checker
@@ -66,11 +70,15 @@ jubarte-render = { workspace = true, optional = true }
 # Host filesystem publication is unavailable to browser/WASM byte APIs.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cap-std = { workspace = true }
+cap-primitives = { workspace = true }
+same-file = { workspace = true }
 
 # A replaced output keeps the destination's extended attributes. Mode bits
 # are copied separately; this crate moves the attributes onto the staged inode.
 [target.'cfg(all(unix, not(target_arch = "wasm32")))'.dependencies]
 xattr = { workspace = true }
+# Already locked transitively; O_NONBLOCK prevents raced FIFO opens from hanging.
+libc = { workspace = true }
 
 [dev-dependencies]
 jubarte-dom = { workspace = true, features = ["test-support"] }

@@ -49,7 +49,7 @@ pub(crate) use jubarte_dom::ooxml;
 pub use jubarte_dom::{ids, namespaces, util, xmllinq};
 pub use jubarte_opc::{admission, opc, strict_translation};
 pub(crate) use jubarte_opc::{
-    builtin_styles, data_stores, markup_simplifier, numbering, validate_dom,
+    builtin_styles, data_stores, markup_simplifier, numbering, para_ids, validate_dom,
 };
 // The debug render check's table and border views; nothing else reads them.
 #[cfg(feature = "render")]

@@ -3,11 +3,11 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# Publish the workspace's nine crates to crates.io (plan T6.2).
+# Publish the workspace's ten crates to crates.io (plan T6.2).
 #
 #   scripts/publish_crates.sh VERSION             publish, resuming
 #   scripts/publish_crates.sh VERSION --pending   print pending=<n>, publish nothing
-#   scripts/publish_crates.sh VERSION --dry-run   package and verify all nine
+#   scripts/publish_crates.sh VERSION --dry-run   package and verify all ten
 #
 # A workspace publish is not atomic: a run that stops after jubarte-opc
 # leaves dom and opc live. So each crate is published on its own, in the
@@ -41,7 +41,7 @@ set -euo pipefail
 
 # Dependencies first; tests/crate_layering.rs's LAYERS, then the facade.
 CRATES=(jubarte-dom jubarte-opc jubarte-redlines jubarte-render jubarte-doc
-        jubarte-markdown jubarte-edit jubarte-cli jubarte)
+        jubarte-markdown jubarte-edit jubarte-cli jubarte-mcp jubarte)
 
 CARGO=${CARGO:-cargo}
 API=${CRATES_IO_API:-https://crates.io/api/v1}

@@ -1,0 +1,10 @@
+Jubarte
+Copyright 2026 Jandira Technologies, LLC
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+Versions 0.18.0 and earlier were released under AGPL-3.0-only.
+
+Parts of it are adapted from other projects, and it bundles fonts that keep
+their own licences. Their notices are in the THIRD_PARTY_NOTICES.md files:
+beside those parts in the source repository, and in each package that
+carries them.

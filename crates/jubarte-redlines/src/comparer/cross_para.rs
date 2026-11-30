@@ -3005,9 +3005,17 @@ mod public_option_source_ownership_tests {
                 .iter()
                 .any(|name| dom.name_is(node, name))
             {
+                // A row's w14:paraId and w14:textId are volatile identity
+                // that compare stamps as both Words' redlines do (#310) and
+                // that accept and reject keep; the comparer's own hashes
+                // skip them, and paragraphs here record no attributes.
                 let mut attrs = dom
                     .attributes_iter(node)
-                    .filter(|(name, _)| !dom.is_namespace_declaration(name))
+                    .filter(|(name, _)| {
+                        !dom.is_namespace_declaration(name)
+                            && **name != crate::namespaces::W14::name("paraId")
+                            && **name != crate::namespaces::W14::name("textId")
+                    })
                     .map(|(name, value)| (format!("{name:?}"), value))
                     .collect::<Vec<_>>();
                 attrs.sort();

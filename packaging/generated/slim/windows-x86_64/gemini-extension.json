@@ -1,0 +1,16 @@
+{
+  "name": "jubarte-slim-windows-x86-64",
+  "version": "0.20.0",
+  "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
+  "mcpServers": {
+    "jubarte": {
+      "command": "${extensionPath}/skills/jubarte/bin/jubarte.exe",
+      "args": [
+        "mcp",
+        "--root",
+        "${workspacePath}"
+      ]
+    }
+  },
+  "contextFileName": "GEMINI.md"
+}

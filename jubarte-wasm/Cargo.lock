@@ -560,6 +560,7 @@ name = "jubarte-edit"
 version = "0.20.0"
 dependencies = [
  "base64",
+ "cap-primitives",
  "cap-std",
  "jubarte-doc",
  "jubarte-dom",
@@ -567,9 +568,11 @@ dependencies = [
  "jubarte-opc",
  "jubarte-redlines",
  "jubarte-render",
+ "libc",
  "pulldown-cmark",
  "quick-xml 0.42.0",
  "regex",
+ "same-file",
  "schemars",
  "serde",
  "serde_json",

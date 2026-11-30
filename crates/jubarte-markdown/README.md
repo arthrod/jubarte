@@ -23,7 +23,7 @@ it diffs two texts as CriticMarkup; and it reads Word 97-2003 `.doc` files.
 ## Where it sits
 
 `jubarte-dom` → `jubarte-opc` → `jubarte-redlines` / `jubarte-render` →
-`jubarte-doc` / `jubarte-markdown` / `jubarte-edit` → `jubarte-cli` → `jubarte`
+`jubarte-doc` → `jubarte-markdown` → `jubarte-edit` → `jubarte-cli` / `jubarte-mcp` → `jubarte`
 
 `jubarte-markdown` sits on `jubarte-dom`, `jubarte-opc`, `jubarte-redlines`
 and `jubarte-doc`, and on `jubarte-render` behind its `render` feature.
@@ -61,6 +61,7 @@ None is on by default.
 | Feature | What it adds |
 |---|---|
 | `render` | Page-aware reading through `jubarte-render` (and `jubarte-doc/render`): `page_texts`, `with_page_markers`, and page markers taken from the layout. Without it, page markers come from the document's explicit breaks. |
+| `embedded-fonts` | Forwards to `jubarte-render/embedded-fonts`: the 16 embedded font programs the layout draws with when a family is not installed. Without them (and without the family or its open substitute on the machine) a layout is refused with `FONT_UNAVAILABLE`. |
 | `test-support` | Hidden helpers for jubarte's own tests; not a public API. |
 
 ## Example

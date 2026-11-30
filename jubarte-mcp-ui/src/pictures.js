@@ -2,6 +2,7 @@
 //
 // SPDX-License-Identifier: Apache-2.0
 
+// @ts-check
 // The card's picture fetches (#95). A page asks for each picture when it is
 // drawn; the asks run one at a time so a picture-heavy document does not
 // flood the host, and each document, view and picture is asked once. The
@@ -16,6 +17,7 @@ const STALE = /changed since its preview/;
 /** `call` is the host bridge's callServerTool. */
 export function createPictureLoader(call) {
   const cache = new Map();
+  /** @type {Promise<unknown>} */
   let queue = Promise.resolve();
   return function load({ path, view, sha256, id }) {
     const key = `${sha256}\0${view}\0${id}`;

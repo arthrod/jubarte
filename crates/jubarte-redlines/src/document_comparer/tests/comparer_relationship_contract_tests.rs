@@ -142,3 +142,51 @@ fn repeated_hyperlinks_share_one_carried_relationship_and_keep_independent_sourc
     }
     assert_eq!(b.to_zip().unwrap(), before);
 }
+
+// Review of #294 (CodeRabbit): the implied default styles go into the
+// stylesheet the main document relates, wherever it is kept, and never into
+// a `word/styles.xml` that is not that stylesheet.
+fn bare_stylesheet() -> Vec<u8> {
+    format!(
+        r#"<w:styles xmlns:w="{}"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#,
+        W::URI
+    )
+    .into_bytes()
+}
+
+fn relating_styles_at(pkg: &mut PartFs, target: Option<&str>) {
+    const STYLES: &str =
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles";
+    pkg.remove_relationships_by_type("word/document.xml", STYLES);
+    if let Some(target) = target {
+        pkg.add_document_relationship("word/document.xml", STYLES, target);
+    }
+}
+
+#[test]
+fn implied_default_styles_go_into_the_related_stylesheet_only() {
+    let mut pkg = package();
+    relating_styles_at(&mut pkg, Some("custom-styles.xml"));
+    pkg.set_part("word/custom-styles.xml", bare_stylesheet());
+    let unrelated = bare_stylesheet();
+    pkg.set_part("word/styles.xml", unrelated.clone());
+    materialize_implied_default_styles(&mut pkg, "word/document.xml");
+    let related = pkg.part_string("word/custom-styles.xml").unwrap();
+    for id in ["DefaultParagraphFont", "TableNormal", "NoList"] {
+        assert!(
+            related.contains(&format!("w:styleId=\"{id}\"")),
+            "{id}: {related}"
+        );
+    }
+    assert_eq!(pkg.part_bytes("word/styles.xml").unwrap(), &unrelated[..]);
+}
+
+#[test]
+fn implied_default_styles_leave_a_package_without_a_styles_relationship_alone() {
+    let mut pkg = package();
+    relating_styles_at(&mut pkg, None);
+    let unrelated = bare_stylesheet();
+    pkg.set_part("word/styles.xml", unrelated.clone());
+    materialize_implied_default_styles(&mut pkg, "word/document.xml");
+    assert_eq!(pkg.part_bytes("word/styles.xml").unwrap(), &unrelated[..]);
+}

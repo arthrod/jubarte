@@ -9,6 +9,25 @@ refuses a release whose wheel set lacks a platform below, and
 0.11.0 set was read live from PyPI, npm, crates.io and the GitHub release
 on 2026-10-03.
 
+## Native skill distribution
+
+Five targets, each in full and slim: `macos-aarch64`, `macos-x86_64`,
+`linux-musl-x86_64`, `linux-musl-aarch64`, `windows-x86_64`.
+Each has an Agent Skills ZIP, market-wrapper ZIP and Desktop MCPB.
+See [skill.md](skill.md) for download, verification and install commands for
+Claude Code plugin marketplace, Claude Desktop, Gemini CLI extension, Codex,
+MCP Registry, Agent Skills folders, Smithery via MCPB and direct stdio
+(`jubarte mcp --root /absolute/documents`). Listings require separate acceptance.
+
+Full embeds fonts and includes self-update. Slim needs host fonts for PDF/PNG;
+`jubarte doctor --json` reports them, and `FONT_UNAVAILABLE` refuses a render
+before output publication. Read/edit/compare/validate work without fonts.
+Full is exempt from the 16 MiB ceiling, with the same 512-file protocol limit.
+Slim has a stricter 16,146,432-byte total and 128-file budget. Layer 7 measured
+macOS arm64 slim at 14,360,646 extracted bytes (14,264,672 executable), leaving
+1,785,786 bytes of total headroom. See [packaging/README.md](../../packaging/README.md)
+for provenance. These numbers do not replace the per-tag `sizes.json` checks.
+
 ## Size beside the tools it replaces
 
 Disk each install adds to a fresh Ubuntu 24.04 (linux/amd64) container,
@@ -65,3 +84,11 @@ curl -s https://pypi.org/pypi/jubarte-docx/json \
   | python3 -c "import sys,json; [print(u['filename']) for u in json.load(sys.stdin)['urls']]"
 uv run --no-project --with jubarte-docx python -m jubarte --help
 ```
+
+MCP Registry installation is pending until the owner configures three
+repository variables and OIDC publishing: `MCP_REGISTRY_NAMESPACE`,
+`MCP_PUBLISHER_VERSION` (the pinned `mcp-publisher` release, as `vX.Y.Z`) and
+`MCP_PUBLISHER_SHA256` (that archive's 64-character lowercase SHA-256). With
+the namespace unset, the release skips Registry publication with a warning;
+with the namespace set and either pin missing or malformed, the Registry job
+fails. Direct release downloads work either way.

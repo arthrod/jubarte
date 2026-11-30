@@ -51,7 +51,7 @@ pub use jubarte_opc::{admission, opc, strict_translation};
 // `crate::<module>::…` paths compile unchanged.
 pub(crate) use jubarte_dom::{limits, ooxml, perf, unid, util};
 pub(crate) use jubarte_opc::{
-    builtin_styles, markup_simplifier, settings, validate_dom, word_default_theme,
+    builtin_styles, markup_simplifier, para_ids, settings, validate_dom, word_default_theme,
 };
 
 /// The comparison core: atomizing, matching, and the redline writer.

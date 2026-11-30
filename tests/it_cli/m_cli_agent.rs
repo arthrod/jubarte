@@ -494,7 +494,7 @@ fn edit_plan_refusal_docs_distinguish_parse_and_plan_level_errors() {
     assert!(!output.exists());
     for text in [
         include_str!("../../docs/rust.md"),
-        include_str!("../../skills/jubarte-documents/SKILL.md"),
+        include_str!("../../skills/jubarte/references/commands.md"),
     ] {
         assert!(
             text.contains("Parse/schema refusals may leave stdout empty"),
@@ -1689,13 +1689,13 @@ fn skill_distinguishes_legacy_and_typed_edit_outputs() {
     ]);
     assert_eq!(code, 0, "{stderr}");
     assert!(dir.path().join("letter_modified.docx").exists());
-    let skill = include_str!("../../skills/jubarte-documents/SKILL.md");
+    let skill = include_str!("../../skills/jubarte/references/commands.md");
     assert!(
         skill.contains("legacy `edit FILE` and `add FILE`"),
         "qualify the implicit output claim"
     );
     assert!(
-        skill.contains("Typed edit actions require `-o` or `--out-dir` to write"),
+        skill.contains("actions require `-o`/`--out-dir` to write"),
         "document typed edit outputs"
     );
 }

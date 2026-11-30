@@ -4,7 +4,7 @@
 
 //! The workspace dependency DAG the split produced (plan A1, T4.9).
 //!
-//! Nine packages: the facade at the root and eight library crates under
+//! Ten packages: the facade at the root and nine library crates under
 //! `crates/`. Each `[dependencies]` and `[dev-dependencies]` edge between
 //! workspace crates must point downward in the DAG, and the compare and
 //! render products must never name each other. The test reads every
@@ -21,7 +21,7 @@ use std::path::Path;
 /// The DAG, lowest first; an edge may point from any crate to one at a
 /// smaller index. The compare and render products are peers: neither
 /// names the other.
-const LAYERS: [&str; 8] = [
+const LAYERS: [&str; 9] = [
     "jubarte-dom",
     "jubarte-opc",
     "jubarte-redlines",
@@ -30,6 +30,7 @@ const LAYERS: [&str; 8] = [
     "jubarte-markdown",
     "jubarte-edit",
     "jubarte-cli",
+    "jubarte-mcp",
 ];
 
 fn rank(layer: &str) -> usize {
@@ -50,7 +51,10 @@ fn allowed(from: &str, to: &str) -> bool {
     // The compare and render products are peers: neither names the other.
     if matches!(
         (from, to),
-        ("jubarte-redlines", "jubarte-render") | ("jubarte-render", "jubarte-redlines")
+        ("jubarte-redlines", "jubarte-render")
+            | ("jubarte-render", "jubarte-redlines")
+            | ("jubarte-cli", "jubarte-mcp")
+            | ("jubarte-mcp", "jubarte-cli")
     ) {
         return false;
     }
@@ -385,4 +389,35 @@ fn a_group_inside_a_group_keeps_its_outer_prefix_first() {
             "{text}: {paths:?}"
         );
     }
+}
+
+#[test]
+fn cli_and_mcp_are_peers() {
+    assert!(!allowed("jubarte-cli", "jubarte-mcp"));
+    assert!(!allowed("jubarte-mcp", "jubarte-cli"));
+}
+
+#[test]
+fn every_crate_is_in_layers_exactly_once() {
+    let names: BTreeSet<String> =
+        std::fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("crates"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path().join("Cargo.toml"))
+            .filter(|path| path.is_file())
+            .map(|path| {
+                let text = std::fs::read_to_string(path).unwrap();
+                text.split("name = \"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+    assert_eq!(
+        LAYERS.len(),
+        LAYERS.into_iter().collect::<BTreeSet<_>>().len()
+    );
+    assert_eq!(names, LAYERS.into_iter().map(str::to_owned).collect());
 }

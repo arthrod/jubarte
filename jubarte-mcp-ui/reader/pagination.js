@@ -718,15 +718,17 @@ function markerBox(font, box) {
 // The card fetches a picture's bytes when its page is drawn (#95); the host sets the
 // loader, which returns a data: URL or null. Until then the box holds the alt text.
 let pictureLoader = null;
+const PictureLoaderContext = React.createContext(null);
 export function setPictureLoader(load) {
   pictureLoader = load;
 }
 function Picture({ picture, alt, props }) {
+  const loadPicture = React.useContext(PictureLoaderContext) ?? pictureLoader;
   const [src, setSrc] = React.useState(null);
   React.useEffect(() => {
-    if (!picture.mime || !pictureLoader) return;
+    if (!picture.mime || !loadPicture) return;
     let live = true;
-    Promise.resolve(pictureLoader(picture)).then(
+    Promise.resolve(loadPicture(picture)).then(
       (url) => {
         if (live && url) setSrc(url);
       },
@@ -735,7 +737,7 @@ function Picture({ picture, alt, props }) {
     return () => {
       live = false;
     };
-  }, [picture.id, picture.mime]);
+  }, [picture.id, picture.mime, loadPicture]);
   return h(
     "span",
     { ...props, className: props.className + (src ? " loaded" : "") },
@@ -1435,11 +1437,11 @@ function PagedDocument({ result, composed, onSelect }) {
 export function mountPagination(
   container,
   result,
-  { mode = "tracked", onSelect = () => {}, onLayout = () => {} } = {},
+  { mode = "tracked", onSelect = () => {}, onLayout = () => {}, pictureLoader: loadPicture = null } = {},
 ) {
   const composed = composeDocument(result, { mode });
   const root = createRoot(container);
-  flushSync(() => root.render(h(PagedDocument, { result, composed, onSelect })));
+  flushSync(() => root.render(h(PictureLoaderContext.Provider, { value: loadPicture }, h(PagedDocument, { result, composed, onSelect }))));
   onLayout(composed);
   return { composed, destroy: () => root.unmount() };
 }

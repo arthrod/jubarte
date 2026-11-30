@@ -29,6 +29,7 @@
 //! | Refresh a table of contents and other fields | [`fields::update_fields`] |
 //! | Bound untrusted input before it is opened | [`admission::admit`] with [`admission::InputLimits`] (every entry point above admits its input too) |
 //! | Ask what this build supports | [`capabilities::capabilities_json`] |
+//! | Ask what this build can draw with | [`convert::font_doctor`]: the fonts compiled in ([`convert::EMBEDDED_FONTS`]), the folders searched and the open substitute faces found; a render that needs a face no source has is refused with `FONT_UNAVAILABLE` ([`convert::ConvertError`]) |
 //!
 //! The [Rust guide](https://github.com/jandira-tech/jubarte/blob/main/docs/rust.md)
 //! walks through each one; the same operations are in Python (`jubarte-redlines`
@@ -97,6 +98,7 @@
 #[cfg(feature = "cli")]
 #[doc(inline)]
 pub use jubarte_cli::cli;
+
 #[doc(inline)]
 pub use jubarte_doc::append;
 #[doc(inline)]
@@ -114,6 +116,9 @@ pub use jubarte_doc::debug;
 /// Machine-readable manifest of what this build can do.
 #[doc(inline)]
 pub use jubarte_edit::capabilities;
+/// The optional stdio Model Context Protocol adapter.
+#[cfg(feature = "mcp")]
+pub use jubarte_mcp as mcp;
 #[doc(inline)]
 pub use jubarte_opc::admission;
 /// Custom XML and built-in data stores shared by the OPC layer.

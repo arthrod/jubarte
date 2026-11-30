@@ -1,0 +1,15 @@
+{
+  "//": "Type check of the card's own sources: each carries // @ts-check (#313). The reader under reader/ is checked by its tests, not here.",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false,
+    "noEmit": true,
+    "target": "es2022",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2023", "dom", "dom.iterable"],
+    "types": ["vite/client"],
+    "skipLibCheck": true
+  },
+  "files": ["src/view.js", "src/pick.js", "src/fonts.js", "src/pictures.js"]
+}

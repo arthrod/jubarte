@@ -138,6 +138,18 @@ impl PageSize {
     }
 }
 
+/// The file extensions every front end reads as Markdown (the CLI's
+/// `md` format, MCP's sources), without the dot.
+pub const MARKDOWN_EXTENSIONS: [&str; 6] = ["md", "markdown", "mdown", "mkd", "mkdn", "txt"];
+
+/// Whether `extension` (without the dot) names Markdown, ignoring ASCII
+/// case: `Draft.MD` is as much Markdown as `draft.md`.
+pub fn is_markdown_extension(extension: &str) -> bool {
+    MARKDOWN_EXTENSIONS
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(extension))
+}
+
 /// Resolves the CriticMarkup in `markdown` as `track_changes` says:
 /// `Accept` keeps insertions and drops deletions, `Reject` the other way
 /// round; both keep highlighted text (`{==…==}`) and drop comments

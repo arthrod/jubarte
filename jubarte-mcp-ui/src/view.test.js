@@ -7,13 +7,14 @@
 import { readFileSync } from "node:fs";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const host = vi.hoisted(() => ({ app: null, pending: [], mounts: [] }));
+const host = vi.hoisted(() => ({ app: null, pending: [], mounts: [], displayModes: [] }));
 vi.mock("@modelcontextprotocol/ext-apps", () => ({
   App: class {
     constructor() {
       host.app = this;
     }
     async connect() {}
+    async requestDisplayMode(params) { host.displayModes.push(params); return { mode: "inline" }; }
     getHostContext() {
       return null;
     }
@@ -37,6 +38,7 @@ vi.mock("../reader/pagination.js", () => ({
       mode: options?.mode,
       dataMode: container.dataset.mode,
       dataView: container.dataset.view,
+      pictureLoader: options.pictureLoader,
     }),
     {
       destroy() {},
@@ -124,6 +126,29 @@ it("a failure outside the list offers no way back", async () => {
   host.pending[0].resolve({ isError: true, content: [{ type: "text", text: "nope" }] });
   await settle();
   expect($("empty-back")?.hidden ?? true).toBe(true);
+});
+
+// SonarCloud javascript:S9383 on #327: the bridge calls open() without
+// awaiting it, so a throw inside it was an unhandled rejection and the card
+// stayed on "Opening the document…".
+it("an opening that throws is reported on the card, not left busy", async () => {
+  const rejections = [];
+  const onRejection = (reason) => rejections.push(reason);
+  process.on("unhandledRejection", onRejection);
+  vi.spyOn(host.app, "getHostCapabilities").mockImplementationOnce(() => {
+    throw new Error("bridge gone");
+  });
+  try {
+    host.app.ontoolinput({ arguments: { path: "gone.docx" } });
+    host.app.ontoolresult({ structuredContent: { path: "gone.docx" } });
+    await settle();
+  } finally {
+    process.off("unhandledRejection", onRejection);
+  }
+  expect(rejections).toEqual([]);
+  expect($("empty").classList.contains("busy")).toBe(false);
+  expect($("empty").classList.contains("failed")).toBe(true);
+  expect($("empty-text").textContent).toContain("bridge gone");
 });
 
 const text = (mount) => mount.result.doc.textContent;
@@ -383,4 +408,71 @@ it("a picture is asked of docx_image for the document and view the card shows (#
   ]);
   host.pending[0].resolve({ content: [{ type: "image", data: "QUJD", mimeType: "image/png" }] });
   expect(await url).toBe("data:image/png;base64,QUJD");
+});
+
+describe("three document columns (#273)", () => {
+  const paths = ["original.docx", "revised.docx", "redline.docx"];
+  const columns = () => [...document.querySelectorAll('[data-document-column]')].filter(el => !el.hidden);
+  const answer = async () => {
+    for (const pending of host.pending.filter(p => p.request.name === "docx_preview")) {
+      const { path, view = "tracked" } = pending.request.arguments;
+      pending.resolve({ structuredContent: { path, name: path, view, sha256: path,
+        markdown: `---\nview: tracked\n---\n\n${path} ${view}\n` } });
+    }
+    await settle();
+  };
+  it("opens all paths independently and keeps the last document when switching layouts", async () => {
+    host.app.ontoolinput({ arguments: { paths } });
+    host.app.ontoolresult({ structuredContent: { paths } });
+    expect(host.pending.map(p => p.request.arguments.path).sort()).toEqual([...paths].sort());
+    await answer();
+    expect(columns().map(el => el.dataset.path)).toEqual(paths);
+    expect(host.displayModes.at(-1)).toEqual({ mode: "fullscreen" });
+    $("view-single").click();
+    expect(columns().map(el => el.dataset.path)).toEqual(["redline.docx"]);
+    $("view-2").click();
+    expect(columns().map(el => el.dataset.path)).toEqual(["original.docx", "redline.docx"]);
+    $("view-swap").click();
+    expect(columns().map(el => el.dataset.path)).toEqual(["revised.docx", "redline.docx"]);
+    $("view-3").click();
+    expect(columns().map(el => el.dataset.path)).toEqual(["revised.docx", "original.docx", "redline.docx"]);
+    host.pending.length = 0;
+    columns()[0].querySelector('[data-mode="accepted"]').click();
+    expect(host.pending.map(p => p.request.arguments)).toEqual([{ path: "revised.docx", view: "accepted" }]);
+    await answer();
+    expect(columns()[0].querySelector('[data-view]').dataset.view).toBe("accepted");
+    expect(columns()[1].querySelector('[data-view]').dataset.view).toBe("tracked");
+    host.app.ontoolinput({ arguments: { path: "next.docx" } });
+    host.app.ontoolresult({ structuredContent: { path: "next.docx" } });
+    await answer();
+    expect(columns().map(el => el.dataset.path)).toEqual(["next.docx"]);
+    expect($("view-2").disabled).toBe(true);
+    expect($("view-3").disabled).toBe(true);
+  });
+  // Review of #292 (gitar-bot): only a result's own paths open columns;
+  // the call's input is no evidence that the server accepted them.
+  it("opens no columns from the input alone", async () => {
+    host.app.ontoolinput({ arguments: { paths } });
+    host.app.ontoolresult({ content: [{ type: "text", text: "no structured result" }] });
+    await settle();
+    expect(host.pending.filter(p => p.request.name === "docx_preview")).toEqual([]);
+    expect(columns().length).toBe(1);
+    expect($("view-2").disabled).toBe(true);
+  });
+  it("binds each column's picture loader to its own preview and view", async () => {
+    host.app.ontoolinput({ arguments: { paths } });
+    host.app.ontoolresult({ structuredContent: { paths } });
+    await answer();
+    const mounts = host.mounts.slice(-3);
+    host.pending.length = 0;
+    const loading = mounts.map(m => m.pictureLoader({ id: "image1" }));
+    await settle();
+    expect(host.pending.map(p => p.request.arguments.path).sort()).toEqual([...paths].sort());
+    for (const p of host.pending) {
+      expect(p.request.arguments.sha256).toBe(p.request.arguments.path);
+      expect(p.request.arguments.view).toBe("tracked");
+      p.resolve({ content: [{ type: "image", mimeType: "image/png", data: "eA==" }] });
+    }
+    await Promise.all(loading);
+  });
 });

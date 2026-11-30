@@ -64,8 +64,9 @@ Depend on a single crate only when you want its part alone.
 | `jubarte-markdown` (`jubarte_markdown`) | `markdown` reader and writer, `legacy_doc` |
 | `jubarte-edit` (`jubarte_edit`) | `edit`, `text_diff`, `expect`, `capabilities`, `publication` |
 | `jubarte-cli` (`jubarte_cli`) | the clap command line and `self-update` |
+| `jubarte-mcp` (`jubarte_mcp`) | opt-in stdio MCP adapter (`mcp` feature) |
 
-All nine share one version and pin each other exactly. Migrating from 0.18:
+All ten share one version and pin each other exactly. Migrating from 0.18:
 replace `jubarte-redlines = "0.18"` with `jubarte = "0.19"`; `use jubarte::…`
 paths stay as they were.
 
@@ -192,6 +193,7 @@ convention. PNG output caps at `MAX_PNG_DPI` (1200).
 |---|---|
 | `JUBARTE_FONT_DIR` | extra font lookup directory |
 | `JUBARTE_FONT_INDEX` | font index path; `off` disables the persistent index |
+| `JUBARTE_SYSTEM_FONTS` | `off` skips the system, Word and cloud-font folders: a render uses the fonts a document embeds, the faces compiled in (builds with `embedded-fonts`) and `JUBARTE_FONT_DIR` alone, and a build without `embedded-fonts` may then refuse with `FONT_UNAVAILABLE` |
 | `JUBARTE_TRACE` / `JUB_TRACE` | comparer tracing (debugging) |
 | `OOXMLSDK_DEBUG_MOVES` | move-detection tracing (debugging) |
 
@@ -272,6 +274,10 @@ Tasks:
                 replaces FILE), and prints SUCCESS and a fenced before/after diff of the
                 full agent views
   capabilities  What this binary can do, for agents choosing an operation
+  doctor        Report what this build can draw with: the fonts compiled in, the folders
+                searched, and the four open substitute families found on this machine.
+                Also lists installed script fallback candidates. This is not a
+                document-specific availability check
   visual-diff   Compare rendered pages pixel by pixel (different pages: exit 5)
   comments      List comments, threads and the text they annotate
   append        Join documents in order, preserving images, styles, lists and notes
@@ -1408,14 +1414,6 @@ Options:
           The edits land directly: the file written is the result, and the view shows it
           with rev tags on the id lines
 
-  -q, --quiet
-          No status on success: no `wrote` lines, SUCCESS block or edit summary. Files
-          are still written; a reading task (`read`, `changes`, `compare` without -o,
-          `diff`, `capabilities`) still prints what it read, and warnings and errors
-          still print. `read`, `changes` and `comments` drop their stderr validity
-          status (JSON under `changes --json` and `comments --json`). `read --json` and
-          `read --for-edit` keep validity counts in their output, -q or not
-
       --existing-revisions <MODE>
           What to do when FILE already holds tracked changes: auto keeps them and tracks
           the new edits beside them; a clean file goes through the comparer
@@ -1428,6 +1426,14 @@ Options:
           - refuse: Refuse a file that has them
 
           [default: auto]
+
+  -q, --quiet
+          No status on success: no `wrote` lines, SUCCESS block or edit summary. Files
+          are still written; a reading task (`read`, `changes`, `compare` without -o,
+          `diff`, `capabilities`) still prints what it read, and warnings and errors
+          still print. `read`, `changes` and `comments` drop their stderr validity
+          status (JSON under `changes --json` and `comments --json`). `read --json` and
+          `read --for-edit` keep validity counts in their output, -q or not
 
       --in-place
           Replace FILE through the same atomic write as -o. A refused edit or a failed
@@ -1691,6 +1697,28 @@ Options:
                                --for-edit` keep validity counts in their output, -q or
                                not
   -h, --help                   Print help
+```
+
+#### `jubarte doctor`
+
+```text
+$ jubarte doctor --help
+Report what this build can draw with: the fonts compiled in, the folders searched, and
+the four open substitute families found on this machine. Also lists installed script
+fallback candidates. This is not a document-specific availability check
+
+Usage: jubarte doctor [OPTIONS]
+
+Options:
+      --json   The report as JSON instead of text
+  -q, --quiet  No status on success: no `wrote` lines, SUCCESS block or edit summary.
+               Files are still written; a reading task (`read`, `changes`, `compare`
+               without -o, `diff`, `capabilities`) still prints what it read, and
+               warnings and errors still print. `read`, `changes` and `comments` drop
+               their stderr validity status (JSON under `changes --json` and `comments
+               --json`). `read --json` and `read --for-edit` keep validity counts in
+               their output, -q or not
+  -h, --help   Print help
 ```
 
 #### `jubarte visual-diff`

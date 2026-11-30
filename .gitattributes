@@ -16,3 +16,11 @@ tests/fixtures/**/*.yml text eol=lf
 tests/fixtures/**/*.docx binary
 # The schema the consistency tests parse (tests/schema_consistency.rs).
 tests/data/wml_main_schema.json text eol=lf
+
+# Embedded skill digests must be identical on every platform.
+skills/** text eol=lf
+crates/jubarte-mcp/skill/** text eol=lf
+# Wrappers are compared byte-for-byte by the Linux release gate.
+GEMINI.md text eol=lf
+# Packed into every plugin zip, whose digests the release gate checks.
+.claude-plugin/icon.svg text eol=lf

@@ -1,213 +1,90 @@
-<!--
-SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+<!-- SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC -->
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 
-SPDX-License-Identifier: Apache-2.0
--->
+# Native MCP server
 
-# MCP server: Claude Code, Codex and Gemini CLI
-
-`jubarte-mcp` serves the Python `Document` API as Model Context Protocol tools
-over stdio. It ships in the `jubarte-docx` wheel behind the `mcp` extra,
-so any host that can start a command can use it:
+The `jubarte-mcp` Rust crate is an adapter over the engine libraries. The
+facade executable enables it with feature `mcp`; both native skill variants
+include it. Start the server with an existing absolute document directory:
 
 ```sh
-uvx --from 'jubarte-docx[mcp]' jubarte-mcp --root .
-# or
-pip install 'jubarte-docx[mcp]' && jubarte-mcp --root .
+jubarte mcp --root /absolute/documents
 ```
+
+For Claude Code's marketplace, Claude Desktop MCPB, Gemini CLI extension,
+Codex, MCP Registry, Agent Skills folders, Smithery via MCPB and direct stdio,
+follow [the installation commands](skill.md). The former Python MCP adapter
+has a different tool contract; the table below describes the native server.
+
+Full embeds fonts. Slim uses host fonts for PDF/PNG and can return
+`FONT_UNAVAILABLE` without writing output. Run `jubarte doctor --json` or
+`docx_doctor` to inspect fonts; read/edit/compare/validate need no host fonts.
 
 ## Tools
 
-| Tool | Arguments | Returns |
+Inputs below use paths relative to the root; all output paths must be new.
+Use `tools/list` for the complete input and output schemas.
+
+| Tool | Principal inputs | Result |
 | --- | --- | --- |
-| `docx_capabilities` | | the engine's capability manifest |
-| `docx_text` | `path` | The agent view `jubarte read` prints: a header, then a `<!-- pN -->` id line before each paragraph, revisions (`r12`) and comments (`c5`) with their ids (0.12 printed `[body:p:N]` ids) |
-| `docx_inspect` | `path` | the engine snapshot, as `jubarte read --json` prints it (`summary`, `paragraphs`, `stories`, `tables`, `controls`, `changes`, `comments`) |
-| `docx_edit` | `path`, `plan`, `out_dir`, `pdf=false`, `png_dpi=null`, `overwrite=false` | paths of `clean.docx`, `redline.docx`, `patch.diff`, `report.json` (and `redline.pdf`, `redline-page-NN.png`), plus the report (the CLI writes the same report as `report.jsonl`) |
-| `docx_render` | `path`, `out_dir`, `dpi=96`, `pages=null`, `pdf=false`, `overwrite=false` | paths of `page-NN.png` (and `render.pdf`), page count, page text, fonts |
-| `docx_compare` | `original`, `modified`, `out`, `author`, `date=null`, `overwrite=false` | `out` and the change list |
-| `docx_changes` | `path` | every tracked change, with its short `id` (`r12`, also in `ref`) accept and reject select by, and its `paragraph` |
-| `docx_accept`, `docx_reject` | `path`, `out`, `ids=null` (`r12`, `header1.r1`, as the CLI prints them), `authors=null`, `kinds=null`, `overwrite=false` | `out` and the number of changes left |
-| `docx_validate` | `path`, `original=null`, `author=null`, `rules=null` (sets `word`, `edits`, `a11y`, `style`, `structure` or codes) | findings; one at a paragraph carries its id in `location` and `ref` (`p5`, `header1.p1`; 0.12 printed `body:p:5` in `location`) |
-| `docx_comments` | `path` | comment records |
-| `docx_audit` | `path`, `rules=null` (rule sets `a11y`, `style`, `structure` or codes) | accessibility, style and structure findings, each with its paragraph id |
-| `docx_view` | `path=null` | With `path`, a one-line summary and `{path}`, for a host to show the document card. Without it, the `.docx` files under the root (at most 200, six folders deep, dot folders, `node_modules`, `target` and `__pycache__` skipped, links not followed), each with its `size` and `modified` time |
-| `docx_preview` | `path` | Only the card calls it (`_meta.ui.visibility: ["app"]`), so it never shows in the model's tool list. Returns the document as the agent view's Markdown without page markers, its `sha256`, the engine's warnings, the move kind of each move revision and the counts of inserted, deleted, moved and formatted changes. A document whose preview would pass 2 MiB is refused, and the error points at `docx_text` |
+| `docx_read` | `file`, optional `view`, `range` | Markdown with IDs and `source_sha256` |
+| `docx_edit_plan` | `file`, inline hash-bound `plan`, `out`, optional `dry_run` | Checked plan report and a new redline DOCX; dry run writes nothing |
+| `docx_compare` | `original`, `revised`, `out`, optional `author`, `datetime`, `mode` | New tracked DOCX |
+| `docx_accept`, `docx_reject` | `file`, `out`, `ids` or `all` | New resolved DOCX |
+| `docx_changes` | `file`, optional `author` array | Logical changes with IDs, kinds and authors |
+| `docx_comments_list` | `file`, optional `author`, `latest` | Comment records with refs and thread data |
+| `docx_comments` | `file`, `action`, `out`, `author`, action-specific fields | Add, reply or resolve in a new DOCX |
+| `docx_validate` | `file` | Structured Ring-1 validity findings |
+| `docx_convert` | `file`, `out`, `to`, optional `revisions`, `dpi` | PDF, PNG, Markdown or DOCX; PNG `out` names a page stem |
+| `docx_diff` | `old`, `new`, optional comparison fields | Paragraph patch |
+| `docx_scrub` | `file`, `out`, optional selectors | New DOCX with selected metadata removed |
+| `docx_capabilities` | none | Engine capability manifest |
+| `docx_doctor` | none | Font mode, missing families/styles and search directories |
+| `docx_view` | optional `path` or `paths`, `pages`, `dpi` | Document card or bounded DOCX listing; at most five rendered pages total across all documents per call, otherwise `INVALID_ARGUMENT` |
+| `docx_preview` | `path`, optional `view` | Card Markdown, counts and source hash |
+| `docx_image` | `path`, `id`, optional `view`, `sha256` | A card image, optionally source-hash guarded |
 
-`docx_validate`, `docx_comments` and `docx_audit` are part of the tool
-contract. An engine build without the matching `Document` method returns an
-error saying the build lacks the feature.
+Read-only tools carry `readOnlyHint`. Results contain `ok`, `code`,
+`message`, `data`, `outputs`, `warnings` and `durability_uncertain`; clients
+must check these fields rather than infer success from the presence of text.
+Three card tools differ on success only: their `structuredContent` is the bare
+data object. `docx_view` returns the card data, or `files` and `truncated`
+when it lists documents; `docx_preview` returns the card Markdown, counts and
+source hash; `docx_image` returns `path` and `id` beside the image. A failure
+of any tool, these three included, is the `ok: false` envelope. An edit
+plan with a stale source hash publishes nothing.
 
-Read tools carry the MCP `readOnlyHint`, so a host that asks before writes
-(Codex's `default_tools_approval_mode = "writes"`) only asks for the tools
-that write files.
+## Root and publication boundary
 
-A refused edit plan returns an error whose text holds the engine's JSON:
-`code` (`ANCHOR_NOT_FOUND`, `STALE_SOURCE`, ...), `operation`, `message` and
-every operation's `outcomes`. Nothing is written in that case.
+`--root` is required and absolute. Handle-relative file access rejects
+traversal, absolute tool paths, escaping symlinks, junctions, special files
+and aliases. Writes need an explicit new output path and cannot overwrite
+existing files. One heavy job runs at a time behind a bounded queue;
+cancellation before commit prevents publication. The server opens no network
+port, starts no child process, and does not write a font index.
 
-> **Ids.** The `id`/`ref` pairs the tools return both hold the short id
-> (`r12`, `p5`, `c5`); colon spellings (`body:p:5`, `body:rev:007`) survive
-> only as a fallback for values with no short spelling. That is the
-> transitional schema-1 wire shape. The 17 October 2026 short-and-long-ID
-> contract
-> ([`../ID_CONTRACT.md`](../ID_CONTRACT.md),
-> unimplemented) replaces it with paired `short_id`/`long_id` references at
-> the schema-2 cutover. Until then, the table above is the current truth.
+For Word PDF comparisons, explicitly select `revisions: "word"` on
+`docx_convert` (CLI `--revisions word`). This copies Word's rendering quirks;
+see [Word differences](../WORD_DIFFERENCES.md).
 
-## The document card (MCP Apps)
+## Protocol, skill and card
 
-A host that supports [MCP Apps](https://github.com/modelcontextprotocol/ext-apps)
-(the `io.modelcontextprotocol/ui` extension, as in Claude, VS Code, ChatGPT
-and Antigravity) shows `docx_text`, `docx_compare`, `docx_edit` and
-`docx_view` results as a document card instead of plain text. The card is
-`ui://jubarte/document.html` (`text/html;profile=mcp-app`), one
-self-contained file built from `jubarte-mcp-ui/` and shipped in the wheel.
+rmcp 3.12.0 serves the 2026-07-28 discovery path and the legacy 2025-11-25
+initialize path. Stdout carries JSON-RPC; diagnostics go to stderr.
+The immutable skill uses `skill://jubarte/SKILL.md` and its references, with
+`directoryRead: true`, a 300000 ms TTL, public cache scope and complete results.
+The folder and MCP delivery use identical skill bytes.
 
-- It shows paginated pages, the tracked changes marked,
-  Tracked/Original/Accepted views, the discussion threads, and chips with
-  the counts of inserted, deleted, moved and formatted changes.
-- It asks the server for the document through `docx_preview`, never reading
-  files itself. It stays under the host's default-deny CSP: no network, no
-  external fonts, no `data:` fonts. A link in the document is passed to the
-  host (`ui/open-link`) and never opens inside the card.
-- `docx_edit` and `docx_compare` keep `visibility: ["model"]`, so the card
-  cannot call a tool that writes files. `docx_render`, `docx_accept` and
-  `docx_reject` carry no card.
-- Antigravity: `docx_view` also declares
-  `com.google.antigravity/ui` with the `aux_pane` and `global` entrypoints,
-  so the card can open in the side pane. Inline cards there start 150 px tall
-  and grow to at most 800 px.
-- A host without MCP Apps support ignores all of this: every tool still
-  returns its text result.
+Hosts with MCP Apps support can render `ui://jubarte/document.html` with
+`text/html;profile=mcp-app`. Both variants embed the same compressed card.
+Hosts without MCP Apps can still use text results. Local resource/digest and
+wire tests do not prove a successful interactive install in each host; those
+checks remain part of the tagged release and listing review.
 
-`jubarte-mcp-ui/e2e/` drives the card in Chrome (Playwright) through the
-spec's sandbox-proxy pattern against a real `jubarte-mcp`: `pnpm e2e`, or
-`node e2e/serve.mjs ROOT` to open the test host by hand.
-
-## Security model
-
-The server is a file-system tool that reads untrusted documents and untrusted
-arguments from a model.
-
-- Every path argument is resolved against `--root` (default: the current
-  directory) after following symlinks. A path outside it, including a symlink
-  that points outside it, is refused with "outside root".
-- Every output file is resolved the same way before it is written, so an
-  output name that is a symlink out of the root, dangling or not, is refused.
-- No tool replaces an existing file unless `overwrite` is true. `docx_edit`
-  and `docx_render` check every output before writing any.
-- DPI is bounded by the engine; an out-of-range value is an error.
-- Outputs (documents, PDFs, PNG pages) are written as files under the root
-  and their paths returned, never their bytes.
-- Document text is returned only by the tools whose job is to return it
-  (`docx_text`, `docx_inspect`, `docx_changes`, `docx_comments`,
-  `docx_render`'s page text).
-- Every engine call goes through `Document`, which checks the package before
-  parsing it.
-- The server speaks stdio only. It opens no network port.
-- `docx_view` lists only `.docx` files under the root and stops after 200
-  files, 5,000 directory entries (counted as they are read) or six levels.
-  It opens the root once without following a link and reopens each folder
-  from it one component at a time with `O_NOFOLLOW`, so a folder swapped
-  for a link while the list is built is not entered. On Windows, which
-  cannot open folders that way, each folder's real path is checked against
-  the root just before it is read.
-
-## Claude Code
-
-Project scope, checked into the repository as `.mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "jubarte": {
-      "type": "stdio",
-      "command": "uvx",
-      "args": ["--from", "jubarte-docx[mcp]", "jubarte-mcp", "--root", "."]
-    }
-  }
-}
-```
-
-Or from the command line:
-
-```sh
-claude mcp add --transport stdio jubarte --scope project -- \
-  uvx --from 'jubarte-docx[mcp]' jubarte-mcp --root .
-```
-
-Shape checked against code.claude.com/docs/en/mcp on 2026-10-02.
-
-## Codex
-
-`~/.codex/config.toml`, or `.codex/config.toml` in a trusted project:
-
-```toml
-[mcp_servers.jubarte]
-command = "uvx"
-args = ["--from", "jubarte-docx[mcp]", "jubarte-mcp", "--root", "."]
-# The first run downloads the wheel; give it longer than the 10 s default.
-startup_timeout_sec = 60
-# Rendering a long document can pass the 60 s default.
-tool_timeout_sec = 180
-```
-
-Or from the command line:
-
-```sh
-codex mcp add jubarte -- uvx --from 'jubarte-docx[mcp]' jubarte-mcp --root .
-```
-
-Shape checked against the Codex MCP documentation on 2026-10-02.
-
-## Gemini CLI
-
-The repository is a Gemini CLI extension: `gemini-extension.json` at its root
-starts `jubarte-mcp` with `--root ${workspacePath}`, `GEMINI.md` is the
-context file, and `skills/jubarte-documents/SKILL.md` is loaded as the
-`jubarte-documents` skill.
-
-```sh
-gemini extensions install https://github.com/jandira-tech/jubarte
-# for a local checkout
-gemini extensions link .
-```
-
-Inside the CLI, `/extensions list` shows it. The manifest shape follows the
-Gemini CLI extension reference (page dated 2026-05-14). The same page says
-unpaid and Google One accounts moved to Antigravity CLI on 2026-06-18;
-enterprise and API-key users stay on Gemini CLI.
-
-Gemini CLI issue
-[#20298](https://github.com/google-gemini/gemini-cli/issues/20298) (opened
-2026-02-25) reported that Gemini CLI treats `.docx` as binary and proposed an
-extension for reading and editing it; it was closed as not planned on
-2026-05-08.
-
-## Other docx MCP servers
-
-[safe-docx](https://github.com/UseJunior/safe-docx), as its repository page
-read on 2026-10-02 describes it:
-
-| | jubarte-mcp | safe-docx |
-| --- | --- | --- |
-| License | Apache-2.0 (from 0.19.0) | Apache-2.0 |
-| Tracked-changes output | yes | yes ("clean or tracked-changes output") |
-| Rendering to PDF or PNG | yes, its own layout engine | no ("not a visual editor or layout engine") |
-| Gemini CLI extension | yes | yes (`gemini-extension.json` in the repository) |
-
-## Not verified here
-
-- A transcript of Gemini CLI installing the extension and reading a `.docx`
-  through it. No Gemini CLI was available where this was written.
-- The listing process for the gallery on geminicli.com/extensions.
-- safe-docx's tool list, tracked-change fidelity and Word validity. Only its
-  repository page was read.
-- The document card in a real host. It was checked in Chrome under the
-  MCP Apps test host in `jubarte-mcp-ui/e2e/` (the spec's sandbox proxy and
-  CSP), not inside Claude, VS Code, ChatGPT or Antigravity. Antigravity's
-  `aux_pane` and `global` entrypoints are declared from its documentation
-  and are untested.
-- MCP `roots/list`. The server does not ask the host for roots; `--root` is
-  the only boundary.
+MCP Registry installation is pending until the owner configures three
+repository variables and OIDC publishing: `MCP_REGISTRY_NAMESPACE`,
+`MCP_PUBLISHER_VERSION` (the pinned `mcp-publisher` release, as `vX.Y.Z`) and
+`MCP_PUBLISHER_SHA256` (that archive's 64-character lowercase SHA-256). With
+the namespace unset, the release skips Registry publication with a warning;
+with the namespace set and either pin missing or malformed, the Registry job
+fails. Direct release downloads work either way.

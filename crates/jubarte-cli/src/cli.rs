@@ -1041,6 +1041,13 @@ impl std::ops::Deref for Cli {
 #[derive(clap::Subcommand, Debug, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "command", content = "args")]
 pub enum Command {
+    /// Serve the Model Context Protocol over standard input and output.
+    #[cfg(feature = "mcp")]
+    Mcp {
+        /// Existing absolute directory available to the server.
+        #[arg(long, value_name = "DIR")]
+        root: PathBuf,
+    },
     /// Internal dispatch for the typed `edit ACTION` grammar.
     #[command(name = "__edit-v2", hide = true, bin_name = "jubarte edit")]
     #[serde(rename = "edit")]
@@ -1589,6 +1596,15 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["operation", "field"])]
         matrix: bool,
     },
+    /// Report what this build can draw with: the fonts compiled in, the
+    /// folders searched, and the four open substitute families found on this machine.
+    /// Also lists installed script fallback candidates.
+    /// This is not a document-specific availability check.
+    Doctor {
+        /// The report as JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Check or install a release from GitHub.
     #[command(after_help = "Examples:\n  \
         jubarte self-update --check          installed and latest versions\n  \
@@ -2109,9 +2125,11 @@ impl Format {
 
     /// The format an extension names, in any case.
     pub fn of_name(extension: &str) -> Option<Self> {
+        if crate::markdown::is_markdown_extension(extension) {
+            return Some(Self::Md);
+        }
         match extension.to_ascii_lowercase().as_str() {
             "docx" | "docm" | "dotx" | "dotm" => Some(Self::Docx),
-            "md" | "markdown" | "mdown" | "mkd" | "mkdn" | "txt" => Some(Self::Md),
             "pdf" => Some(Self::Pdf),
             "png" => Some(Self::Png),
             "json" => Some(Self::Json),
@@ -4082,6 +4100,18 @@ pub fn wants_json(argv: &[String]) -> bool {
         }
         rest = &rest[next + 1..];
     }
+}
+
+/// Whether a command line (without the program name) names the `mcp`
+/// subcommand, past any global option before it (`-q mcp`, `--json mcp`).
+/// stdout is the protocol channel there, so no error line may reach it.
+pub fn routes_to_mcp(argv: &[String]) -> bool {
+    let tokens: Vec<&str> = argv
+        .iter()
+        .map(String::as_str)
+        .take_while(|a| *a != "--")
+        .collect();
+    first_positional(&top_level_command(), &tokens).as_deref() == Some("mcp")
 }
 
 /// `{"error":{"code":…,"message":…,"usage":…}}` and a newline: the line an

@@ -32,6 +32,14 @@ zip v8.0.0
 
 
 class Crates(unittest.TestCase):
+    def test_mcp_allows_only_sdk_runtime_dependencies(self):
+        tree = "tokio v1.0.0\nmio v1.0.0\nsocket2 v0.6.0\n"
+        self.assertEqual(check_no_network.network_crates(tree, "cli,mcp"), [])
+        self.assertEqual(check_no_network.network_crates(tree), ["mio", "socket2", "tokio"])
+        for name in ["reqwest", "rustls", "ureq", "hyper", "openssl"]:
+            self.assertEqual(check_no_network.network_crates(tree + f"{name} v1.0.0\n", "cli,mcp"), [name])
+
+
     def test_a_network_crate_is_found_at_any_depth_and_prefix(self) -> None:
         tree = "jubarte-redlines v0.17.0\n├── ureq v2.10.0\n│   └── rustls v0.23.1\n"
         self.assertEqual(check_no_network.network_crates(tree), ["rustls", "ureq"])
@@ -42,6 +50,74 @@ class Crates(unittest.TestCase):
 
 
 class Sources(unittest.TestCase):
+    def test_spaced_network_paths_in_literals_stay_literal(self):
+        for literal in ['"tokio :: net"', 'r#"tokio :: net"#', '"socket2 :: Socket"', '"text\\\n tokio :: net"']:
+            src = self.tree({"jubarte-mcp/src/confinement.rs": f"let s = {literal};"})
+            self.assertEqual(check_no_network.network_uses(src), [])
+            src = self.tree({"jubarte-mcp/src/confinement.rs": f"let s = {literal}; tokio :: net :: lookup_host(x);"})
+            self.assertEqual(len(check_no_network.network_uses(src)), 1)
+
+    def test_whitespace_qualified_network_paths(self):
+        for code in ["tokio :: net :: lookup_host(address)", "socket2 :: Socket :: new_dgram_ipv4()",
+                     "tokio \n :: net :: lookup_host(address)"]:
+            with self.subTest(code=code):
+                src = self.tree({"jubarte-mcp/src/confinement.rs": code})
+                self.assertEqual(len(check_no_network.network_uses(src)), 1)
+        src = self.tree({"jubarte-mcp/src/confinement.rs": "tokio :: sync :: Semaphore;\nlet x = 1;\nuse socket2 :: Socket;"})
+        self.assertEqual(check_no_network.network_uses(src),
+                         ["src/jubarte-mcp/src/confinement.rs:3: use socket2 :: Socket;"])
+
+    def test_mcp_runtime_and_stdio_only(self):
+        safe = "tokio::runtime::Builder::new_current_thread();\ntokio::io::stdin();\ntokio::io::stdout();\n"
+        src = self.tree({"jubarte-mcp/src/lib.rs": safe})
+        self.assertEqual(check_no_network.network_uses(src), [])
+        other = self.tree({"jubarte-doc/src/lib.rs": safe})
+        self.assertEqual(len(check_no_network.network_uses(other)), 3)
+        for code in ["tokio::net::TcpStream", "tokio::net::UnixStream", "use tokio::{net};",
+                     "use tokio;", "tokio::runtime::Builder; reqwest::get(url)",
+                     "rustls::ClientConfig", "std::net::UdpSocket", "use hyper::Client", "openssl::ssl",
+                     # Review of #287: the dependency check allows mio for the runtime.
+                     "mio::net::UnixStream::connect(path)", "use mio::net::TcpStream;"]:
+            with self.subTest(code=code):
+                src = self.tree({"jubarte-mcp/src/lib.rs": code})
+                self.assertEqual(len(check_no_network.network_uses(src)), 1)
+
+
+    def test_mcp_runtime_is_allowed_when_src_is_the_crate_itself(self):
+        # Review of #289: `--src crates/jubarte-mcp` scans the same crate.
+        safe = "tokio::runtime::Builder::new_current_thread();\ntokio::io::stdin();\n"
+        src = self.tree({"jubarte-mcp/src/lib.rs": safe})
+        self.assertEqual(check_no_network.network_uses(src / "jubarte-mcp"), [])
+        bad = self.tree({"jubarte-mcp/src/lib.rs": "tokio::net::TcpStream"})
+        self.assertEqual(len(check_no_network.network_uses(bad / "jubarte-mcp")), 1)
+
+    def test_path_separators_are_normalized_in_linear_time(self):
+        # Review of #289: one pass, not one rebuild of the file per `::`.
+        import time
+        body = "\n".join(f'let s{i} = "a :: b"; std :: path :: Path::new("x");' for i in range(20000))
+        src = self.tree({"jubarte-doc/src/lib.rs": body + "\nstd :: net :: TcpStream::connect(a);\n"})
+        started = time.monotonic()
+        uses = check_no_network.network_uses(src)
+        self.assertLess(time.monotonic() - started, 5.0)
+        self.assertEqual(len(uses), 1)
+        self.assertTrue(uses[0].split(":")[1] == "20001", uses)
+
+    def test_mcp_confinement_runtime_apis_are_scoped(self):
+        # Filesystem integration: the scanner walks real temporary source trees.
+        safe = "\n".join([
+            "use tokio::sync::{OwnedSemaphorePermit, Semaphore};",
+            "tokio::select! { biased; }",
+            "tokio::spawn(async {});",
+            "tokio::task::spawn_blocking(move || {});",
+        ])
+        for location in ["jubarte-mcp/src/confinement.rs", "jubarte-mcp/tests/job_lifetime.rs"]:
+            with self.subTest(location=location):
+                self.assertEqual(check_no_network.network_uses(self.tree({location: safe})), [])
+                for bad in ["tokio::net::TcpStream", "use tokio::{sync, net};", "tokio::syncx::bad", "tokio::task::spawn_blocking_elsewhere()"]:
+                    self.assertEqual(len(check_no_network.network_uses(self.tree({location: bad}))), 1)
+        self.assertEqual(len(check_no_network.network_uses(self.tree({"jubarte-doc/src/lib.rs": safe}))), 4)
+
+
     def tree(self, files: dict[str, str]) -> Path:
         root = Path(tempfile.mkdtemp()) / "src"
         for name, text in files.items():
@@ -103,10 +179,17 @@ class Sources(unittest.TestCase):
 
 class Tree(unittest.TestCase):
     def test_every_shipped_feature_set_on_every_target(self) -> None:
+        self.assertIn("cli,mcp", check_no_network.FEATURE_SETS)
         commands = [check_no_network.tree_command(f) for f in check_no_network.FEATURE_SETS]
         self.assertTrue(all("--target" in c and "all" in c for c in commands))
-        self.assertEqual([c.count("--features") for c in commands], [0, 1, 1])
+        self.assertEqual([c.count("--features") for c in commands], [0, 1, 1, 1])
         self.assertNotIn("self-update", " ".join(check_no_network.FEATURE_SETS))
+
+    def test_the_tree_may_resolve_other_targets_crates(self) -> None:
+        # `--target all` needs the manifests of crates no host build fetched
+        # (crunchy, under half on spirv); `--offline` failed CI there (#301).
+        for features in check_no_network.FEATURE_SETS:
+            self.assertNotIn("--offline", check_no_network.tree_command(features))
 
 
 class Main(unittest.TestCase):

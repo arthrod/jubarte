@@ -1466,9 +1466,27 @@ fn public_compare_multi_original_blank_tail_recovers_complete_clean_sources() {
                 }),
             "complete public projections contain no PowerTools scratch payload"
         );
+        // Compare stamps a w14:paraId and w14:textId on every paragraph
+        // and row and lists w14 as ignorable, as both Words' redlines do
+        // (#310); Word's accept and reject keep them. They are volatile
+        // identity, not content (the comparer's own hashes skip them), so
+        // the source projection drops them with their compatibility token.
+        for node in dom.descendants_and_self(root, None) {
+            for name in [W14::name("paraId"), W14::name("textId")] {
+                dom.set_attribute_value(node, &name, None);
+            }
+        }
         let ignorable = MC::ignorable();
-        if dom.attribute(root, &ignorable) == Some("pt14") {
-            dom.set_attribute_value(root, &ignorable, None);
+        let tokens = dom.attribute(root, &ignorable).map(|value| {
+            value
+                .split_whitespace()
+                .filter(|token| !matches!(*token, "pt14" | "w14"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        if let Some(tokens) = tokens {
+            let value = (!tokens.is_empty()).then_some(tokens.as_str());
+            dom.set_attribute_value(root, &ignorable, value);
         }
         guarded_multi_original_complete_projection(&mut dom, root, false)
     }

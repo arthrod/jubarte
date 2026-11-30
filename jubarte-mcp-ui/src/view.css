@@ -12,6 +12,8 @@ body {
     min-height: 0;
     display: block;
     overflow: visible;
+    /* the host's safe area (view.js sets it from hostContext.safeAreaInsets) */
+    padding: var(--safe-top, 0) var(--safe-right, 0) var(--safe-bottom, 0) var(--safe-left, 0);
     background: var(--surface);
     font-size: 13px;
     user-select: text;
@@ -143,10 +145,29 @@ body.fixed {
     flex: none;
     color: var(--primary);
 }
+/* the label shrinks with its cell, so a long name wraps instead of running
+   under the grid's clipped edge and taking the size with it (#314) */
+.file .filelabel {
+    flex: 1 1 auto;
+    min-width: 0;
+    /* the row is a button, and buttons are nowrap card-wide */
+    white-space: normal;
+}
 .file .filename {
     font-size: 13px;
     font-weight: 600;
-    word-break: break-word;
+    overflow-wrap: anywhere;
+}
+/* each part of a document's meta line wraps whole (#314) */
+.meta-part {
+    white-space: nowrap;
+}
+.file .filesize {
+    margin-left: auto;
+    flex: none;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    letter-spacing: 0.04em;
 }
 .file .filemeta {
     display: block;
@@ -160,10 +181,11 @@ body.fixed {
 /* the pages: paper in either appearance (the Paper Stays Paper Rule) */
 /* `color` is set again here so the desk's light-dark() ink resolves under the
    pages' light scheme; inherited, it would arrive as the dark theme's ink. */
-#pages-fit {
+[id$="pages-fit"] {
     color-scheme: light;
     color: var(--ink);
-    margin-top: 4px;
+    /* --align: what this column's head is shorter than its neighbours' */
+    margin-top: calc(4px + var(--align, 0px));
 }
 .truncnote:empty {
     display: none;
@@ -175,23 +197,23 @@ body.fixed {
 }
 
 /* discussions: the reader's drawer, in desk colours */
-#embed-discussions {
+[id$="embed-discussions"] {
     background: var(--bg);
     color: var(--ink);
 }
-#embed-discussions article {
+[id$="embed-discussions"] article {
     background: var(--page);
     color: oklch(18.2% 0 0);
     color-scheme: light;
 }
-#close-discussions {
+[id$="close-discussions"] {
     margin-bottom: 6px;
 }
 /* A resolved thread: said in words, and quieter (#44). */
-#embed-discussions article.resolved {
+[id$="embed-discussions"] article.resolved {
     opacity: 0.72;
 }
-#embed-discussions .thread-status {
+[id$="embed-discussions"] .thread-status {
     display: block;
     margin-bottom: 4px;
     font: 500 11px/1.4 "JetBrains Mono", monospace;
@@ -306,4 +328,44 @@ body.fixed {
 .premirror-run a.link-focus {
     outline: 2px solid var(--ink);
     outline-offset: 3px;
+}
+
+/* Columns keep their own controls and shrink to the host's available width. */
+.column-controls { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 20px 0; }
+.column-controls[hidden] { display: none; }
+.column-controls [aria-pressed="true"] { background: var(--primary); color: var(--bg); }
+.column-controls button:disabled { opacity: .45; cursor: default; }
+/* A column narrower than 360px scales its pages past reading: columns that
+   do not fit side by side wrap onto the next row instead. */
+#document-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); }
+[data-document-column] { min-width: 0; }
+[data-document-column][hidden] { display: none; }
+[data-document-column] + [data-document-column] { border-left: 1px solid var(--line); }
+[data-document-column] .result-tools { flex-wrap: wrap; gap: 8px; }
+[data-document-column] [id$="embed-discussions"] { background: var(--bg); color: var(--ink); }
+@media (max-width: 760px) {
+  #document-columns { grid-template-columns: minmax(0, 1fr); }
+  [data-document-column] + [data-document-column] { border-left: 0; border-top: 1px solid var(--line); }
+}
+
+/* The reader's original embed styles address one mount by id. Companion
+   mounts have distinct ids, but must share the same positioning and drawer. */
+[data-document-column] [id$="pages-fit"] { position: relative; width: 100%; min-height: 100px; }
+[data-document-column] [id$="pages-mount"] { position: absolute; top: 0; left: 0; transform-origin: top left; }
+[data-document-column] [id$="embed-discussions"] { position: fixed; inset: 0 0 0 auto; width: min(320px, 100%); overflow: auto; z-index: 20; padding: 16px; border-left: 1px solid var(--line); }
+[data-document-column] [id$="embed-discussions"] article { margin-top: 12px; padding: 12px; border: 1px solid var(--line); font-size: 12px; overflow-wrap: anywhere; }
+[data-document-column] [id$="embed-discussions"] p { white-space: pre-wrap; }
+@media print { [data-document-column] [id$="embed-discussions"], .column-controls { display: none; } }
+
+/* A narrow frame (a phone, a side panel) keeps its width for the pages:
+   tighter gutters, and the file list in one column (#314). */
+@media (max-width: 480px) {
+  .appbar { padding: 9px 12px; }
+  .column-controls { padding: 10px 12px 0; }
+  .preview-empty,
+  .files,
+  .result { padding: 14px 12px 16px; }
+  .files-grid { grid-template-columns: minmax(0, 1fr); }
+  .file { padding: 12px; }
+  .result-title .ok { width: 28px; height: 18px; }
 }
