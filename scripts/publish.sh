@@ -341,10 +341,10 @@ check_github_settings() {
   fi
   # #332: only a maintainer may push a v* tag, and only a v* tag may deploy
   # to the environments that hold the trusted publishers and the signing key.
-  if gh api "repos/$UPSTREAM/rulesets" --jq '.[] | select(.target == "tag" and .enforcement == "active") | .name' 2>/dev/null | grep -x "$TAG_RULESET" >/dev/null; then
-    ok tags "ruleset '$TAG_RULESET' limits who may push a v* tag"
+  if v_tag_ruleset >/dev/null; then
+    ok tags "an active tag ruleset limits who may push a v* tag"
   else
-    fail tags "$UPSTREAM has no active '$TAG_RULESET' tag ruleset → scripts/publish.sh --setup-github"
+    fail tags "$UPSTREAM has no active tag ruleset over refs/tags/v* → scripts/publish.sh --setup-github"
   fi
   for v in release signing; do
     [ "$v" = release ] || printf '%s\n' "$envs" | grep -x "$v" >/dev/null || continue
@@ -526,14 +526,27 @@ setup_mcp() {
   step "MCP Registry: namespace io.github.${UPSTREAM%%/*}, mcp-publisher $tag ($sha)"
 }
 
+# The id of an active tag ruleset whose includes name refs/tags/v*, whatever
+# it is called (the upstream's own is "Release tags"); fails when none does.
+v_tag_ruleset() {
+  local id
+  for id in $(gh api "repos/$UPSTREAM/rulesets" --jq '.[] | select(.target == "tag" and .enforcement == "active") | .id' 2>/dev/null || true); do
+    if gh api "repos/$UPSTREAM/rulesets/$id" --jq '.conditions.ref_name.include[]' 2>/dev/null | grep -xF 'refs/tags/v*' >/dev/null; then
+      printf '%s\n' "$id"
+      return 0
+    fi
+  done
+  return 1
+}
+
 # Protects the release on the upstream (#332): a tag ruleset lets only
 # repository admins create, move or delete a v* tag, and the release and
 # signing environments take deployments from v* tags only. Each
 # environment keeps the reviewers it already has. Rerunning changes nothing.
 setup_github() {
   local v reviewers
-  if gh api "repos/$UPSTREAM/rulesets" --jq ".[] | select(.name == \"$TAG_RULESET\") | .id" 2>/dev/null | grep -q .; then
-    step "tag ruleset '$TAG_RULESET' already exists"
+  if v_tag_ruleset >/dev/null; then
+    step "an active tag ruleset already covers refs/tags/v*"
   else
     gh api -X POST "repos/$UPSTREAM/rulesets" --input - >/dev/null <<JSON
 {"name":"$TAG_RULESET","target":"tag","enforcement":"active","conditions":{"ref_name":{"include":["refs/tags/v*"],"exclude":[]}},"rules":[{"type":"creation"},{"type":"update"},{"type":"deletion"}],"bypass_actors":[{"actor_id":5,"actor_type":"RepositoryRole","bypass_mode":"always"}]}

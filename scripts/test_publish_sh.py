@@ -277,9 +277,10 @@ class GithubSettings(Base):
         self.assertIn("FAIL  signing", r.stdout)
         self.assertIn("fails=1", r.stdout)
 
-    def gh(self, variables: str, rulesets: str = "release tags", tag_policy: str = "v*") -> None:
+    def gh(self, variables: str, rulesets: str = "refs/tags/v*", tag_policy: str = "v*") -> None:
         """Stubs gh for the upstream's settings: the `release` environment,
-        the tag ruleset names `rulesets`, each environment's tag policy
+        one active tag ruleset (id 11) whose includes are `rulesets` (none
+        when empty), each environment's tag policy
         `tag_policy`, and the repository variables `variables` (name TAB
         value lines). Each call is recorded in $CALLS."""
         write_exe(
@@ -289,7 +290,8 @@ case "$*" in
   "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) echo '{tag_policy}' ;;
   "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) echo '{tag_policy}' ;;
   "api repos/jandira-tech/jubarte/environments"*) echo release ;;
-  "api repos/jandira-tech/jubarte/rulesets"*) echo '{rulesets}' ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo '{rulesets}' ;;
+  "api repos/jandira-tech/jubarte/rulesets"*) [ -z '{rulesets}' ] || echo 11 ;;
   "variable list"*) printf '{variables}' ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
@@ -324,6 +326,38 @@ esac
         self.assertIn("FAIL  github", r.stdout)
         self.assertIn("--setup-github", r.stdout)
         self.assertIn("fails=1", r.stdout)
+
+    def test_a_tag_ruleset_by_another_name_counts(self) -> None:
+        # The upstream's own ruleset is "Release tags": what counts is an
+        # active tag ruleset over refs/tags/v*, not its name.
+        self.gh(self.SET, rulesets="refs/tags/v*")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("ok    tags", r.stdout)
+        self.assertIn("fails=0", r.stdout)
+
+    def test_a_tag_ruleset_over_other_tags_does_not_count(self) -> None:
+        self.gh(self.SET, rulesets="refs/tags/nightly-*")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("FAIL  tags", r.stdout)
+
+    def test_setup_github_keeps_an_existing_v_tag_ruleset(self) -> None:
+        # 2026-12-01: a second ruleset under a name the upstream already
+        # uses ("Release tags") is refused with HTTP 422.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api -X POST repos/jandira-tech/jubarte/rulesets"*) echo "Validation Failed (HTTP 422)" >&2; exit 1 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("POST repos/jandira-tech/jubarte/rulesets", "\n".join(self.calls()))
 
     def test_setup_github_protects_the_tags_and_both_environments(self) -> None:
         write_exe(
