@@ -699,3 +699,106 @@ def test_tree_refuses_more_than_512_files_before_reading_any(tmp_path, monkeypat
     with pytest.raises(ValueError, match="513 > 512"):
         check_skill_package.tree_entries(tmp_path)
     assert reads == []
+
+
+def test_integration_a_file_swapped_for_a_fifo_after_the_walk_is_refused_without_blocking(tmp_path, monkeypatch):
+    # Review of #327 (CodeRabbit): a read-only open of a FIFO waits for a
+    # writer. The swapped name must be refused, not waited on.
+    import os
+    import threading
+
+    import check_skill_package
+    from check_skill_package import tree_entries
+
+    root = tmp_path / "skill"
+    root.mkdir()
+    (root / "SKILL.md").write_bytes(b"---\nname: x\n---\n")
+    real = check_skill_package.Entry
+    swapped = []
+
+    def swapping_entry(name, *args, **kwargs):
+        if name == "SKILL.md" and not swapped:
+            swapped.append(name)
+            (root / "SKILL.md").unlink()
+            os.mkfifo(root / "SKILL.md")
+        return real(name, *args, **kwargs)
+
+    monkeypatch.setattr(check_skill_package, "Entry", swapping_entry)
+    outcome = []
+
+    def walk():
+        try:
+            tree_entries(root)
+            outcome.append("read")
+        except ValueError as error:
+            outcome.append(str(error))
+
+    worker = threading.Thread(target=walk, daemon=True)
+    worker.start()
+    worker.join(5)
+    if worker.is_alive():
+        # Release the blocked open so the test process can exit.
+        os.close(os.open(root / "SKILL.md", os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5)
+        pytest.fail("the walk blocked on a FIFO")
+    assert swapped
+    assert outcome and "changed" in outcome[0], outcome
+
+
+def _archived_tree(tmp_path, bin_bytes=b"x"):
+    import zipfile
+
+    root = tmp_path / "jubarte"
+    (root / "bin").mkdir(parents=True)
+    names = ["SKILL.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]
+    for name in names:
+        (root / name).write_bytes(b"x")
+    (root / "bin/jubarte").write_bytes(bin_bytes)
+    archive = tmp_path / "skill.zip"
+    with zipfile.ZipFile(archive, "w") as zipped:
+        zipped.writestr("jubarte/", b"")
+        zipped.writestr("jubarte/bin/", b"")
+        for name in names:
+            zipped.writestr("jubarte/" + name, b"x")
+        zipped.writestr("jubarte/bin/jubarte", bin_bytes)
+    return root, archive
+
+
+def test_integration_archive_comparison_reads_only_through_the_walk(tmp_path, monkeypatch):
+    # Review of #327 (gitar-bot, CodeRabbit): after the walk, NOTICE is
+    # swapped for a symlink to a file outside the root. The --archive
+    # comparison must compare the bytes the walk read, and open nothing by
+    # path: the outside file is never read.
+    from pathlib import Path
+
+    import check_skill_package
+
+    root, archive = _archived_tree(tmp_path)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"y")
+    real_tree_entries = check_skill_package.tree_entries
+
+    def walk_then_swap(*args, **kwargs):
+        entries = real_tree_entries(*args, **kwargs)
+        (root / "NOTICE").unlink()
+        (root / "NOTICE").symlink_to(outside)
+        return entries
+
+    def refuse(self, *args, **kwargs):
+        raise AssertionError(f"read by path: {self}")
+
+    monkeypatch.setattr(check_skill_package, "tree_entries", walk_then_swap)
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    assert check_skill_package.check_tree(root, "slim", archive)["files"] == 5
+
+
+def test_integration_archive_comparison_reads_the_executable_by_its_walked_size(tmp_path, monkeypatch):
+    # The executable is read by the walk's reader too, bounded by its size:
+    # one that grows after its stat is refused, not read whole.
+    import check_skill_package
+
+    root, archive = _archived_tree(tmp_path, b"MZ" * 4)
+    assert check_skill_package.check_tree(root, "slim", archive)["files"] == 5
+    _stat_reports(monkeypatch, root / "bin/jubarte", 4)
+    with pytest.raises(ValueError, match="changed size"):
+        check_skill_package.check_tree(root, "slim", archive)

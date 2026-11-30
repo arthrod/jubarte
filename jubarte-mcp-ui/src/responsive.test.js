@@ -166,3 +166,15 @@ it("sets the pages' spacing in one rule (#316)", () => {
   const css = readFileSync("src/view.css", "utf8");
   expect(css.match(/margin-top:\s*calc\(4px \+ var\(--align/g)).toHaveLength(1);
 });
+
+it("keeps the discussion drawer inside the host's safe area (#327)", () => {
+  // The drawer is fixed to the viewport, so the body's safe-area padding
+  // does not move it: its own bounds take the insets, zero by default.
+  const css = readFileSync("src/view.css", "utf8");
+  const rule = [...css.matchAll(/\[data-document-column\] \[id\$="embed-discussions"\] \{([^}]*)\}/g)]
+    .map((m) => m[1])
+    .find((body) => /position:\s*fixed/.test(body));
+  expect(rule).toMatch(/inset:\s*var\(--safe-top, 0px\) var\(--safe-right, 0px\) var\(--safe-bottom, 0px\) auto/);
+  expect(rule).toMatch(/width:\s*min\(320px, calc\(100% - var\(--safe-left, 0px\) - var\(--safe-right, 0px\)\)\)/);
+  expect(rule).toMatch(/box-sizing:\s*border-box/);
+});

@@ -505,6 +505,40 @@ class Repairs0112(unittest.TestCase):
         # shipped the shim at the old version with the old jubarte-docx pin
         self.assertIn("jubarte-python/compat/pyproject.toml", s8.split("git commit -m \"chore(release)")[0].split("git add Cargo.toml")[1])
 
+    def test_step1_proves_both_skill_copies_are_on_the_version(self) -> None:
+        # Review of #327 (CodeRabbit): bump-version.mjs writes the two
+        # skill copies after Cargo.toml. A crash between them left a skill
+        # on the old version that a resumed run (Cargo.toml already on
+        # $VER) never rewrote and never noticed.
+        s1 = step(1)
+        loop = s1[s1.index("for f in skills/jubarte/SKILL.md"):]
+        loop = loop[:loop.index("done\n") + 5]
+        self.assertIn("crates/jubarte-mcp/skill/jubarte/SKILL.md", loop)
+
+        def dies(version_line: str) -> bool:
+            with tempfile.TemporaryDirectory() as d:
+                for f in ("skills/jubarte/SKILL.md", "crates/jubarte-mcp/skill/jubarte/SKILL.md"):
+                    (Path(d) / f).parent.mkdir(parents=True)
+                    (Path(d) / f).write_text(f"---\nname: jubarte\nmetadata:\n  author: x\n{version_line}\n---\n")
+                (Path(d) / "skills/jubarte/SKILL.md").write_text(
+                    '---\nname: jubarte\nmetadata:\n  version: "0.21.0"\n---\n')
+                run = subprocess.run(["bash", "-c", 'VER=0.21.0\nhalf_bumped() { echo "half $1"; exit 3; }\n' + loop],
+                                     cwd=d, capture_output=True, text=True)
+            return run.returncode == 3 and "crates/jubarte-mcp/skill/jubarte/SKILL.md" in run.stdout
+
+        self.assertFalse(dies('  version: "0.21.0"'))
+        self.assertTrue(dies('  version: "0.20.0"'))
+        self.assertTrue(dies('  version: "0.21.01"'))
+        self.assertTrue(dies("  version: 0.21.0"))
+
+    def test_the_release_commit_takes_both_skill_copies(self) -> None:
+        # Step 1 bumps them; left out of `git add`, the tag shipped the
+        # old skill version and the tree stayed dirty (review of #327).
+        s8 = step(8)
+        add = s8.split("git add Cargo.toml", 1)[1].split("git commit -m \"chore(release)", 1)[0]
+        for f in ("skills/jubarte/SKILL.md", "crates/jubarte-mcp/skill/jubarte/SKILL.md"):
+            self.assertIn(f, add)
+
     def test_the_readme_pin_is_checked_only_where_the_readme_has_one(self) -> None:
         # The 0.11.0 README rewrite dropped the Socket badge; step 1 then died
         # on "README.md (Socket badge) is not on 0.11.2" with nothing to bump.
@@ -920,6 +954,78 @@ esac
         self.assertIn("push_main ", text)
         self.assertNotIn("git push origin main", text)
         self.assertNotIn("git push -q origin HEAD:main", text)
+
+
+class MarketplacePin(unittest.TestCase):
+    """Step 12's pin of the source marketplace (review of #327): a first
+    run that committed but could not push left `git diff` empty, and the
+    rerun called the local pin "already pinned" while main still named the
+    previous release's digests."""
+
+    setUp = PushMain.setUp
+    git = PushMain.git
+    commit = PushMain.commit
+    origin_main = PushMain.origin_main
+    GH = PushMain.GH
+
+    def publish(self) -> subprocess.CompletedProcess[str]:
+        text = RELEASE_SH.read_text()
+        start = text.index("publish_marketplace_pin() {")
+        fn = text[start:text.index("\n}\n", start) + 3]
+        script = (f'set -euo pipefail\n. "{HERE / "push_main.sh"}"\nTAG=v9.9.9\n'
+                  'step() { echo "step: $*"; }\ndie() { echo "die: $*"; exit 7; }\n'
+                  f'{fn}\npublish_marketplace_pin')
+        return subprocess.run(["bash", "-c", script], cwd=self.work, env=self.env, capture_output=True, text=True)
+
+    def pin(self, text: str) -> None:
+        (self.work / ".claude-plugin").mkdir(exist_ok=True)
+        (self.work / ".claude-plugin/marketplace.json").write_text(text)
+
+    def on_main(self) -> str:
+        return self.git("show", "main:.claude-plugin/marketplace.json", cwd=self.origin)
+
+    def test_a_rerun_pushes_the_pin_a_failed_push_left_local(self) -> None:
+        self.pin("old")
+        self.git("add", ".claude-plugin/marketplace.json")
+        self.git("commit", "-q", "-m", "old pin")
+        self.git("push", "-q", "origin", "main")
+        # First run: pinned and committed, the push failed.
+        self.pin("new")
+        self.git("add", ".claude-plugin/marketplace.json")
+        self.git("commit", "-q", "-m", "chore(release): pin the plugin marketplace to v9.9.9")
+        local = self.git("rev-parse", "HEAD")
+        # Rerun: pin_marketplace.py writes the same bytes again.
+        self.pin("new")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("already pinned", result.stdout)
+        self.assertEqual(self.on_main(), "new")
+        self.assertEqual(self.origin_main(), local)  # no second commit
+
+    def test_a_new_pin_is_committed_and_pushed(self) -> None:
+        self.pin("old")
+        self.git("add", ".claude-plugin/marketplace.json")
+        self.git("commit", "-q", "-m", "old pin")
+        self.git("push", "-q", "origin", "main")
+        self.pin("new")
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.on_main(), "new")
+        self.assertIn("pin the plugin marketplace to v9.9.9", self.git("log", "-1", "--format=%s", "main", cwd=self.origin))
+
+    def test_a_pin_main_already_has_changes_nothing(self) -> None:
+        self.pin("new")
+        self.git("add", ".claude-plugin/marketplace.json")
+        self.git("commit", "-q", "-m", "pin")
+        self.git("push", "-q", "origin", "main")
+        before = self.origin_main()
+        result = self.publish()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("already pinned", result.stdout)
+        self.assertEqual(self.origin_main(), before)
+
+    def test_step_12_goes_through_it(self) -> None:
+        self.assertIn("\npublish_marketplace_pin\n", step(12))
 
 
 class Header(unittest.TestCase):

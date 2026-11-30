@@ -352,7 +352,18 @@ body.fixed {
    mounts have distinct ids, but must share the same positioning and drawer. */
 [data-document-column] [id$="pages-fit"] { position: relative; width: 100%; min-height: 100px; }
 [data-document-column] [id$="pages-mount"] { position: absolute; top: 0; left: 0; transform-origin: top left; }
-[data-document-column] [id$="embed-discussions"] { position: fixed; inset: 0 0 0 auto; width: min(320px, 100%); overflow: auto; z-index: 20; padding: 16px; border-left: 1px solid var(--line); }
+/* Fixed to the viewport, so the body's safe-area padding does not move it:
+   its own bounds take the host's insets (zero when the host reports none). */
+[data-document-column] [id$="embed-discussions"] {
+  position: fixed;
+  inset: var(--safe-top, 0px) var(--safe-right, 0px) var(--safe-bottom, 0px) auto;
+  box-sizing: border-box;
+  width: min(320px, calc(100% - var(--safe-left, 0px) - var(--safe-right, 0px)));
+  overflow: auto;
+  z-index: 20;
+  padding: 16px;
+  border-left: 1px solid var(--line);
+}
 [data-document-column] [id$="embed-discussions"] article { margin-top: 12px; padding: 12px; border: 1px solid var(--line); font-size: 12px; overflow-wrap: anywhere; }
 [data-document-column] [id$="embed-discussions"] p { white-space: pre-wrap; }
 @media print { [data-document-column] [id$="embed-discussions"], .column-controls { display: none; } }

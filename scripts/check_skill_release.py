@@ -79,6 +79,10 @@ def checked_wrapper(path: Path, files: dict[str, bytes], version: str, variant: 
         infos = archive.infolist()
         entries = []
         for info in infos:
+            # The skill ZIP's guard (archive_entries): Python cuts a name at
+            # NUL, so the name it reports must be the one the record holds.
+            if info.orig_filename != info.filename:
+                raise ValueError(f"unsafe archive name: {info.orig_filename!r}")
             entries.append(Entry(info.filename.rstrip('/') if info.is_dir() else info.filename,
                                  info.file_size, record_kind(info), b'{}' if info.filename.endswith('.json') else b''))
         check_entries(entries, 'full')
