@@ -390,7 +390,7 @@ sync_upstream() {
 release_tree() {
   local work=$1 tree="$1/jubarte" src=${2:-$UPSTREAM_URL}
   if [ -d "$tree/.git" ] && [ "$src" != "$UPSTREAM_URL" ]; then
-    git -C "$tree" fetch -q origin && git -C "$tree" checkout -q -B main "$(git rev-parse HEAD)"
+    git -C "$tree" fetch -q "$src" HEAD
   elif [ -d "$tree/.git" ]; then
     git -C "$tree" fetch -q origin main
     git -C "$tree" checkout -q main
@@ -398,8 +398,19 @@ release_tree() {
   else
     mkdir -p "$work"
     git clone -q --recurse-submodules "$src" "$tree"
-    # A rehearsal clones this checkout: its HEAD is the tree's main.
-    [ "$src" = "$UPSTREAM_URL" ] || git -C "$tree" checkout -q -B main "$(git rev-parse HEAD)"
+  fi
+  if [ "$src" != "$UPSTREAM_URL" ]; then
+    # A rehearsal: this checkout's HEAD is the tree's main, and origin is a
+    # throwaway bare repository whose main is that HEAD, so release.sh's
+    # preflight (main == origin/main) holds and nothing can reach GitHub.
+    local head
+    head=$(git rev-parse HEAD)
+    rm -rf "$work/origin.git"
+    git init -q --bare "$work/origin.git"
+    git -C "$tree" checkout -q -B main "$head"
+    git -C "$tree" remote set-url origin "$work/origin.git"
+    git -C "$tree" push -q origin main
+    git -C "$tree" fetch -q origin
   fi
   if [ ! -d "$tree/jubarte-app/.git" ]; then
     git clone -q "$APP_URL" "$tree/jubarte-app"
