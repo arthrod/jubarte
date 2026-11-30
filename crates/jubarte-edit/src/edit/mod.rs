@@ -1831,6 +1831,19 @@ pub fn apply_plan(source: &[u8], plan: &EditPlan) -> Result<EditResult, EditErro
 /// `update_fields` refreshes the clean copy the comparer reads. Under
 /// `existing_revisions: "keep"` the redline replays the edits instead, so a
 /// refreshed clean copy would no longer be the accepted redline.
+/// The plan's `date` is written as `w:date` on every change and comment it
+/// makes, so it must be the xsd:dateTime Word expects: the shape the CLI's
+/// `--datetime` and the recording bindings accept. A date alone is refused,
+/// not padded with a midnight the caller never chose (#311).
+fn check_plan_date(plan: &EditPlan) -> Result<(), EditError> {
+    match &plan.date {
+        Some(date) => crate::util::datetime::parse_datetime(date)
+            .map(drop)
+            .map_err(|e| err("INVALID_PLAN", None, format!("date: {e}"))),
+        None => Ok(()),
+    }
+}
+
 fn check_update_fields(plan: &EditPlan) -> Result<(), EditError> {
     if plan.update_fields && plan.existing_revisions == ExistingRevisions::Keep {
         return Err(err(
@@ -1865,6 +1878,7 @@ fn resolved<'a>(
     plan: &'a EditPlan,
     syntax: PlanSyntax,
 ) -> Result<Transaction<'a>, EditError> {
+    check_plan_date(plan)?;
     check_update_fields(plan)?;
     let mut tx = Transaction::start_quoting(source, plan, syntax)?;
     tx.resolve()?;
@@ -2411,6 +2425,50 @@ mod jsonl_branch_tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect()
+    }
+
+    // #311: the plan's `date` becomes `w:date` on every change and comment
+    // it writes, so it must be the xsd:dateTime Word expects. A value that
+    // is not (a word, a date alone) is refused before any edit, naming the
+    // field; a valid one reaches `w:date` unchanged.
+    fn dated_plan(date: &str) -> String {
+        serde_json::json!({
+            "schema_version": 1,
+            "author": "Ed",
+            "date": date,
+            "operations": [
+                {"kind": "replace", "paragraph": "p0", "find": "one", "replacement": "1"},
+            ],
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_plan_date_that_is_not_a_date_time_is_refused_before_any_edit() {
+        let source = docx(&para("one two"));
+        for date in ["yesterday", "2026-11-29", "2026-13-01T00:00:00Z", ""] {
+            let error = apply_plan_json(&source, &dated_plan(date)).unwrap_err();
+            assert_eq!(error.code, "INVALID_PLAN", "{date}: {error:?}");
+            assert!(
+                error.message.starts_with("date: "),
+                "{date}: {}",
+                error.message
+            );
+            let plan = EditPlan::from_json(&dated_plan(date)).unwrap();
+            assert_eq!(apply_plan(&source, &plan).unwrap_err().code, "INVALID_PLAN");
+        }
+    }
+
+    #[test]
+    fn a_valid_plan_date_reaches_w_date_unchanged() {
+        let date = "2026-02-02T09:30:00.5+01:00";
+        let result = apply_plan_json(&docx(&para("one two")), &dated_plan(date)).unwrap();
+        let pkg = crate::opc::PartFs::open(&result.redline).unwrap();
+        let document = pkg.part_string("word/document.xml").unwrap();
+        assert!(
+            document.contains(&format!("w:date=\"{date}\"")),
+            "{document}"
+        );
     }
 
     #[test]
