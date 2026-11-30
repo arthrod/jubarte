@@ -16,6 +16,12 @@
 #       Writes the notes template (.scratch/release-vVERSION/notes.md). The
 #       release reads its six summaries from that file.
 #
+#   scripts/publish.sh --promote-changelog VERSION
+#       Turns ## [Unreleased] into the dated ## [VERSION] section and adds
+#       its link footer. The release does this itself (and commits it) when
+#       the section is missing; this flag does it alone, uncommitted, to
+#       review.
+#
 #   scripts/publish.sh --rehearse VERSION
 #       The whole release without publishing. Readiness is reported but does
 #       not stop the run. Upstream is not synced. The release tree is a clone
@@ -211,8 +217,10 @@ check_source() {
   fi
   if grep -q "^## \[$ver\]" CHANGELOG.md; then
     ok changelog "CHANGELOG.md has ## [$ver]"
+  elif unreleased_has_content; then
+    warn changelog "## [Unreleased] becomes ## [$ver] - $(date +%F) when the release starts (release.sh step 2 then checks its PR citations)"
   else
-    fail changelog "CHANGELOG.md has no ## [$ver] section → write it (release.sh step 2 checks its PR citations)"
+    fail changelog "CHANGELOG.md has no ## [$ver] section and ## [Unreleased] is empty → write the release's changes"
   fi
   if python3 scripts/check_release_info.py "$ver" >/dev/null 2>&1; then
     ok evidence "release_info/ holds v$ver's six files"
@@ -342,6 +350,30 @@ readiness() {
   check_app "$skip_app"
   printf '\n  %d FAIL, %d warn\n' "$FAILS" "$WARNS"
   [ "$FAILS" = 0 ]
+}
+
+# ---- the changelog -------------------------------------------------------------
+
+# Whether ## [Unreleased] holds any line before the next ## heading.
+unreleased_has_content() {
+  awk '/^## \[Unreleased\]/ { on = 1; next } on && /^## / { exit } on && NF { found = 1 } END { exit !found }' CHANGELOG.md
+}
+
+# Turns ## [Unreleased] into the dated ## [VER] section release.sh asks for,
+# with a fresh empty ## [Unreleased] above it and the [VER] link footer
+# above the newest one.
+promote_changelog() {
+  local ver=$1 day
+  day=$(date +%F)
+  grep -q "^## \[$ver\]" CHANGELOG.md && { step "CHANGELOG.md already has ## [$ver]"; return 0; }
+  unreleased_has_content || die "## [Unreleased] is empty: there is nothing to release as $ver"
+  awk -v ver="$ver" -v day="$day" -v up="$UPSTREAM" '
+    !done_h && /^## \[Unreleased\]/ { print; print ""; print "## [" ver "] - " day; done_h = 1; next }
+    !done_f && /^\[[0-9]+\.[0-9]+\.[0-9]+\]: / { print "[" ver "]: https://github.com/" up "/releases/tag/v" ver; done_f = 1 }
+    { print }' CHANGELOG.md > CHANGELOG.md.tmp
+  mv CHANGELOG.md.tmp CHANGELOG.md
+  grep -q "^\[$ver\]: " CHANGELOG.md || die "CHANGELOG.md has no release-link footer to add [$ver] above"
+  step "CHANGELOG.md: ## [Unreleased] is now ## [$ver] - $day"
 }
 
 # ---- one-time setup ------------------------------------------------------------
@@ -502,6 +534,15 @@ release() {
   work=${JUBARTE_RELEASE_WORK:-$ROOT/.scratch/release-v$ver}
   file=$(notes_file "$ver")
   readiness "$ver" "$skip_app" || die "readiness failed; fix every FAIL above, then rerun"
+  say "Changelog"
+  if ! grep -q "^## \[$ver\]" CHANGELOG.md; then
+    promote_changelog "$ver"
+    git commit -q -m "docs(changelog): $ver" -- CHANGELOG.md
+    git push -q origin HEAD:main
+    step "committed and pushed as $(git rev-parse --short HEAD)"
+  else
+    step "## [$ver] is in place"
+  fi
   say "Upstream"
   if [ "$skip_sync" = 1 ]; then step "skipped (--skip-upstream-sync)"; else sync_upstream; fi
   say "Release tree"
@@ -549,6 +590,7 @@ main() {
       --rehearse) mode=rehearse ;;
       --init-notes) mode=init ;;
       --setup-mcp) mode=setup ;;
+      --promote-changelog) mode=promote ;;
       --skip-app-store) skip_app=1 ;;
       --skip-upstream-sync) skip_sync=1 ;;
       -*) pass+=("$1") ;;
@@ -561,6 +603,7 @@ main() {
     check) readiness "$ver" "$skip_app" ;;
     init) [ -n "$ver" ] || usage 2; init_notes "$ver" ;;
     setup) setup_mcp ;;
+    promote) [ -n "$ver" ] || usage 2; promote_changelog "$ver" ;;
     rehearse) [ -n "$ver" ] || usage 2; rehearse "$ver" ${pass[@]+"${pass[@]}"} ;;
     release)
       [ -n "$ver" ] || usage 2

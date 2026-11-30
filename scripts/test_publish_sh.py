@@ -80,6 +80,46 @@ class Packages(Base):
         self.assertEqual(r.stdout.split(), ["jubarte-wasm", "jubarte-redlines"])
 
 
+class Changelog(Base):
+    LOG = (
+        "# Changelog\n\n## [Unreleased]\n\n### Added\n\n- a thing (#1)\n\n"
+        "## [0.20.0] - 2026-11-23\n\n- old\n\n"
+        "[0.20.0]: https://github.com/jandira-tech/jubarte/releases/tag/v0.20.0\n"
+    )
+
+    def promote(self, text: str) -> tuple[subprocess.CompletedProcess[str], str]:
+        d = self.tmp / "repo"
+        d.mkdir()
+        (d / "CHANGELOG.md").write_text(text)
+        r = self.run_fn(f'cd "{d}"; promote_changelog 0.21.0')
+        return r, (d / "CHANGELOG.md").read_text()
+
+    def test_unreleased_becomes_the_dated_section_with_its_footer(self) -> None:
+        r, out = self.promote(self.LOG)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(
+            out, r"## \[Unreleased\]\n\n## \[0\.21\.0\] - \d{4}-\d{2}-\d{2}\n\n### Added\n\n- a thing \(#1\)"
+        )
+        self.assertIn(
+            "[0.21.0]: https://github.com/jandira-tech/jubarte/releases/tag/v0.21.0\n"
+            "[0.20.0]: https://github.com/jandira-tech/jubarte/releases/tag/v0.20.0\n",
+            out,
+        )
+        self.assertEqual(out.count("## [Unreleased]"), 1)
+
+    def test_an_empty_unreleased_section_is_refused(self) -> None:
+        r, out = self.promote(self.LOG.replace("### Added\n\n- a thing (#1)\n\n", ""))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("nothing to release", r.stderr)
+        self.assertNotIn("0.21.0", out)
+
+    def test_a_section_already_there_is_left_alone(self) -> None:
+        text = self.LOG.replace("## [Unreleased]\n", "## [Unreleased]\n\n## [0.21.0] - 2026-12-01\n")
+        r, out = self.promote(text)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(out, text)
+
+
 class Tools(Base):
     def test_the_tool_list_is_release_sh_s_preflight_list(self) -> None:
         r = self.run_fn("release_tools")
