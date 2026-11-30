@@ -201,25 +201,10 @@ def test_integration_mcpb_stage_contains_only_desktop_payload_and_user_readme(tm
     from gen_market_manifests import ROOT, row_names, version_at
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / row_names(version_at(ROOT), "slim", "macos-aarch64")[1]).write_bytes(b"bundle bytes")
-    assert (
-        main(
-            [
-                "--variant",
-                "slim",
-                "--target",
-                "macos-aarch64",
-                "--binary",
-                str(binary),
-                "--output",
-                str(tmp_path / "out"),
-                "--market-dir",
-                str(market),
-                "--mcpb-dir",
-                str(desktop),
-            ]
-        )
-        == 0
-    )
+    common = ["--variant", "slim", "--target", "macos-aarch64", "--binary", str(binary), "--output", str(tmp_path / "out")]
+    # The Desktop bundle first, then the market wrapper that records its digest.
+    assert main([*common, "--mcpb-dir", str(desktop)]) == 0
+    assert main([*common, "--market-dir", str(market)]) == 0
     assert {p.name for p in desktop.iterdir()} == {"README.md", "manifest.json", "skills"}
     assert (desktop / "skills/jubarte/bin/jubarte").read_bytes() == binary.read_bytes()
     user_readme = (market / "README.md").read_text()
@@ -328,3 +313,21 @@ def test_integration_full_payload_over_the_archive_bound_is_refused_before_writi
     with pytest.raises(ValueError, match="full archive bytes"):
         package(Path(ROOT), "full", "macos-aarch64", binary, tmp_path / "out")
     assert not (tmp_path / "out").exists() or not any((tmp_path / "out").iterdir())
+
+
+def test_integration_market_and_mcpb_dirs_in_one_call_are_refused(tmp_path, capsys):
+    # Review of #327 (CodeRabbit): the market wrapper records the .mcpb's
+    # digest, and in one call it was staged before that .mcpb existed (or
+    # beside a stale one). Two calls, the Desktop bundle first, are the way.
+    from package_skill import main
+
+    binary = tmp_path / "native"
+    binary.write_bytes(native_header("macos-aarch64"))
+    output = tmp_path / "out"
+    code = main(["--variant", "slim", "--target", "macos-aarch64", "--binary", str(binary),
+                 "--output", str(output), "--market-dir", str(tmp_path / "market"),
+                 "--mcpb-dir", str(tmp_path / "desktop")])
+    assert code == 1
+    assert "--market-dir" in capsys.readouterr().err
+    assert not output.exists()
+    assert not (tmp_path / "market").exists() and not (tmp_path / "desktop").exists()
