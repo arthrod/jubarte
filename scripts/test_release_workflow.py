@@ -301,6 +301,46 @@ class TrustedPublishing(unittest.TestCase):
                     self.assertRegex(uses, SHA_PIN, f"{name}: {uses}")
 
 
+def upstream(jobs: dict, name: str) -> set[str]:
+    """Every job `name` waits for, directly or through another job."""
+    needs = jobs[name].get("needs", [])
+    needs = [needs] if isinstance(needs, str) else needs
+    found = set(needs)
+    for need in needs:
+        found |= upstream(jobs, need)
+    return found
+
+
+class TagGate(unittest.TestCase):
+    """#332: a `v*` tag alone runs nothing privileged. The `version` job
+    refuses a lightweight tag and a tag whose commit is not on main, and
+    every other job waits for it."""
+
+    def setUp(self) -> None:
+        self.jobs = load()["jobs"]
+        self.check = runs(self.jobs["version"])
+
+    def test_every_job_waits_for_the_tag_checks(self) -> None:
+        for name in self.jobs:
+            if name != "version":
+                with self.subTest(job=name):
+                    self.assertIn("version", upstream(self.jobs, name))
+
+    def test_the_tagged_commit_must_be_on_main(self) -> None:
+        self.assertIn("refs/heads/main:refs/remotes/origin/main", self.check)
+        self.assertIn('git merge-base --is-ancestor "$GITHUB_SHA" origin/main', self.check)
+
+    def test_the_tag_must_be_annotated(self) -> None:
+        # release.sh writes an annotated tag (`git tag -a`); a lightweight
+        # one was pushed by hand.
+        self.assertIn('git cat-file -t "$GITHUB_REF"', self.check)
+
+    def test_the_checkout_holds_the_history_the_ancestry_check_reads(self) -> None:
+        checkout = self.jobs["version"]["steps"][0]
+        self.assertIn("actions/checkout@", checkout["uses"])
+        self.assertEqual(checkout["with"].get("fetch-depth"), 0)
+
+
 class Matrices(unittest.TestCase):
     """Each platform list is written in more than one place; they agree."""
 
@@ -748,17 +788,13 @@ class BuildPins(unittest.TestCase):
         self.assertTrue(any(PINNED_MATURIN_COMMAND.search(r) for r in runs_), runs_)
 
 
-LINUX_RUNNER ="${{ vars.LINUX_RUNNER || 'self-hosted' }}"
-
-
 class Crates(unittest.TestCase):
     def setUp(self) -> None:
         self.job = load()["jobs"]["publish-crates"]
 
-    def test_runs_on_the_self_hosted_runners(self) -> None:
-        # Self-hosted unless the LINUX_RUNNER variable names a GitHub-hosted
-        # runner while the self-hosted ones are down.
-        self.assertEqual(self.job["runs-on"], LINUX_RUNNER)
+    def test_runs_on_a_fresh_github_hosted_runner(self) -> None:
+        # Never a self-hosted runner: those also run pull requests (#333).
+        self.assertEqual(self.job["runs-on"], "ubuntu-latest")
 
     def test_the_token_comes_from_the_auth_action(self) -> None:
         i = step_index(self.job, lambda s: "rust-lang/crates-io-auth-action@" in s.get("uses", ""))
@@ -813,10 +849,9 @@ class PyPI(unittest.TestCase):
     def setUp(self) -> None:
         self.job = load()["jobs"]["publish-pypi"]
 
-    def test_runs_on_the_self_hosted_runners(self) -> None:
-        # Self-hosted unless the LINUX_RUNNER variable names a GitHub-hosted
-        # runner while the self-hosted ones are down.
-        self.assertEqual(self.job["runs-on"], LINUX_RUNNER)
+    def test_runs_on_a_fresh_github_hosted_runner(self) -> None:
+        # Never a self-hosted runner: those also run pull requests (#333).
+        self.assertEqual(self.job["runs-on"], "ubuntu-latest")
 
     def test_waits_for_every_wheel(self) -> None:
         self.assertIn("wheels", self.job["needs"])

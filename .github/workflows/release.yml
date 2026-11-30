@@ -44,6 +44,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      # Every other job waits for this one, so a `v*` tag alone runs nothing
+      # privileged (#332). The tag must be the annotated one release.sh
+      # writes, on a commit main already holds: a tag pushed by hand on an
+      # unreviewed commit stops here. The repository's tag ruleset limits
+      # who may push `v*` at all (scripts/publish.sh --setup-github).
+      - name: tag is annotated and on main
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" "+$GITHUB_REF:$GITHUB_REF"
+          if [ "$(git cat-file -t "$GITHUB_REF")" != tag ]; then
+            echo "::error::${GITHUB_REF_NAME} is a lightweight tag; scripts/release.sh writes an annotated one"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::${GITHUB_REF_NAME} names ${GITHUB_SHA}, which main does not hold; release only what main merged"
+            exit 1
+          fi
       - id: check
         run: |
           set -euo pipefail
@@ -493,6 +511,7 @@ jobs:
   # behind dies with this job instead of reading the key in `sign`.
   zipsign:
     name: build zipsign
+    needs: version
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -737,7 +756,10 @@ jobs:
   publish-crates:
     name: publish crates.io
     needs: [version, release]
-    runs-on: ${{ vars.LINUX_RUNNER || 'self-hosted' }}
+    # A fresh GitHub-hosted runner: the self-hosted runners also run pull
+    # requests, and a trusted publisher's token must never be minted on a
+    # machine that outlives a job (#333).
+    runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: read
@@ -763,10 +785,6 @@ jobs:
           echo "::warning::${{ steps.pending.outputs.new }} crate(s) have never been published to crates.io; trusted publishing cannot create a crate. Publish $VER with scripts/release.sh $VER … --local-publish-crates, then register this workflow as each new crate's trusted publisher."
       - if: steps.pending.outputs.pending != '0' && steps.pending.outputs.new == '0'
         uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch, pinned 2026-10-01
-      # mbx's cache server is on the self-hosted network; on GitHub's runners
-      # (LINUX_RUNNER=ubuntu-latest) the publish builds without a cache.
-      - if: steps.pending.outputs.pending != '0' && steps.pending.outputs.new == '0' && (vars.LINUX_RUNNER || 'self-hosted') == 'self-hosted'
-        uses: ./.github/actions/mbx
       - if: steps.pending.outputs.pending != '0' && steps.pending.outputs.new == '0'
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
@@ -786,7 +804,10 @@ jobs:
   publish-pypi:
     name: publish PyPI
     needs: [version, wheels, sdist, release]
-    runs-on: ${{ vars.LINUX_RUNNER || 'self-hosted' }}
+    # A fresh GitHub-hosted runner: the self-hosted runners also run pull
+    # requests, and a trusted publisher's token must never be minted on a
+    # machine that outlives a job (#333).
+    runs-on: ubuntu-latest
     environment: release
     permissions:
       contents: read
@@ -848,8 +869,8 @@ jobs:
           uv publish --trusted-publishing always --check-url https://pypi.org/simple/ dist/pypi/*
 
   # npm trusted publishing accepts GitHub-hosted runners only ("Self-hosted
-  # runners are not currently supported"; it answers ENEEDAUTH), so this job
-  # alone leaves the self-hosted runners. The repository is public, so npm
+  # runners are not currently supported"; it answers ENEEDAUTH); every
+  # publish job runs on one anyway (#333). The repository is public, so npm
   # adds provenance attestations by itself.
   publish-npm:
     name: publish npm
