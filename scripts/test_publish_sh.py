@@ -1,0 +1,310 @@
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+# SPDX-License-Identifier: Apache-2.0
+"""scripts/publish.sh, the one-command release: its notes file, its readiness
+checks, the release.sh call it builds, the upstream sync and the App Store
+phase. Every outside command (curl, gh, security, xcrun, the app's scripts)
+is a stub on PATH. Run: uv run --no-project --python 3.12 python scripts/test_publish_sh.py
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+PUBLISH = HERE / "publish.sh"
+
+
+def write_exe(path: Path, body: str) -> None:
+    path.write_text("#!/bin/bash\n" + body)
+    path.chmod(0o755)
+
+
+class Base(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp(prefix="publish_sh_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.bin = self.tmp / "bin"
+        self.bin.mkdir()
+        self.log = self.tmp / "calls.log"
+
+    def run_fn(self, body: str, **env: str) -> subprocess.CompletedProcess[str]:
+        """Sources publish.sh (main does not run when sourced) and runs body."""
+        script = f'source "{PUBLISH}"\n{body}\n'
+        full = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}", CALLS=str(self.log), **env)
+        return subprocess.run(["bash", "-c", script], env=full, capture_output=True, text=True, timeout=120)
+
+    def calls(self) -> list[str]:
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+
+class Notes(Base):
+    def test_a_section_joins_its_lines_and_leaves_out_the_guidance(self) -> None:
+        notes = self.tmp / "notes.md"
+        notes.write_text(
+            "# title\n\n## changelog\n> guidance\nFirst line\n  second line  \n\n## crates\nCrates text\n"
+        )
+        r = self.run_fn(f'note "{notes}" changelog; note "{notes}" crates; note "{notes}" npm')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout, "First line second line\nCrates text\n\n")
+
+    def test_init_writes_every_section_empty_and_refuses_to_overwrite(self) -> None:
+        notes = self.tmp / "w" / "notes.md"
+        r = self.run_fn("init_notes 9.9.9", JUBARTE_NOTES=str(notes))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = notes.read_text()
+        for key in ("changelog", "crates", "npm", "pypi", "github", "docs"):
+            self.assertIn(f"## {key}\n", text)
+        r = self.run_fn(f'for k in $NOTE_KEYS; do printf "[%s]" "$(note "{notes}" $k)"; done')
+        self.assertEqual(r.stdout, "[]" * 6)
+        r = self.run_fn("init_notes 9.9.9", JUBARTE_NOTES=str(notes))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("exists", r.stderr)
+
+
+class Packages(Base):
+    def test_the_crates_are_publish_crates_sh_s_list_in_order(self) -> None:
+        r = self.run_fn("workspace_crates")
+        crates = r.stdout.split()
+        self.assertEqual(crates[0], "jubarte-dom")
+        self.assertEqual(crates[-1], "jubarte")
+        self.assertIn("jubarte-mcp", crates)
+        self.assertEqual(len(crates), 10)
+
+    def test_the_npm_packages_are_the_two_package_json_names(self) -> None:
+        r = self.run_fn("npm_packages")
+        self.assertEqual(r.stdout.split(), ["jubarte-wasm", "jubarte-redlines"])
+
+
+class Registries(Base):
+    def curl(self, missing: str = "") -> None:
+        # curl -sS -o /dev/null -w %{http_code} -A UA --max-time 20 URL
+        write_exe(
+            self.bin / "curl",
+            f"""url="${{@: -1}}"
+case "$url" in */{missing}|*/{missing}/json) printf 404 ;; *) printf 200 ;; esac
+""",
+        )
+
+    def test_a_crate_crates_io_has_never_seen_needs_a_token(self) -> None:
+        self.curl("jubarte-mcp")
+        home = self.tmp / "cargo"
+        home.mkdir()
+        r = self.run_fn(
+            'check_crates; echo "new=[$NEW_CRATES] fails=$FAILS"', CARGO_HOME=str(home), CARGO_REGISTRY_TOKEN=""
+        )
+        self.assertIn("FAIL  crates.io", r.stdout)
+        self.assertIn("new=[ jubarte-mcp] fails=1", r.stdout)
+
+    def test_with_a_token_a_new_crate_is_a_warning_and_publishes_from_here(self) -> None:
+        self.curl("jubarte-mcp")
+        r = self.run_fn('check_crates; echo "new=[$NEW_CRATES] fails=$FAILS warns=$WARNS"', CARGO_REGISTRY_TOKEN="t")
+        self.assertIn("--local-publish-crates", r.stdout)
+        self.assertIn("new=[ jubarte-mcp] fails=0 warns=1", r.stdout)
+
+    def test_every_crate_present_is_ok(self) -> None:
+        self.curl("none")
+        r = self.run_fn('check_crates; echo "new=[$NEW_CRATES] fails=$FAILS"')
+        self.assertIn("ok    crates.io", r.stdout)
+        self.assertIn("new=[] fails=0", r.stdout)
+
+    def test_a_registry_that_does_not_answer_fails_rather_than_reading_as_new(self) -> None:
+        write_exe(self.bin / "curl", "printf 000\n")
+        r = self.run_fn('check_crates; echo "new=[$NEW_CRATES] fails=$FAILS"')
+        self.assertIn("HTTP 000", r.stdout)
+        self.assertIn("new=[] fails=1", r.stdout)
+
+    def test_a_missing_pypi_project_fails(self) -> None:
+        self.curl("jubarte-docx")
+        r = self.run_fn('check_pypi; echo "fails=$FAILS"')
+        self.assertIn("jubarte-docx(404)", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+
+class GithubSettings(Base):
+    def gh(self, variables: str) -> None:
+        write_exe(
+            self.bin / "gh",
+            f"""case "$*" in
+  "api repos/jandira-tech/jubarte/environments"*) echo release ;;
+  "variable list"*) printf '{variables}' ;;
+  *) echo "unexpected gh $*" >&2; exit 9 ;;
+esac
+""",
+        )
+
+    def test_unset_mcp_variables_fail_and_name_the_setup(self) -> None:
+        self.gh("LINUX_RUNNER\\tubuntu-latest\\n")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("MCP_REGISTRY_NAMESPACE MCP_PUBLISHER_VERSION MCP_PUBLISHER_SHA256", r.stdout)
+        self.assertIn("--setup-mcp", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_set_mcp_variables_pass(self) -> None:
+        self.gh("MCP_REGISTRY_NAMESPACE\\tx\\nMCP_PUBLISHER_VERSION\\tv1.2.3\\nMCP_PUBLISHER_SHA256\\tabc\\n")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("ok    mcp", r.stdout)
+        self.assertIn("fails=0", r.stdout)
+
+
+class ReleaseCall(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        self.tree = self.tmp / "tree"
+        (self.tree / "scripts").mkdir(parents=True)
+        write_exe(
+            self.tree / "scripts" / "release.sh",
+            'for a in "$@"; do printf "%s\\n" "$a" >> "$CALLS"; done\necho "APP=$JUBARTE_APP_DIR" >> "$CALLS"\n',
+        )
+        self.notes = self.tmp / "notes.md"
+        self.notes.write_text(
+            "".join(f"## {k}\n{k} text\n" for k in ("changelog", "crates", "npm", "pypi", "github", "docs"))
+        )
+
+    def test_the_six_summaries_reach_release_sh_with_their_flags(self) -> None:
+        r = self.run_fn(f'NEW_CRATES=""; run_release 9.9.9 "{self.tree}" "{self.notes}" --skip-gates')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            self.calls(),
+            [
+                "9.9.9",
+                "--changelog-summary",
+                "changelog text",
+                "--crates-summary",
+                "crates text",
+                "--npm-summary",
+                "npm text",
+                "--pypi-summary",
+                "pypi text",
+                "--github-summary",
+                "github text",
+                "--how-readme-and-other-docs-were-updated",
+                "docs text",
+                "--skip-gates",
+                f"APP={self.tree}/jubarte-app",
+            ],
+        )
+
+    def test_a_new_crate_adds_local_publish_crates(self) -> None:
+        r = self.run_fn(f'NEW_CRATES=" jubarte-mcp"; run_release 9.9.9 "{self.tree}" "{self.notes}"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--local-publish-crates", self.calls())
+
+
+class Main(Base):
+    def test_a_version_that_is_not_semver_is_refused(self) -> None:
+        r = subprocess.run(["bash", str(PUBLISH), "1.2"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("X.Y.Z", r.stderr)
+
+    def test_help_prints_the_usage(self) -> None:
+        r = subprocess.run(["bash", str(PUBLISH), "--help"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("--check", r.stdout)
+        self.assertIn("--init-notes", r.stdout)
+
+
+class UpstreamSync(Base):
+    def git(self, *args: str, cwd: Path) -> str:
+        return subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.up = self.tmp / "up.git"
+        self.git("init", "-q", "--bare", "-b", "main", str(self.up), cwd=self.tmp)
+        self.work = self.tmp / "work"
+        self.git("init", "-q", "-b", "main", str(self.work), cwd=self.tmp)
+        for n in ("1", "2"):
+            self.git(
+                "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", n, cwd=self.work
+            )
+            if n == "1":
+                self.git("push", "-q", str(self.up), "HEAD:main", cwd=self.work)
+
+    def sync(self) -> subprocess.CompletedProcess[str]:
+        return self.run_fn(f'cd "{self.work}"; sync_upstream', JUBARTE_UPSTREAM_URL=str(self.up))
+
+    def test_an_upstream_behind_main_is_fast_forwarded(self) -> None:
+        r = self.sync()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("fast-forwarded", r.stdout)
+        self.assertEqual(self.git("rev-parse", "main", cwd=self.up), self.git("rev-parse", "HEAD", cwd=self.work))
+
+    def test_an_upstream_with_commits_main_lacks_is_refused(self) -> None:
+        other = self.tmp / "other"
+        self.git("clone", "-q", str(self.up), str(other), cwd=self.tmp)
+        self.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x", cwd=other)
+        self.git("push", "-q", "origin", "HEAD:main", cwd=other)
+        r = self.sync()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not an ancestor", r.stderr)
+
+
+class AppStore(Base):
+    def setUp(self) -> None:
+        super().setUp()
+        self.tree = self.tmp / "tree"
+        scripts = self.tree / "jubarte-app" / "scripts"
+        scripts.mkdir(parents=True)
+        self.build = self.tmp / "build"
+        write_exe(
+            scripts / "build-release-app.sh",
+            'echo "build $1 $2 ENGINE_SRC=$ENGINE_SRC" >> "$CALLS"\n'
+            'mkdir -p "$2/engine/jubarte-app/dist" && : > "$2/engine/jubarte-app/dist/Jubarte.pkg"\n',
+        )
+        # asc-build-status.sh: no 9.9.9 build before the upload; then one
+        # PROCESSING poll, then the state the test asks for.
+        write_exe(
+            scripts / "asc-build-status.sh",
+            'n=$(cat "$CALLS.n" 2>/dev/null || echo 0); echo $((n+1)) > "$CALLS.n"\n'
+            'grep -q "^upload" "$CALLS" 2>/dev/null || exit 0\n'
+            '[ "$n" -ge 2 ] && echo "9.9.9 (1) $FINAL" || echo "9.9.9 (1) PROCESSING"\n',
+        )
+        write_exe(self.bin / "xcrun", 'echo "upload $*" >> "$CALLS"\n')
+        write_exe(self.bin / "uv", 'echo "uv $*" >> "$CALLS"\n')
+        self.asc = self.tmp / "asc.json"
+        self.asc.write_text('{"key_id": "KID", "issuer_id": "ISS", "key_path": "/k.p8"}')
+
+    def app_store(self, final: str) -> subprocess.CompletedProcess[str]:
+        return self.run_fn(
+            f'app_store 9.9.9 "{self.tree}"',
+            JUBARTE_APP_BUILD=str(self.build),
+            ASC_CONFIG=str(self.asc),
+            FINAL=final,
+            PUBLISH_POLL_SECONDS="0",
+        )
+
+    def test_build_upload_wait_for_valid_then_the_version_record(self) -> None:
+        r = self.app_store("VALID")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        calls = self.calls()
+        self.assertTrue(
+            calls[0].startswith(f"build v9.9.9 {self.build} ENGINE_SRC=https://github.com/jandira-tech/jubarte.git"),
+            calls,
+        )
+        self.assertIn("--upload-app -f", calls[1])
+        self.assertIn("--apiKey KID --apiIssuer ISS", calls[1])
+        self.assertEqual(calls[2], "uv run --with cryptography python3 scripts/asc-new-version.py 9.9.9 --apply")
+
+    def test_an_invalid_build_stops_before_the_version_record(self) -> None:
+        r = self.app_store("INVALID")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("refused", r.stderr)
+        self.assertFalse(any(c.startswith("uv ") for c in self.calls()))
+
+    def test_a_rerun_reuses_the_pkg_and_skips_a_second_upload(self) -> None:
+        self.assertEqual(self.app_store("VALID").returncode, 0)
+        r = self.app_store("VALID")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("reusing the built pkg", r.stdout)
+        self.assertIn("no second upload", r.stdout)
+        self.assertEqual(sum(c.startswith("upload") for c in self.calls()), 1)
+        self.assertEqual(sum(c.startswith("build") for c in self.calls()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

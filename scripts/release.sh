@@ -3,7 +3,10 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# One-stop release for the whole jubarte family:
+# One-stop release for the whole jubarte family. scripts/publish.sh is the
+# command a maintainer runs: it checks every channel, syncs jandira-tech/jubarte,
+# runs this script in a fresh clone and then publishes the App Store build
+# (docs/maintainers/PUBLISHING.md).
 #
 #   scripts/release.sh 0.9.2 \
 #     --changelog-summary "…"  required → `> **Summary.** …` under ## [0.9.2]

@@ -1,0 +1,526 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# The one command a release needs. It publishes every channel at once:
+# crates.io, npm, PyPI, the MCP Registry, the GitHub release and the Mac
+# App Store, up to Apple's "Submit for Review" click.
+#
+#   scripts/publish.sh --check [VERSION]
+#       Readiness only. Each channel is checked and reported as ok, warn or
+#       FAIL, with the fix beside it. Nothing is written, pushed or published.
+#       Exits 1 when any FAIL stands.
+#
+#   scripts/publish.sh --init-notes VERSION
+#       Writes the notes template (.scratch/release-vVERSION/notes.md). The
+#       release reads its six summaries from that file.
+#
+#   scripts/publish.sh VERSION [release.sh flags…]
+#       The release. It runs these steps in order and stops at the first
+#       failure. Rerunning resumes, because every step skips what is
+#       already done.
+#         1. readiness: the --check above; any FAIL stops here
+#         2. upstream: jandira-tech/jubarte main is fast-forwarded to this
+#            checkout's main. The trusted publishers of crates.io, npm and
+#            PyPI, and the MCP Registry's GitHub namespace, trust only that
+#            repository's release.yml.
+#         3. release tree: a fresh clone of jandira-tech/jubarte (origin is
+#            the upstream) with the app beside it, under
+#            .scratch/release-vVERSION/. The canonical checkout is never the
+#            release tree.
+#         4. scripts/release.sh VERSION, with the six summaries from the
+#            notes file. It adds --local-publish-crates when a crate has never
+#            been on crates.io, because only a token can publish a new crate.
+#            release.sh keeps its own confirmation, its point of no return.
+#            release.yml then publishes crates.io, npm and PyPI through OIDC,
+#            and the MCP Registry through mcp-publisher.
+#         5. App Store: the app's build-release-app.sh (the signed pkg), the
+#            altool upload, a wait for VALID, and asc-new-version.py --apply.
+#            Apple's "Submit for Review" stays a human click.
+#         6. The fork's main follows the upstream again. The steps left to a
+#            human are printed.
+#
+# Flags for the release: --skip-app-store, --skip-upstream-sync. Any other
+# flag (for example --local-publish or --skip-gates) passes through to
+# release.sh.
+#
+# Environment (each optional):
+#   JUBARTE_UPSTREAM      the release repository (default jandira-tech/jubarte)
+#   JUBARTE_APP_REPO      the app repository (default arthrod/jubarte-app)
+#   JUBARTE_RELEASE_WORK  the release work folder (default .scratch/release-vVER)
+#   JUBARTE_APP_BUILD     the app build folder, which must lie outside both
+#                         checkouts (default ~/Library/Caches/jubarte-release/app-vVER)
+#   JUBARTE_NOTES         the notes file (default $JUBARTE_RELEASE_WORK/notes.md)
+#   ASC_CONFIG            the App Store Connect key record
+#                         (default ~/.appstoreconnect/jubarte.json)
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+cd "$ROOT"
+
+UPSTREAM=${JUBARTE_UPSTREAM:-jandira-tech/jubarte}
+APP_REPO=${JUBARTE_APP_REPO:-arthrod/jubarte-app}
+UPSTREAM_URL=${JUBARTE_UPSTREAM_URL:-https://github.com/$UPSTREAM.git}
+APP_URL=${JUBARTE_APP_URL:-https://github.com/$APP_REPO.git}
+ASC_CONFIG=${ASC_CONFIG:-$HOME/.appstoreconnect/jubarte.json}
+CRATES_IO=${CRATES_IO_API:-https://crates.io/api/v1/crates}
+NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmjs.org}
+PYPI_JSON=${PYPI_JSON:-https://pypi.org/pypi}
+UA="jubarte-release (github.com/$UPSTREAM)"
+# The repository variables release.yml's MCP Registry job reads.
+MCP_VARS="MCP_REGISTRY_NAMESPACE MCP_PUBLISHER_VERSION MCP_PUBLISHER_SHA256"
+NOTE_KEYS="changelog crates npm pypi github docs"
+
+say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+step() { printf '  - %s\n' "$*"; }
+die()  { printf '\033[31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+
+FAILS=0
+WARNS=0
+ok()   { printf '  ok    %-11s %s\n' "$1" "$2"; }
+warn() { printf '  warn  %-11s %s\n' "$1" "$2"; WARNS=$((WARNS + 1)); }
+fail() { printf '  FAIL  %-11s %s\n' "$1" "$2"; FAILS=$((FAILS + 1)); }
+
+usage() { sed -n '6,24p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+valid_version() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+
+# HTTP status of a registry GET (000 when the network fails).
+http_status() {
+  curl -sS -o /dev/null -w '%{http_code}' -A "$UA" --max-time 20 "$1" 2>/dev/null || true
+}
+
+# The crates release.sh publishes, in its order (publish_crates.sh is the source).
+workspace_crates() {
+  sed -n '/^CRATES=(/,/)/p' scripts/publish_crates.sh | tr -d '()' | sed 's/CRATES=//' | tr -s ' \n' '\n' | grep -v '^$'
+}
+
+npm_packages() {
+  local f
+  for f in jubarte-wasm/npm/package.json jubarte-wasm/cli/package.json; do
+    sed -n 's/^  "name": "\(.*\)",$/\1/p' "$f" | head -1
+  done
+}
+
+pypi_packages() { printf '%s\n' jubarte-docx jubarte-redlines; }
+
+notes_file() { printf '%s\n' "${JUBARTE_NOTES:-${JUBARTE_RELEASE_WORK:-$ROOT/.scratch/release-v$1}/notes.md}"; }
+
+# The text under "## KEY" in the notes file, joined into one line, with the
+# template's guidance lines (starting with ">") left out.
+note() {
+  awk -v key="$2" '
+    /^## / { on = ($2 == key); next }
+    on && !/^>/ { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, ""); if ($0 != "") out = out (out ? " " : "") $0 }
+    END { print out }' "$1"
+}
+
+init_notes() {
+  local ver=$1 file
+  file=$(notes_file "$ver")
+  [ ! -e "$file" ] || die "$file exists; edit it instead"
+  mkdir -p "$(dirname "$file")"
+  cat > "$file" <<EOF
+# Release notes for v$ver — every section is required; one paragraph each.
+
+## changelog
+> The \`> **Summary.**\` line under ## [$ver] in CHANGELOG.md.
+
+## crates
+> crates.io: [package.metadata.release-notes] in Cargo.toml.
+
+## npm
+> npm: releaseNotes in jubarte-wasm/npm/package.json.
+
+## pypi
+> PyPI: the release-notes comment in pyproject.toml.
+
+## github
+> The GitHub release: the annotated tag's body.
+
+## docs
+> How the README and the other docs were updated for this release.
+EOF
+  step "wrote $file — fill in each section, then: scripts/publish.sh $ver"
+}
+
+# ---- readiness ---------------------------------------------------------------
+
+check_tools() {
+  local t missing=""
+  for t in git gh cargo uv node pnpm npm curl jq python3; do
+    command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
+  done
+  if [ -n "$missing" ]; then fail tools "missing:$missing"; else ok tools "git gh cargo uv node pnpm npm curl jq python3"; fi
+  if gh auth status >/dev/null 2>&1; then
+    local perm
+    perm=$(gh repo view "$UPSTREAM" --json viewerPermission -q .viewerPermission 2>/dev/null || true)
+    case "$perm" in
+      ADMIN|MAINTAIN) ok github "gh can release $UPSTREAM ($perm)" ;;
+      *) fail github "gh cannot release $UPSTREAM (permission: ${perm:-none}) → gh auth login with an account that maintains it" ;;
+    esac
+  else
+    fail github "gh is not logged in → gh auth login"
+  fi
+}
+
+check_source() {
+  local ver=${1:-}
+  local branch dirty
+  branch=$(git rev-parse --abbrev-ref HEAD)
+  dirty=$(git status --porcelain --untracked-files=no)
+  [ "$branch" = main ] && ok source "on main" || fail source "on $branch, not main → git switch main"
+  [ -z "$dirty" ] && ok source "no uncommitted changes" || fail source "uncommitted changes → commit or set them aside"
+  if git fetch -q origin main 2>/dev/null && [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ]; then
+    ok source "main matches origin/main"
+  else
+    fail source "main differs from origin/main → git pull --ff-only / git push"
+  fi
+  local up
+  if up=$(git ls-remote "$UPSTREAM_URL" refs/heads/main 2>/dev/null | cut -f1) && [ -n "$up" ]; then
+    if [ "$up" = "$(git rev-parse HEAD)" ]; then
+      ok upstream "$UPSTREAM main is this main"
+    elif git merge-base --is-ancestor "$up" HEAD 2>/dev/null; then
+      ok upstream "$UPSTREAM main is behind by $(git rev-list --count "$up"..HEAD) commits; the release fast-forwards it"
+    elif git cat-file -e "$up^{commit}" 2>/dev/null; then
+      fail upstream "$UPSTREAM main has commits this main lacks → git pull $UPSTREAM_URL main"
+    else
+      fail upstream "$UPSTREAM main ($up) is unknown here → git fetch $UPSTREAM_URL main, then merge it"
+    fi
+  else
+    fail upstream "cannot read $UPSTREAM's main (git ls-remote)"
+  fi
+  [ -n "$ver" ] || return 0
+  if git ls-remote --tags "$UPSTREAM_URL" "refs/tags/v$ver" 2>/dev/null | grep . >/dev/null; then
+    warn version "v$ver is already tagged on $UPSTREAM; the release resumes it"
+  else
+    ok version "v$ver is not tagged yet"
+  fi
+  if grep -q "^## \[$ver\]" CHANGELOG.md; then
+    ok changelog "CHANGELOG.md has ## [$ver]"
+  else
+    fail changelog "CHANGELOG.md has no ## [$ver] section → write it (release.sh step 2 checks its PR citations)"
+  fi
+  if python3 scripts/check_release_info.py "$ver" >/dev/null 2>&1; then
+    ok evidence "release_info/ holds v$ver's six files"
+  else
+    fail evidence "release_info/ lacks v$ver's benchmark evidence → run neurotic_docx_bench's jubarte_release_info flow (release_info/README.md), then commit the six files"
+  fi
+  local file key missing=""
+  file=$(notes_file "$ver")
+  if [ -f "$file" ]; then
+    for key in $NOTE_KEYS; do [ -n "$(note "$file" "$key")" ] || missing="$missing $key"; done
+    if [ -z "$missing" ]; then ok notes "$file"; else fail notes "$file leaves empty:$missing"; fi
+  else
+    fail notes "no notes file → scripts/publish.sh --init-notes $ver"
+  fi
+}
+
+# Crates that crates.io has never seen. Trusted publishing cannot create a
+# crate, so those need a token from this machine.
+NEW_CRATES=""
+check_crates() {
+  local c code
+  NEW_CRATES=""
+  for c in $(workspace_crates); do
+    code=$(http_status "$CRATES_IO/$c")
+    case "$code" in
+      200) ;;
+      404) NEW_CRATES="$NEW_CRATES $c" ;;
+      *) fail crates.io "cannot ask crates.io about $c (HTTP $code)"; return ;;
+    esac
+  done
+  if [ -z "$NEW_CRATES" ]; then
+    ok crates.io "every crate exists; release.yml publishes through OIDC"
+  elif [ -n "${CARGO_REGISTRY_TOKEN:-}" ] || [ -s "${CARGO_HOME:-$HOME/.cargo}/credentials.toml" ]; then
+    warn crates.io "new on crates.io:$NEW_CRATES — the first publish goes from here (--local-publish-crates, token found); add its trusted publisher afterwards"
+  else
+    fail crates.io "new on crates.io:$NEW_CRATES and no token → cargo login (a crates.io token with publish-new)"
+  fi
+}
+
+check_npm() {
+  local p code bad=""
+  for p in $(npm_packages); do
+    code=$(http_status "$NPM_REGISTRY/$p")
+    [ "$code" = 200 ] || bad="$bad $p($code)"
+  done
+  if [ -z "$bad" ]; then ok npm "$(npm_packages | tr '\n' ' ')exist; release.yml publishes through OIDC"
+  else fail npm "not on npm:$bad → the first publish needs npm login, then a trusted publisher"; fi
+}
+
+check_pypi() {
+  local p code bad=""
+  for p in $(pypi_packages); do
+    code=$(http_status "$PYPI_JSON/$p/json")
+    [ "$code" = 200 ] || bad="$bad $p($code)"
+  done
+  if [ -z "$bad" ]; then ok pypi "jubarte-docx jubarte-redlines exist; release.yml publishes through OIDC"
+  else fail pypi "not on PyPI:$bad → add a pending trusted publisher on pypi.org first"; fi
+}
+
+check_github_settings() {
+  local envs vars v missing=""
+  envs=$(gh api "repos/$UPSTREAM/environments" -q '.environments[].name' 2>/dev/null || true)
+  if printf '%s\n' "$envs" | grep -x release >/dev/null; then
+    ok github "environment 'release' exists (the trusted publishers name it)"
+  else
+    fail github "$UPSTREAM has no 'release' environment → create it (Settings → Environments)"
+  fi
+  if ls keys/*.pub >/dev/null 2>&1 && ! printf '%s\n' "$envs" | grep -x signing >/dev/null; then
+    fail signing "keys/ holds a public key but $UPSTREAM has no 'signing' environment → docs/SELF_UPDATE.md, Signed releases"
+  fi
+  vars=$(gh variable list -R "$UPSTREAM" 2>/dev/null | cut -f1 || true)
+  for v in $MCP_VARS; do printf '%s\n' "$vars" | grep -x "$v" >/dev/null || missing="$missing $v"; done
+  if [ -z "$missing" ]; then
+    ok mcp "MCP Registry variables set; release.yml publishes the server records"
+  else
+    fail mcp "unset on $UPSTREAM:$missing → scripts/publish.sh --setup-mcp (release.yml would skip the MCP Registry)"
+  fi
+}
+
+check_app() {
+  local skip=$1
+  if [ "$skip" = 1 ]; then warn app-store "skipped (--skip-app-store)"; return; fi
+  if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
+    fail app-store "the Mac app builds on Apple silicon macOS only"; return
+  fi
+  if gh repo view "$APP_REPO" --json name >/dev/null 2>&1; then ok app-store "app repository $APP_REPO reachable"
+  else fail app-store "cannot read $APP_REPO → gh auth with access to it"; fi
+  if [ -s "$ASC_CONFIG" ]; then
+    local key
+    key=$(jq -r '.key_path // empty' "$ASC_CONFIG" 2>/dev/null || true)
+    key=${key/#\~/$HOME}
+    if [ -n "$key" ] && [ -s "$key" ]; then ok app-store "App Store Connect API key ($ASC_CONFIG)"
+    else fail app-store "$ASC_CONFIG names no readable key_path"; fi
+  else
+    fail app-store "no $ASC_CONFIG ({\"key_path\",\"issuer_id\",\"key_id\"}) → MAC_APP_STORE_RELEASE.md, One-time setup"
+  fi
+  local ids
+  ids=$(security find-identity -v 2>/dev/null || true)
+  if printf '%s\n' "$ids" | grep "Apple Distribution: Jandira Technologies" >/dev/null; then ok app-store "Apple Distribution certificate"
+  else fail app-store "no 'Apple Distribution: Jandira Technologies' identity in the keychain"; fi
+  if printf '%s\n' "$ids" | grep "3rd Party Mac Developer Installer: Jandira Technologies" >/dev/null; then ok app-store "Mac installer certificate"
+  else fail app-store "no '3rd Party Mac Developer Installer: Jandira Technologies' identity in the keychain"; fi
+  if xcrun --find altool >/dev/null 2>&1; then ok app-store "xcrun altool"
+  else fail app-store "xcrun altool missing → install Xcode"; fi
+  local app
+  app=$(app_checkout)
+  if [ -f "$app/src-tauri/embedded.provisionprofile" ] && [ -f "$app/src-tauri/finder.provisionprofile" ]; then
+    ok app-store "provisioning profiles in $app/src-tauri"
+  else
+    fail app-store "no provisioning profiles in $app/src-tauri (embedded + finder) → download them from developer.apple.com"
+  fi
+}
+
+# The app checkout holding the provisioning profiles: JUBARTE_APP_DIR, else
+# jubarte-app/ in this checkout (the layout release.sh reads).
+app_checkout() { printf '%s\n' "${JUBARTE_APP_DIR:-$ROOT/jubarte-app}"; }
+
+readiness() {
+  local ver=${1:-} skip_app=${2:-0}
+  say "Readiness${ver:+ for v$ver}"
+  check_tools
+  check_source "$ver"
+  check_crates
+  check_npm
+  check_pypi
+  check_github_settings
+  check_app "$skip_app"
+  printf '\n  %d FAIL, %d warn\n' "$FAILS" "$WARNS"
+  [ "$FAILS" = 0 ]
+}
+
+# ---- one-time setup ------------------------------------------------------------
+
+# Sets the three variables release.yml's MCP Registry job reads, pinning the
+# newest mcp-publisher release by its linux_amd64 archive's sha256.
+setup_mcp() {
+  local tag tmp sha
+  tag=$(gh release view -R modelcontextprotocol/registry --json tagName -q .tagName)
+  [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "unexpected mcp-publisher tag: $tag"
+  mkdir -p "$ROOT/.scratch"
+  tmp=$(mktemp -d "$ROOT/.scratch/mcp-publisher.XXXXXX")
+  gh release download "$tag" -R modelcontextprotocol/registry -p mcp-publisher_linux_amd64.tar.gz -D "$tmp"
+  sha=$(shasum -a 256 "$tmp/mcp-publisher_linux_amd64.tar.gz" | cut -d' ' -f1)
+  rm -rf "$tmp"
+  gh variable set MCP_REGISTRY_NAMESPACE -R "$UPSTREAM" --body "io.github.${UPSTREAM%%/*}"
+  gh variable set MCP_PUBLISHER_VERSION -R "$UPSTREAM" --body "$tag"
+  gh variable set MCP_PUBLISHER_SHA256 -R "$UPSTREAM" --body "$sha"
+  step "MCP Registry: namespace io.github.${UPSTREAM%%/*}, mcp-publisher $tag ($sha)"
+}
+
+# ---- the release ---------------------------------------------------------------
+
+sync_upstream() {
+  local head up
+  head=$(git rev-parse HEAD)
+  up=$(git ls-remote "$UPSTREAM_URL" refs/heads/main | cut -f1)
+  if [ "$up" = "$head" ]; then step "$UPSTREAM main is already $head"; return; fi
+  git merge-base --is-ancestor "$up" "$head" || die "$UPSTREAM main is not an ancestor of main; merge it first"
+  # A direct fast-forward first. Where a ruleset refuses it, the commits go
+  # up as a branch and a pull request merges them (push_main.sh's way).
+  if git push -q "$UPSTREAM_URL" "$head:refs/heads/main" 2>/dev/null; then
+    step "$UPSTREAM main fast-forwarded to $head"
+    return
+  fi
+  local branch="sync/main-${head:0:12}"
+  git push -q --force "$UPSTREAM_URL" "$head:refs/heads/$branch"
+  gh pr view "$branch" -R "$UPSTREAM" --json state -q .state 2>/dev/null | grep -x OPEN >/dev/null \
+    || gh pr create -R "$UPSTREAM" --base main --head "$branch" \
+         --title "sync: main up to ${head:0:12}" \
+         --body "Brings $UPSTREAM main up to the development fork's main ($head) before the release." >/dev/null
+  local try
+  for try in 1 2 3 4 5 6; do
+    gh pr merge "$branch" -R "$UPSTREAM" --merge >/dev/null 2>&1 && { step "$UPSTREAM main merged up to $head ($branch)"; return; }
+    [ "$try" = 6 ] || sleep "${PUBLISH_RETRY_SECONDS:-5}"
+  done
+  die "could not bring $UPSTREAM main up to $head; merge $branch's pull request, then rerun"
+}
+
+# A fresh clone of the upstream, with the corpus submodule and the app beside
+# it. A clone that already exists (a resumed release) is reused.
+release_tree() {
+  local work=$1 tree="$1/jubarte"
+  if [ -d "$tree/.git" ]; then
+    git -C "$tree" fetch -q origin main
+    git -C "$tree" checkout -q main
+    git -C "$tree" merge -q --ff-only origin/main
+  else
+    mkdir -p "$work"
+    git clone -q --recurse-submodules "$UPSTREAM_URL" "$tree"
+  fi
+  if [ ! -d "$tree/jubarte-app/.git" ]; then
+    git clone -q "$APP_URL" "$tree/jubarte-app"
+  else
+    git -C "$tree/jubarte-app" pull -q --ff-only
+  fi
+  # The provisioning profiles stay out of every commit: copy them from the
+  # local app checkout when there is one.
+  local p src
+  src=$(app_checkout)
+  for p in embedded.provisionprofile finder.provisionprofile; do
+    [ ! -f "$src/src-tauri/$p" ] || cp "$src/src-tauri/$p" "$tree/jubarte-app/src-tauri/$p"
+  done
+  (cd "$tree" && python3 scripts/fetch_fixtures.py >/dev/null)
+  step "release tree $tree at $(git -C "$tree" rev-parse --short HEAD)"
+}
+
+run_release() {
+  local ver=$1 tree=$2 file=$3
+  shift 3
+  local args=("$ver"
+    --changelog-summary "$(note "$file" changelog)"
+    --crates-summary "$(note "$file" crates)"
+    --npm-summary "$(note "$file" npm)"
+    --pypi-summary "$(note "$file" pypi)"
+    --github-summary "$(note "$file" github)"
+    --how-readme-and-other-docs-were-updated "$(note "$file" docs)")
+  [ -z "$NEW_CRATES" ] || args+=(--local-publish-crates)
+  [ "$#" = 0 ] || args+=("$@")
+  (cd "$tree" && JUBARTE_APP_DIR="$tree/jubarte-app" scripts/release.sh "${args[@]}")
+}
+
+asc_field() { jq -r ".$1" "$ASC_CONFIG"; }
+
+app_store() {
+  local ver=$1 tree=$2 build pkg
+  build=${JUBARTE_APP_BUILD:-$HOME/Library/Caches/jubarte-release/app-v$ver}
+  pkg="$build/engine/jubarte-app/dist/Jubarte.pkg"
+  if [ -f "$pkg" ]; then
+    step "reusing the built pkg $pkg"
+  else
+    mkdir -p "$(dirname "$build")"
+    (cd "$tree/jubarte-app" && ENGINE_SRC="$UPSTREAM_URL" APP_SRC="$tree/jubarte-app" \
+      scripts/build-release-app.sh "v$ver" "$build")
+  fi
+  [ -f "$pkg" ] || die "the app build left no pkg at $pkg"
+  local key_id issuer
+  key_id=$(asc_field key_id)
+  issuer=$(asc_field issuer_id)
+  if (cd "$tree/jubarte-app" && scripts/asc-build-status.sh 2>/dev/null) | grep -F "$ver" >/dev/null; then
+    step "App Store Connect already holds a $ver build; no second upload"
+  else
+    xcrun altool --upload-app -f "$pkg" -t macos --apiKey "$key_id" --apiIssuer "$issuer"
+  fi
+  local status=""
+  for _ in $(seq 1 60); do
+    status=$(cd "$tree/jubarte-app" && scripts/asc-build-status.sh 2>/dev/null | grep -F "$ver" | head -1 || true)
+    # INVALID before VALID: the one contains the other.
+    case "$status" in
+      *INVALID*|*FAILED*) die "App Store Connect refused the $ver build: $status" ;;
+      *VALID*) break ;;
+    esac
+    sleep "${PUBLISH_POLL_SECONDS:-30}"
+  done
+  case "$status" in *INVALID*|*FAILED*|"") die "the $ver build is not VALID after 30 minutes; rerun to resume" ;; *VALID*) ;; *) die "the $ver build is not VALID after 30 minutes; rerun to resume" ;; esac
+  (cd "$tree/jubarte-app" && uv run --with cryptography python3 scripts/asc-new-version.py "$ver" --apply)
+}
+
+follow_upstream() {
+  git fetch -q "$UPSTREAM_URL" main
+  if git merge-base --is-ancestor HEAD FETCH_HEAD; then
+    git merge -q --ff-only FETCH_HEAD && git push -q origin HEAD:main
+    step "this main and origin follow $UPSTREAM main ($(git rev-parse --short HEAD))"
+  else
+    step "this main has moved on since the release; merge $UPSTREAM main by hand"
+  fi
+}
+
+release() {
+  local ver=$1 skip_app=$2 skip_sync=$3
+  shift 3
+  local work file
+  work=${JUBARTE_RELEASE_WORK:-$ROOT/.scratch/release-v$ver}
+  file=$(notes_file "$ver")
+  readiness "$ver" "$skip_app" || die "readiness failed; fix every FAIL above, then rerun"
+  say "Upstream"
+  if [ "$skip_sync" = 1 ]; then step "skipped (--skip-upstream-sync)"; else sync_upstream; fi
+  say "Release tree"
+  release_tree "$work"
+  say "release.sh $ver"
+  run_release "$ver" "$work/jubarte" "$file" "$@"
+  if [ "$skip_app" = 1 ]; then
+    say "App Store — skipped (--skip-app-store)"
+  else
+    say "App Store"
+    app_store "$ver" "$work/jubarte"
+  fi
+  say "Afterwards"
+  [ "$skip_sync" = 1 ] || follow_upstream
+  [ -z "$NEW_CRATES" ] || step "add a trusted publisher on crates.io for:$NEW_CRATES (repository $UPSTREAM, workflow release.yml, environment release)"
+  [ "$skip_app" = 1 ] || step "App Store Connect: refresh the description and screenshots, write What's New, then Submit for Review (MAC_APP_STORE_RELEASE.md, After the upload)"
+  step "v$ver is out on crates.io, npm, PyPI, the MCP Registry and GitHub"
+}
+
+main() {
+  local mode=release ver="" skip_app=0 skip_sync=0 pass=()
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -h|--help) usage 0 ;;
+      --check) mode=check ;;
+      --init-notes) mode=init ;;
+      --setup-mcp) mode=setup ;;
+      --skip-app-store) skip_app=1 ;;
+      --skip-upstream-sync) skip_sync=1 ;;
+      -*) pass+=("$1") ;;
+      *) if [ -z "$ver" ]; then ver=$1; else pass+=("$1"); fi ;;
+    esac
+    shift
+  done
+  [ -z "$ver" ] || valid_version "$ver" || die "VERSION must be X.Y.Z, got '$ver'"
+  case "$mode" in
+    check) readiness "$ver" "$skip_app" ;;
+    init) [ -n "$ver" ] || usage 2; init_notes "$ver" ;;
+    setup) setup_mcp ;;
+    release)
+      [ -n "$ver" ] || usage 2
+      release "$ver" "$skip_app" "$skip_sync" ${pass[@]+"${pass[@]}"} ;;
+  esac
+}
+
+# Sourced by scripts/test_publish_sh.py for its function tests.
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi
