@@ -383,6 +383,30 @@ class Crates(unittest.TestCase):
             self.assertEqual(cargo["package"]["readme"], "README.md")
             self.assertIn("/README.md", cargo["package"]["include"])
 
+    def test_every_crate_feature_has_a_row(self) -> None:
+        # Review of #327 (CodeRabbit): jubarte-cli's `mcp` had no row.
+        repo = HERE.parent
+        for name in lr.CRATES:
+            features = tomllib.loads((repo / f"crates/{name}/Cargo.toml").read_text(encoding="utf-8")).get("features", {})
+            fragment = (repo / f"crates/{name}/README.fragment.md").read_text(encoding="utf-8")
+            for feature in sorted(set(features) - {"default"}):
+                with self.subTest(crate=name, feature=feature):
+                    self.assertIn(f"| `{feature}` |", fragment)
+
+    def test_embedded_fonts_rows_ask_for_render_too(self) -> None:
+        # Review of #327 (CodeRabbit): `embedded-fonts` turns on the renderer
+        # dependency, not the crate's own `render` feature, so alone it lays
+        # nothing out.
+        repo = HERE.parent
+        for name in lr.CRATES:
+            features = tomllib.loads((repo / f"crates/{name}/Cargo.toml").read_text(encoding="utf-8")).get("features", {})
+            if "render" not in features or "render" in features.get("embedded-fonts", ["render"]):
+                continue
+            fragment = (repo / f"crates/{name}/README.fragment.md").read_text(encoding="utf-8")
+            row = next(line for line in fragment.splitlines() if line.startswith("| `embedded-fonts` |"))
+            with self.subTest(crate=name):
+                self.assertIn('`features = ["render", "embedded-fonts"]`', row)
+
     def test_the_facade_lists_the_crates(self) -> None:
         index = lr.crate_index("1.2.3")
         for name in lr.CRATES:

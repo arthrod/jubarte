@@ -566,3 +566,20 @@ fn a_removed_spelling_under_json_carries_the_usage() {
         serde_json::from_str(&jubarte::cli::parse_json(&args, "jubarte", &[])).unwrap();
     assert_eq!(parsed["json"].as_str().unwrap(), stdout(&out));
 }
+
+/// Review of #327 (CodeRabbit): a build without the `mcp` feature has no
+/// `mcp` command, so `--json mcp` is an ordinary usage error and keeps its
+/// JSON line on stdout.
+#[cfg(not(feature = "mcp"))]
+#[test]
+fn json_mcp_without_the_feature_prints_its_usage_line() {
+    let out = jubarte(&["--json", "mcp"], Path::new("."));
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    let error: Value =
+        serde_json::from_str(&stdout(&out)).unwrap_or_else(|e| panic!("{e}: {:?}", stdout(&out)));
+    assert_eq!(error["error"]["code"], "USAGE", "{error}");
+    assert!(!jubarte::cli::routes_to_mcp(&[
+        "--json".to_string(),
+        "mcp".to_string()
+    ]));
+}

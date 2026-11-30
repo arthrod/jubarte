@@ -40,6 +40,14 @@ pub(super) fn metadata(mut tool: Tool) -> Tool {
         input.insert("not".into(), json!({"required":["path","paths"]}));
         input.insert("dependentRequired".into(), json!({"dpi":["pages"]}));
         input.insert("allOf".into(), json!([
+            // Pages render a document: `path` or `paths` must name one.
+            {
+                "if":{"required":["pages"]},
+                "then":{"anyOf":[
+                    {"required":["path"],"properties":{"path":{"type":"string","minLength":1}}},
+                    {"required":["paths"],"properties":{"paths":{"type":"array","minItems":1}}}
+                ]}
+            },
             {
                 "if":{"required":["paths"],"properties":{"paths":{"type":"array","minItems":2}}},
                 "then":{"properties":{"pages":{"maxItems":2}}}
@@ -949,6 +957,8 @@ mod tests {
             bytes.len() <= PREVIEW_LIMIT,
             "preview payload must fit the Python 2 MiB budget"
         );
+        // The Markdown travels once: the only text block is the summary.
+        assert_eq!(result.content, vec![ContentBlock::text("Preview")]);
         assert_eq!(result.structured_content.unwrap(), payload);
     }
 }

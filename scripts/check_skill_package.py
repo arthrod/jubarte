@@ -193,9 +193,13 @@ def _children(folder: int | Path) -> list[tuple[str, os.stat_result]]:
 
 
 def _open_file(folder: int | Path, name: str) -> int:
+    # O_NONBLOCK: a name swapped for a FIFO after the walk opens at once,
+    # and the identity check refuses it, instead of the open waiting for a
+    # writer (review of #327). A regular file reads the same either way.
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     if isinstance(folder, int):
-        return os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=folder)
-    return os.open(folder / name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        return os.open(name, flags, dir_fd=folder)
+    return os.open(folder / name, flags)
 
 
 def _is_link(folder: int | Path, name: str) -> bool:
@@ -207,8 +211,14 @@ def _is_link(folder: int | Path, name: str) -> bool:
         return False
 
 
-def tree_entries(root: Path) -> list[Entry]:
-    """Do not follow directory links or read special files."""
+def tree_entries(root: Path, read_all_within: int | None = None) -> list[Entry]:
+    """Do not follow directory links or read special files.
+
+    The text files the checks read (SKILL.md, references, JSON) come back
+    with their bytes. With `read_all_within`, every file does, the
+    executable too, their total bounded by it: the `--archive` comparison
+    then reads nothing but what this walk read.
+    """
     if root.is_symlink() or not root.is_dir():
         raise ValueError("root must be a real directory, not a symlink")
     entries: list[Entry] = []
@@ -234,12 +244,12 @@ def tree_entries(root: Path) -> list[Entry]:
                     _leave(inner)
             elif stat.S_ISREG(mode):
                 size = status.st_size
-                read = name == "SKILL.md" or name.startswith("references/") or name.lower().endswith(".json")
+                text = name == "SKILL.md" or name.startswith("references/") or name.lower().endswith(".json")
                 # No text file this check reads may pass the protocol ceiling:
                 # refuse it before reading it into memory.
-                if read and size > TEXT_READ_BOUND:
+                if text and size > TEXT_READ_BOUND:
                     raise ValueError(f"{name} too large to check: {size} > {TEXT_READ_BOUND}")
-                if read:
+                if text or read_all_within is not None:
                     to_read.append((len(entries), parts, _identity(status)))
                 entries.append(Entry(name, size))
             else:
@@ -253,9 +263,11 @@ def tree_entries(root: Path) -> list[Entry]:
         files = sum(1 for entry in entries if entry.kind == "file")
         if files > 512:
             raise ValueError(f"protocol files: {files} > 512")
-        text = sum(entries[index].size for index, _, _ in to_read)
-        if text > TEXT_READ_BOUND:
-            raise ValueError(f"text budget: {text} > {TEXT_READ_BOUND}")
+        to_hold = sum(entries[index].size for index, _, _ in to_read)
+        if read_all_within is None and to_hold > TEXT_READ_BOUND:
+            raise ValueError(f"text budget: {to_hold} > {TEXT_READ_BOUND}")
+        if read_all_within is not None and to_hold > read_all_within:
+            raise ValueError(f"read budget: {to_hold} > {read_all_within}")
         # Second pass: read each text file with one byte to spare, so a file
         # that changed after its stat, larger or smaller, is refused.
         # No open follows a link, each parent is re-entered and checked, and
@@ -410,23 +422,30 @@ def archive_entries(archive: zipfile.ZipFile, variant: str = "protocol") -> list
 
 
 def check_tree(root: Path, variant: str = "slim", archive_path: Path | None = None) -> dict:
-    entries = tree_entries(root)
+    inventory = None
+    if archive_path is not None:
+        with zipfile.ZipFile(archive_path) as archive:
+            inventory = archive_entries(archive, variant)
+        check_entries(inventory, variant)
+    # With an archive, the walk reads every file within the archive's own
+    # bound, through its no-follow, identity-checked reader; the comparison
+    # below reads nothing by path (review of #327).
+    bound = None if inventory is None else FULL_ARCHIVE_BOUND if variant == "full" else 16_777_215
+    entries = tree_entries(root, read_all_within=bound)
     result = check_entries(entries, variant)
     required = {"SKILL.md", "LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"}
     names = {e.name for e in entries if e.kind == "file"}
     if not required <= names or len(names & {"bin/jubarte", "bin/jubarte.exe"}) != 1:
         raise ValueError("missing required package files or ambiguous executable")
-    if archive_path is not None:
-        with zipfile.ZipFile(archive_path) as archive:
-            inventory = archive_entries(archive, variant)
-            check_entries(inventory, variant)
-            if {(e.name, e.size) for e in inventory if e.kind == "file"} != {
-                (e.name, e.size) for e in entries if e.kind == "file"
-            }:
-                raise ValueError("archive and extracted inventory differ")
-            for entry in inventory:
-                if entry.kind == "file" and entry.content != (root / entry.name).read_bytes():
-                    raise ValueError(f"archive and extracted bytes differ: {entry.name}")
+    if inventory is not None:
+        if {(e.name, e.size) for e in inventory if e.kind == "file"} != {
+            (e.name, e.size) for e in entries if e.kind == "file"
+        }:
+            raise ValueError("archive and extracted inventory differ")
+        walked = {e.name: e.content for e in entries if e.kind == "file"}
+        for entry in inventory:
+            if entry.kind == "file" and entry.content != walked[entry.name]:
+                raise ValueError(f"archive and extracted bytes differ: {entry.name}")
     return result
 
 

@@ -602,8 +602,11 @@ pub(super) fn chrome_part_xml(
             // mark's descent (e0fe3a82eb's 75.75pt logo over its title).
             let pic = hf_inline_pic_h(&part_dom, para);
             let line = if pic > 0.0 && para_shown_text(&part_dom, para).trim().is_empty() {
-                let face = fonts().get(fonts().resolve(&prun.family, prun.bold, prun.italic));
-                line.max(pic + face.line_descent_pt(size))
+                let descent = chrome_measure(|fonts| {
+                    let face = fonts.get(fonts.resolve(&prun.family, prun.bold, prun.italic));
+                    face.line_descent_pt(size)
+                });
+                line.max(pic + descent)
             } else {
                 line
             };
@@ -752,11 +755,11 @@ pub(super) fn chrome_part_xml(
                         // title's baseline; the line's own baseline is
                         // 140.4).
                         if let Some(run) = &img.chrome_flat_run {
-                            let face =
-                                fonts().get(fonts().resolve(&run.family, run.bold, run.italic));
-                            img.chrome_above += face.single_line_pt(run.size)
-                                - face.line_descent_pt(run.size)
-                                + 0.5
+                            img.chrome_above += chrome_measure(|fonts| {
+                                let face =
+                                    fonts.get(fonts.resolve(&run.family, run.bold, run.italic));
+                                face.single_line_pt(run.size) - face.line_descent_pt(run.size)
+                            }) + 0.5
                                 - img.h.max(1.0) * 0.5;
                         }
                     } else if under_text {
@@ -1276,4 +1279,13 @@ pub(super) fn hf_para_is_shape_text(dom: &Dom, para: NodeId) -> bool {
         cur = dom.parent(id);
     }
     false
+}
+
+/// A chrome measure taken with the catalogue faces ([`fonts`]), before the
+/// document's own exist. It paints nothing, so a family the catalogue lacks
+/// (one the document embeds, say) is no missing face here: the absent
+/// face's metrics stand in. A face the document paints with is still
+/// required where it is painted.
+pub(super) fn chrome_measure<T>(measure: impl FnOnce(&Fonts<'static>) -> T) -> T {
+    font::with_font_failure(|| measure(fonts())).0
 }

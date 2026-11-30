@@ -1054,6 +1054,11 @@ for f in jubarte-wasm/npm/package.json jubarte-wasm/cli/package.json \
          gemini-extension.json; do
   grep -q "\"version\": \"$VER\"" "$f" || half_bumped "$f"
 done
+# bump-version.mjs writes the two skill copies after Cargo.toml: a crash
+# between them leaves a copy on the old metadata.version (review of #327).
+for f in skills/jubarte/SKILL.md crates/jubarte-mcp/skill/jubarte/SKILL.md; do
+  grep -Eq "^  version: \"$VER\"[[:space:]]*$" "$f" || half_bumped "$f"
+done
 # The README pins a version only where it carries the Socket badge (the
 # 0.11.0 rewrite dropped it): a pin that is there must be this release's,
 # and a README without one has nothing to move.
@@ -1524,6 +1529,7 @@ else
       jubarte-wasm/Cargo.lock jubarte-wasm/npm/package.json jubarte-wasm/cli/package.json \
       jubarte-rust-inproc/Cargo.toml jubarte-rust-inproc/Cargo.lock \
       gemini-extension.json \
+      skills/jubarte/SKILL.md crates/jubarte-mcp/skill/jubarte/SKILL.md \
       release_info \
       docs/api \
       docs/rust.md docs/python.md docs/javascript.md \
@@ -2013,16 +2019,28 @@ gh release download "$TAG" -R jandira-tech/jubarte --dir "$pin_dir" \
   || die "the $TAG release has no marketplace.json or SHA256SUMS.txt to pin the source marketplace to"
 python3 scripts/pin_marketplace.py "$pin_dir" --version "$VER" \
   || die "the $TAG marketplace was not pinned: its digests disagree with SHA256SUMS.txt or its shape with the template"
-if git diff --quiet -- .claude-plugin/marketplace.json; then
-  step "source marketplace already pinned to $TAG"
-else
-  git add .claude-plugin/marketplace.json
-  git commit -q -m "chore(release): pin the plugin marketplace to $TAG"
+# Commits the pin when the working tree changed it, and pushes while
+# origin's main lacks it. A rerun after a push that failed finds the
+# working tree equal to its local commit: comparing with the index alone
+# called that "already pinned" while main still named the previous
+# release's digests (review of #327).
+publish_marketplace_pin() {
+  git fetch -q origin main \
+    || die "could not fetch origin's main to compare the pinned marketplace"
+  if git diff --quiet FETCH_HEAD -- .claude-plugin/marketplace.json; then
+    step "source marketplace already pinned to $TAG"
+    return 0
+  fi
+  if ! git diff --quiet HEAD -- .claude-plugin/marketplace.json; then
+    git add .claude-plugin/marketplace.json
+    git commit -q -m "chore(release): pin the plugin marketplace to $TAG"
+  fi
   push_main "release/$TAG-marketplace" "chore(release): pin the plugin marketplace to $TAG" \
     "The source plugin marketplace now names $TAG's archives with their digests, from scripts/release.sh step 12 (#312)." \
-    || die "main did not take the pinned marketplace — the commit is local; push it once main takes it"
+    || die "main did not take the pinned marketplace — the commit is local; rerun, or push it once main takes it"
   step "source marketplace pinned to $TAG and on main"
-fi
+}
+publish_marketplace_pin
 check_now 12
 
 # =============================================================================

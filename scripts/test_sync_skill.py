@@ -90,3 +90,36 @@ def test_sync_creates_or_repairs_missing_manifest(existing_copy):
         result = subprocess.run([sys.executable, str(root / 'scripts/sync_skill.py')], capture_output=True, text=True)
         assert result.returncode == 0, result.stderr
         assert snapshot(destination) == snapshot(source)
+
+
+@pytest.mark.parametrize('stray', ['.DS_Store', 'references/notes.txt', 'link.md'])
+def test_sync_writes_over_stray_files_and_check_still_reports_them(stray):
+    # Review of #327 (CodeRabbit): the copy is generated output. A stray file
+    # in it (Finder litter, a non-Markdown file, a link) failed the write
+    # that should repair it; --check must keep reporting one.
+    import shutil
+    import subprocess
+    import sys
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / 'scripts').mkdir()
+        shutil.copyfile(Path(__file__).with_name('sync_skill.py'), root / 'scripts/sync_skill.py')
+        source = root / 'skills/jubarte'
+        destination = root / 'crates/jubarte-mcp/skill/jubarte'
+        for folder in (source, destination):
+            (folder / 'references').mkdir(parents=True)
+            (folder / 'SKILL.md').write_text('skill')
+            (folder / 'references/guide.md').write_text('guide')
+        if stray == 'link.md':
+            (destination / stray).symlink_to(destination / 'SKILL.md')
+        else:
+            (destination / stray).write_bytes(b'litter')
+        script = [sys.executable, str(root / 'scripts/sync_skill.py')]
+        check = subprocess.run([*script, '--check'], capture_output=True, text=True)
+        assert check.returncode != 0
+        result = subprocess.run(script, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        assert not (destination / stray).exists() and not (destination / stray).is_symlink()
+        assert snapshot(destination) == snapshot(source)
+        check = subprocess.run([*script, '--check'], capture_output=True, text=True)
+        assert check.returncode == 0, check.stdout + check.stderr

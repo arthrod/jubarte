@@ -122,3 +122,16 @@ def test_integration_plugin_icon_is_the_licensed_whale_svg():
     svg = ET.fromstring(text)
     assert svg.attrib['viewBox'] == '0 0 1024 1024'
     assert len(svg.findall('.//{http://www.w3.org/2000/svg}path')) == 3
+
+
+def test_skill_mcp_guidance_matches_the_server():
+    """Review of #327 (CodeRabbit): three claims the server does not keep."""
+    skill = ' '.join((ROOT / 'skills/jubarte/SKILL.md').read_text(encoding='utf-8').split())
+    # `read --no-page-markers` still lays out a file with no cached breaks.
+    assert 'skips the layout pass' not in skill
+    assert 'still runs the layout pass' in skill
+    # docx_convert reads a .docx or Markdown, never a legacy .doc.
+    assert 'No MCP tool reads a `.doc`' in skill
+    # Kept revisions keep their authors: not every change is yours.
+    assert 'every change carries your author' not in skill
+    assert 'keep their own authors' in skill

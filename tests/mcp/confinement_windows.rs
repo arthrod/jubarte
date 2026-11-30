@@ -11,6 +11,19 @@ use std::{
     os::windows::fs::{symlink_dir, symlink_file},
 };
 
+/// Windows refuses a rename over a name another handle holds open without
+/// `FILE_SHARE_DELETE`: `ERROR_ACCESS_DENIED`, which std reads as
+/// `PermissionDenied`, or `ERROR_SHARING_VIOLATION` (32), which it does
+/// not map. Every refusal assertion below accepts the same set.
+fn assert_rename_refused(error: &std::io::Error) {
+    const ERROR_SHARING_VIOLATION: i32 = 32;
+    assert!(
+        error.kind() == ErrorKind::PermissionDenied
+            || error.raw_os_error() == Some(ERROR_SHARING_VIOLATION),
+        "{error:?}"
+    );
+}
+
 #[test]
 fn mcp_confinement_windows_escape_and_namespace_matrix() {
     let sandbox = Sandbox::new();
@@ -101,7 +114,7 @@ fn mcp_confinement_windows_root_rename_is_held_or_refused() {
         }
         Err(error) => {
             // cap-std directory handles deny FILE_SHARE_DELETE on Windows.
-            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            assert_rename_refused(&error);
             sandbox.root.clone()
         }
     };
@@ -124,7 +137,7 @@ fn mcp_confinement_windows_parent_swap_is_held_or_refused() {
             sandbox.root.join("held")
         }
         Err(error) => {
-            assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+            assert_rename_refused(&error);
             sandbox.root.join("sub")
         }
     };
@@ -154,7 +167,7 @@ fn mcp_confinement_windows_staging_substitution_is_preserved_or_refused() {
                 }
             }
             Err(error) => {
-                assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+                assert_rename_refused(&error);
                 drop(pending);
                 assert!(!scratch.exists());
             }
@@ -169,7 +182,18 @@ fn mcp_confinement_windows_input_swap_never_reads_outside() {
     let before = sandbox.digest();
     let root = Root::open(&sandbox.root).unwrap();
     let permit = permit(&root);
-    fs::write(sandbox.root.join("input"), b"safe").unwrap();
+    let input = sandbox.root.join("input");
+    fs::write(&input, b"safe").unwrap();
+    // The control: an ordinary regular file reads.
+    assert_eq!(root.read(&permit, "input").unwrap(), b"safe");
+    // A read while the replacement is in place, with no race: refused.
+    let replacement = sandbox.root.join("replacement");
+    symlink_file(sandbox.outside.join("sentinel"), &replacement).unwrap();
+    fs::rename(&replacement, &input).unwrap();
+    assert!(root.read(&permit, "input").is_err());
+    fs::remove_file(&input).unwrap();
+    fs::write(&input, b"safe").unwrap();
+    assert_eq!(root.read(&permit, "input").unwrap(), b"safe");
     let barrier = Barrier::new(2);
     std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -180,7 +204,7 @@ fn mcp_confinement_windows_input_swap_never_reads_outside() {
                 match fs::rename(&replacement, sandbox.root.join("input")) {
                     Ok(()) => (),
                     Err(error) => {
-                        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+                        assert_rename_refused(&error);
                         fs::remove_file(&replacement).unwrap();
                     }
                 }
@@ -188,7 +212,7 @@ fn mcp_confinement_windows_input_swap_never_reads_outside() {
                 match fs::rename(&replacement, sandbox.root.join("input")) {
                     Ok(()) => (),
                     Err(error) => {
-                        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
+                        assert_rename_refused(&error);
                         fs::remove_file(&replacement).unwrap();
                     }
                 }

@@ -68,6 +68,25 @@ class CheckSkillDir(unittest.TestCase):
                 else:
                     self.assertTrue(any(error in e for e in errors), errors)
 
+    def test_angle_bracket_destinations_are_checked(self) -> None:
+        # Review of #327 (CodeRabbit): CommonMark's <...> destination, which
+        # may hold spaces, is a link like any other.
+        for link, error in [("<references/a.md>", None),
+                            ("<references/a b.md>", None),
+                            ("<references/a.md> \"Guide\"", None),
+                            ("<references/missing file.md>", "no such file"),
+                            ("<../../docs/MARKDOWN.md>", "leaves"),
+                            ("<references/a.md#nope>", "anchor not found")]:
+            with self.subTest(link=link), tempfile.TemporaryDirectory() as t:
+                d = make_skill(Path(t), body=f"See [x]({link}).\n")
+                (d / "references" / "a.md").write_text("# A\n")
+                (d / "references" / "a b.md").write_text("# B\n")
+                errors = check_skill_dir.check(d)
+                if error is None:
+                    self.assertEqual(errors, [])
+                else:
+                    self.assertTrue(any(error in e for e in errors), errors)
+
     def test_missing_file_link(self) -> None:
         with tempfile.TemporaryDirectory() as t:
             d = make_skill(Path(t), body="See [x](references/nope.md).\n")

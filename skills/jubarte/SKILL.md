@@ -18,9 +18,10 @@ SPDX-License-Identifier: Apache-2.0
 `jubarte` reads a `.docx` into addressable paragraphs, applies exact edits
 as Word tracked changes with comments, produces the clean copy, and renders
 pages to PDF and PNG from its own layout engine. You never touch
-`word/document.xml`. Do NOT use for PDFs, spreadsheets, or Google Docs; a
-legacy `.doc` is converted to `.docx` first (see
-[commands](references/commands.md#convert-file)).
+`word/document.xml`. Do NOT use for PDFs, spreadsheets, or Google Docs. A
+legacy `.doc` is converted to `.docx` first, with the CLI (see
+[commands](references/commands.md#convert-file)). No MCP tool reads a `.doc`:
+over MCP, ask the user for a `.docx` converted outside the session.
 
 ## Three ways to run (same text, every build)
 
@@ -58,9 +59,12 @@ legacy `.doc` is converted to `.docx` first (see
    cites exit codes or `--dry-run` `next:` commands, those describe the
    CLI surface only. `docx_validate` checks Word validity only: the
    tracked-edit provenance audit of [Verify](#3-verify) (`validate
-   --original --author`) has no MCP tool. Check provenance with
-   `docx_changes` (every change carries your author) and `docx_diff`
-   between the original and the accepted output.
+   --original --author`) has no MCP tool, and MCP cannot run it. Inspect
+   instead: compare `docx_changes` on the original and on the redline.
+   The redline lists the original's changes, which keep their own authors,
+   plus your new ones under your author. `docx_diff` between the original
+   and the accepted output checks the content only; it does not prove
+   that every edit was tracked.
 3. **Slim build.** PDF and PNG layout needs fonts installed on the host
    ([gotchas](references/gotchas.md#slim-builds-and-fonts)), and so does an
    edit plan with `update_fields: true`. Reading, other edits, comparing,
@@ -149,7 +153,8 @@ paragraph under an id line such as `<!-- p12 num "(a)" -->`. A bare `12`
 is refused; use the settled spelling (`p12`, `r12`, or `c12`).
 `--track-changes accept|reject` shows the text with every change resolved;
 `--comments none` moves comment ids onto the id lines; `--no-page-markers`
-skips the layout pass. The header's `sha256:` line is the plan's
+omits the page markers. A file with no cached page breaks still runs the
+layout pass to count its pages. The header's `sha256:` line is the plan's
 `source_sha256`. Full tag grammar, tables, controls, and JSON snapshot:
 [Markdown dialect](references/markdown-dialect.md).
 

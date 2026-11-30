@@ -379,7 +379,8 @@ resolved, `--comments none` leaves the comments out of the text (their ids
 move to the id lines), `--dates` puts timestamps in notes whose author's
 recorded date forms differ, including offsets for the same instant.
 `-p p3,p10-p20,t0`, `--head N` and `--tail N` print a selection, and
-`--no-page-markers` skips the layout pass.
+`--no-page-markers` omits the page markers (a file with no cached page
+breaks is still laid out to count its pages).
 
 `--json` prints the snapshot and `--tables` the grids instead of the
 view. Both read the accepted text; `--track-changes reject` reads the

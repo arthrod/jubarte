@@ -798,8 +798,12 @@ fn validate_relative_policy(path: &Path, export: bool) -> io::Result<()> {
         )
     };
     let text = path.to_str().ok_or_else(bad)?;
+    // A drive prefix (`C:x`) means a drive only on Windows and in a portable
+    // export name. On Unix `a:notes.docx` is an ordinary input name.
     if text.is_empty()
-        || (text.as_bytes().get(1) == Some(&b':') && text.as_bytes()[0].is_ascii_alphabetic())
+        || ((export || cfg!(windows))
+            && text.as_bytes().get(1) == Some(&b':')
+            && text.as_bytes()[0].is_ascii_alphabetic())
     {
         return Err(bad());
     }
@@ -1797,7 +1801,9 @@ mod tests {
 
     #[test]
     fn read_names_follow_host_units_and_device_policy() {
-        for name in ["aux.docx", "nul.txt", "com1", "CON", "a\\b"] {
+        // `a:notes.docx` is an ordinary Unix name, and a drive-relative
+        // path on Windows.
+        for name in ["aux.docx", "nul.txt", "com1", "CON", "a\\b", "a:notes.docx"] {
             assert_eq!(
                 OutputRoot::validate_read_path(Path::new(name)).is_ok(),
                 !cfg!(windows),

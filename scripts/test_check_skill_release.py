@@ -350,3 +350,22 @@ def test_integration_wrapper_record_whose_mode_contradicts_its_name_is_refused(d
         archive.writestr(record, {i.filename: d for i, d in records}.get(name, b''))
     with pytest.raises(ValueError, match='mode contradicts its name'):
         prepare(dist, VERSION)
+
+
+@pytest.mark.parametrize('kind', [1, 2], ids=['mcpb', 'plugin'])
+def test_integration_wrapper_record_name_python_truncated_at_nul_is_refused(dist, kind):
+    """A wrapper record named `manifest.json\\0tail` reads back as manifest.json;
+    the wrappers get the skill ZIP's original-name check (review of #327)."""
+    path = dist / row_names(VERSION, 'slim', 'macos-aarch64')[kind]
+    with zipfile.ZipFile(path) as archive:
+        records = [(info.filename, archive.read(info)) for info in archive.infolist()]
+    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as archive:
+        for name, data in records:
+            archive.writestr('manifest.jsonXtail' if name == 'manifest.json' else name, data)
+    data = path.read_bytes()
+    assert data.count(b'manifest.jsonXtail') == 2  # the local and the central header
+    path.write_bytes(data.replace(b'manifest.jsonXtail', b'manifest.json\x00tail'))
+    with zipfile.ZipFile(path) as archive:
+        assert 'manifest.json' in archive.namelist()
+    with pytest.raises(ValueError, match='unsafe archive name'):
+        prepare(dist, VERSION)

@@ -190,3 +190,27 @@ fn implied_default_styles_leave_a_package_without_a_styles_relationship_alone() 
     materialize_implied_default_styles(&mut pkg, "word/document.xml");
     assert_eq!(pkg.part_bytes("word/styles.xml").unwrap(), &unrelated[..]);
 }
+
+// Review of #327 (CodeRabbit): word-windows's factory paragraph and run
+// defaults go into the stylesheet the main document relates, and never into
+// a `word/styles.xml` that is not that stylesheet.
+#[test]
+fn output_defaults_go_into_the_related_stylesheet_only() {
+    let defaults_only = || {
+        format!(
+            r#"<w:styles xmlns:w="{}"><w:docDefaults/><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#,
+            W::URI
+        )
+        .into_bytes()
+    };
+    let mut pkg = package();
+    relating_styles_at(&mut pkg, Some("custom-styles.xml"));
+    pkg.set_part("word/custom-styles.xml", defaults_only());
+    let unrelated = defaults_only();
+    pkg.set_part("word/styles.xml", unrelated.clone());
+    materialize_output_paragraph_defaults(&mut pkg, "word/document.xml");
+    let related = pkg.part_string("word/custom-styles.xml").unwrap();
+    assert!(related.contains("<w:rPrDefault>"), "{related}");
+    assert!(related.contains("<w:pPrDefault>"), "{related}");
+    assert_eq!(pkg.part_bytes("word/styles.xml").unwrap(), &unrelated[..]);
+}
