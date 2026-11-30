@@ -85,7 +85,7 @@ phases out. Any other flag passes through to `release.sh`, for example
 - **Release evidence:** `release_info/` must hold the version's six files
   from the bench's `jubarte_release_info` flow (`release_info/README.md`).
   They need Word, so they are made on the bench machine before the release.
-- **The changelog:** a dated `## [X.Y.Z]` section that cites the PRs.
+- **The changelog:** `## [Unreleased]` holds the release's changes, and cites every user-facing PR merged since the last release (release.sh step 2 checks the citations). The release turns that section into the dated `## [X.Y.Z]` section and adds its link footer. `--promote-changelog X.Y.Z` previews the change.
 - **App Store, on an Apple silicon Mac:**
   - Xcode, for `xcrun altool`;
   - the "Apple Distribution" and "3rd Party Mac Developer Installer"
