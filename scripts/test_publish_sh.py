@@ -276,8 +276,19 @@ class Rehearsal(Base):
         subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
         notes = self.tmp / "notes.md"
         notes.write_text("".join(f"## {k}\n{k}\n" for k in ("changelog", "crates", "npm", "pypi", "github", "docs")))
+        app_src = self.tmp / "app"
+        subprocess.run(["git", "init", "-q", "-b", "main", str(app_src)], check=True)
+        (app_src / "jubarte-site").mkdir()
+        (app_src / "jubarte-site" / "package.json").write_text("{}")
+        subprocess.run(["git", "-C", str(app_src), "add", "-A"], check=True)
+        subprocess.run(
+            ["git", "-C", str(app_src), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "a"],
+            check=True,
+        )
         app = self.tmp / "app.git"
-        subprocess.run(["git", "init", "-q", "--bare", str(app)], check=True)
+        subprocess.run(["git", "clone", "-q", "--bare", str(app_src), str(app)], check=True)
+        write_exe(self.bin / "pnpm", 'echo "pnpm $* in $PWD" >> "$CALLS.side"\n')
+        write_exe(self.bin / "bench", 'echo "bench $*" >> "$CALLS.side"\n')
         r = self.run_fn(
             f'cd "{src}"; ROOT="{src}"; readiness() {{ return 1; }}; NEW_CRATES=""; rehearse 9.9.9',
             JUBARTE_NOTES=str(notes),
@@ -291,6 +302,10 @@ class Rehearsal(Base):
         tree_log = (self.tmp / "work" / "jubarte" / "CHANGELOG.md").read_text()
         self.assertIn("## [9.9.9] - ", tree_log)
         self.assertNotIn("9.9.9", (src / "CHANGELOG.md").read_text())
+        side = Path(f"{self.log}.side").read_text()
+        self.assertIn("pnpm install -s --frozen-lockfile in ", side)
+        self.assertIn("jubarte-app/jubarte-site", side)
+        self.assertIn(f"bench fetch --repo {self.tmp}/work/jubarte/jubarte-app", side)
         self.assertIn("a rehearsal goes on", r.stdout)
         self.assertIn("xcrun altool --upload-app", r.stdout)
 
