@@ -2501,7 +2501,13 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
     for a in linux-x86_64 linux-aarch64 linux-musl-x86_64 linux-musl-aarch64 macos-x86_64 macos-aarch64; do
       : > "dist/release-art/x/jubarte-9.9.9-$a.tar.gz"
     done
-    : > dist/release-art/x/jubarte-9.9.9-windows-x86_64.zip ;;
+    : > dist/release-art/x/jubarte-9.9.9-windows-x86_64.zip
+    # The skill jobs' artifacts: each raw skill-<target> upload, and the
+    # gate's skill-checked folder with the hashed metadata (release.yml).
+    mkdir -p dist/release-art/skill-linux-x86_64 dist/release-art/skill-checked
+    echo raw > dist/release-art/skill-linux-x86_64/jubarte-skill-9.9.9-linux-x86_64.zip
+    echo checked > dist/release-art/skill-checked/jubarte-skill-9.9.9-linux-x86_64.zip
+    echo '{}' > dist/release-art/skill-checked/marketplace.json ;;
   "release create")
     while [ $# -gt 0 ]; do
       [ "$1" = --notes-file ] && cp "$2" "$NOTES_OUT"
@@ -2510,6 +2516,62 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
 """
+
+
+# stub check_skill_release.py: records its arguments and what it was given
+# in $SKILL_SEEN, then exits $SKILL_GATE (0 passes).
+SKILL_GATE_STUB = r"""import os, sys
+from pathlib import Path
+folder = Path(sys.argv[1])
+with open(os.environ.get("SKILL_SEEN", os.devnull), "w") as out:
+    out.write(" ".join(sys.argv[1:]) + "\n")
+    for path in sorted(folder.rglob("jubarte-skill-*")):
+        out.write(path.read_text())
+sys.exit(int(os.environ.get("SKILL_GATE", "0")))
+"""
+
+
+class FallbackSkillGate(unittest.TestCase):
+    """Review of #294 (CodeRabbit): a release made from run artifacts passes
+    the skill gate the release job's `needs` applies, before it is public,
+    on the gate's checked copies, not the raw skill-<target> uploads."""
+
+    def run_fallback(self, gate: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-skill-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "bin").mkdir()
+        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
+        (tmp / "bin" / "gh").chmod(0o755)
+        (tmp / "scripts").mkdir()
+        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
+        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
+        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
+        notes, seen = tmp / "notes.md", tmp / "seen.txt"
+        script = (
+            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
+            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
+            f'{shell_functions("release_from_artifacts")}\nrelease_from_artifacts 42\n'
+        )
+        r = subprocess.run(["bash", "-c", script], cwd=tmp,
+                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
+                                    NOTES_OUT=str(notes), SKILL_SEEN=str(seen), SKILL_GATE=gate),
+                           capture_output=True, text=True, timeout=60)
+        return r, notes, seen
+
+    def test_a_refused_skill_set_never_becomes_a_public_release(self) -> None:
+        r, notes, _ = self.run_fallback("1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("skill", r.stderr)
+        self.assertIn("no GitHub release was created", r.stderr)
+        self.assertFalse(notes.exists(), "gh release create ran")
+
+    def test_the_gate_reads_the_checked_copies_only(self) -> None:
+        r, notes, seen = self.run_fallback("0")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(notes.exists())
+        args, *contents = seen.read_text().splitlines()
+        self.assertEqual(args, "dist/release --version 9.9.9")
+        self.assertEqual(contents, ["checked"])
 
 
 class FallbackProvenance(unittest.TestCase):
@@ -2525,6 +2587,7 @@ class FallbackProvenance(unittest.TestCase):
         (tmp / "bin" / "gh").chmod(0o755)
         (tmp / "scripts").mkdir()
         shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
+        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
         (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
         notes = tmp / "notes.md"
         script = (

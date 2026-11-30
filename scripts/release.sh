@@ -1717,6 +1717,10 @@ release_from_artifacts() {
   # The run's sdist artifact is the one publish-pypi uploads: the release
   # takes it as is, never a second maturin build with other bytes.
   gh run download "$run_id" -D dist/release-art -R jandira-tech/jubarte
+  # The raw skill-<target> uploads carry the same names as the gate's
+  # checked copies (skill-checked), without their hashes: only the checked
+  # set may reach the flat folder, or one would overwrite the other.
+  find dist/release-art -mindepth 1 -maxdepth 1 -type d -name 'skill-*' ! -name skill-checked -exec rm -rf {} +
   find dist/release-art -type f -exec mv {} dist/release/ \;
   rm -rf dist/release-art
   # A run that lost a wheel job (or the sdist) never becomes a public
@@ -1725,6 +1729,11 @@ release_from_artifacts() {
   # missing binary is named in the notes below; a missing wheel stops here.
   python3 scripts/check_release_artifacts.py dist/release --version "$VER" --sdist \
     || die "release.yml run $run_id lacks wheels or the sdist — no GitHub release was created; fix the release jobs, rerun the workflow on $TAG, then rerun this script"
+  # The skill gate the release job's needs (skill-attest) applies: a run
+  # whose skill jobs failed never becomes a release without skill assets
+  # and marketplace metadata, which step 12 would find only once it is out.
+  python3 scripts/check_skill_release.py dist/release --version "$VER" \
+    || die "release.yml run $run_id has no complete, gated skill artifact set — no GitHub release was created; fix the skill jobs, rerun the workflow on $TAG, then rerun this script"
   (cd dist/release && shasum -a 256 -- * > SHA256SUMS.txt)
   for a in linux-x86_64 linux-aarch64 linux-musl-x86_64 linux-musl-aarch64 macos-x86_64 macos-aarch64 windows-x86_64; do
     ls dist/release/jubarte-"$VER"-"$a".* >/dev/null 2>&1 || missing="$missing $a"

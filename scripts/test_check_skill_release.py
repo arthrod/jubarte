@@ -305,3 +305,25 @@ def test_integration_a_failed_copy_leaves_no_partial_stage(dist, tmp_path, monke
         check_release(dist, VERSION, stage)
     assert not stage.exists() or not any(stage.iterdir()), sorted(p.name for p in stage.iterdir())
     assert not [p for p in tmp_path.iterdir() if p.name.startswith(".stage-")], "temporary copy removed"
+
+
+def test_integration_the_staging_copy_is_made_on_the_stage_file_system(dist, tmp_path, monkeypatch):
+    # Review of #294: the renames into `stage` stay on one file system only
+    # when the temporary copy is made inside `stage`; its parent can be on
+    # another (a mounted volume), and `replace` cannot cross that boundary.
+    import check_skill_release
+
+    prepare(dist, VERSION)
+    made = []
+    real = check_skill_release.tempfile.mkdtemp
+
+    def recording(*args, **kwargs):
+        if kwargs.get("prefix") == ".stage-":
+            made.append(Path(kwargs["dir"]))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(check_skill_release.tempfile, "mkdtemp", recording)
+    stage = tmp_path / "mount" / "stage"
+    check_release(dist, VERSION, stage)
+    assert made == [stage]
+    assert not [p for p in stage.iterdir() if p.name.startswith(".stage-")], "temporary copy removed"
