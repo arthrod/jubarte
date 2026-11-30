@@ -70,7 +70,8 @@
 # release.sh.
 #
 # Environment (each optional):
-#   JUBARTE_UPSTREAM      the release repository (default jandira-tech/jubarte)
+#   JUBARTE_UPSTREAM      the repository --check reads (default jandira-tech/jubarte);
+#                         a release refuses any other, as release.sh releases that one
 #   JUBARTE_APP_REPO      the app repository (default arthrod/jubarte-app)
 #   JUBARTE_RELEASE_WORK  the release work folder (default .scratch/release-vVER)
 #   JUBARTE_APP_BUILD     the app build folder, which must lie outside both
@@ -192,12 +193,15 @@ release_tools() {
 }
 
 check_tools() {
-  local t missing="" want
-  want="git pnpm curl jq python3 $(release_tools)"
+  local t missing="" want listed
+  listed=$(release_tools || true)
+  [ -n "$listed" ] || fail tools "cannot read release.sh's tool list (its one-line 'for t in …; do' preflight loop)"
+  want="git pnpm curl jq python3 $listed"
   for t in $want; do
     command -v "$t" >/dev/null 2>&1 || missing="$missing $t"
   done
-  if [ -n "$missing" ]; then fail tools "missing:$missing"; else ok tools "$want"; fi
+  if [ -n "$missing" ]; then fail tools "missing:$missing"
+  elif [ -n "$listed" ]; then ok tools "$want"; fi
   if gh auth status >/dev/null 2>&1; then
     local perm
     perm=$(gh repo view "$UPSTREAM" --json viewerPermission -q .viewerPermission 2>/dev/null || true)
@@ -217,7 +221,10 @@ check_source() {
   dirty=$(git status --porcelain --untracked-files=no)
   [ "$branch" = main ] && ok source "on main" || fail source "on $branch, not main → git switch main"
   [ -z "$dirty" ] && ok source "no uncommitted changes" || fail source "uncommitted changes → commit or set them aside"
-  if git fetch -q origin main 2>/dev/null && [ "$(git rev-parse HEAD)" = "$(git rev-parse FETCH_HEAD)" ]; then
+  # ls-remote, not fetch: --check writes nothing, FETCH_HEAD included.
+  local origin_main
+  if origin_main=$(git ls-remote --exit-code origin refs/heads/main 2>/dev/null | cut -f1) \
+     && [ "$(git rev-parse HEAD)" = "$origin_main" ]; then
     ok source "main matches origin/main"
   else
     fail source "main differs from origin/main → git pull --ff-only / git push"
@@ -264,6 +271,12 @@ check_source() {
   fi
 }
 
+# A crates.io token where cargo (and release.sh's preflight) reads one.
+cargo_credentials() {
+  [ -n "${CARGO_REGISTRY_TOKEN:-}" ] || [ -s "${CARGO_HOME:-$HOME/.cargo}/credentials.toml" ] \
+    || [ -s "${CARGO_HOME:-$HOME/.cargo}/credentials" ]
+}
+
 # Crates that crates.io has never seen. Trusted publishing cannot create a
 # crate, so those need a token from this machine.
 NEW_CRATES=""
@@ -280,7 +293,7 @@ check_crates() {
   done
   if [ -z "$NEW_CRATES" ]; then
     ok crates.io "every crate exists; release.yml publishes through OIDC"
-  elif [ -n "${CARGO_REGISTRY_TOKEN:-}" ] || [ -s "${CARGO_HOME:-$HOME/.cargo}/credentials.toml" ]; then
+  elif cargo_credentials; then
     warn crates.io "new on crates.io:$NEW_CRATES — the first publish goes from here (--local-publish-crates, token found); add its trusted publisher afterwards"
   else
     fail crates.io "new on crates.io:$NEW_CRATES and no token → cargo login (a crates.io token with publish-new)"
@@ -297,14 +310,22 @@ check_npm() {
   else fail npm "not on npm:$bad → the first publish needs npm login, then a trusted publisher"; fi
 }
 
+# A project PyPI has never seen 404s until its first upload, even with the
+# pending trusted publisher that upload needs, and only its owner's account
+# can read that: a warning to confirm, not a failure.
 check_pypi() {
-  local p code bad=""
+  local p code bad="" new=""
   for p in $(pypi_packages); do
     code=$(http_status "$PYPI_JSON/$p/json")
-    [ "$code" = 200 ] || bad="$bad $p($code)"
+    case "$code" in
+      200) ;;
+      404) new="$new $p" ;;
+      *) bad="$bad $p($code)" ;;
+    esac
   done
-  if [ -z "$bad" ]; then ok pypi "jubarte-docx jubarte-redlines exist; release.yml publishes through OIDC"
-  else fail pypi "not on PyPI:$bad → add a pending trusted publisher on pypi.org first"; fi
+  if [ -n "$bad" ]; then fail pypi "cannot ask PyPI about:$bad"
+  elif [ -n "$new" ]; then warn pypi "new on PyPI:$new — release.yml creates it only through a pending trusted publisher; confirm one at https://pypi.org/manage/account/publishing/"
+  else ok pypi "jubarte-docx jubarte-redlines exist; release.yml publishes through OIDC"; fi
 }
 
 check_github_settings() {
@@ -315,7 +336,7 @@ check_github_settings() {
   else
     fail github "$UPSTREAM has no 'release' environment → create it (Settings → Environments)"
   fi
-  if ls keys/*.pub >/dev/null 2>&1 && ! printf '%s\n' "$envs" | grep -x signing >/dev/null; then
+  if ls "$SIGNING_KEYS"/*.pub >/dev/null 2>&1 && ! printf '%s\n' "$envs" | grep -x signing >/dev/null; then
     fail signing "keys/ holds a public key but $UPSTREAM has no 'signing' environment → docs/SELF_UPDATE.md, Signed releases"
   fi
   # #332: only a maintainer may push a v* tag, and only a v* tag may deploy
@@ -380,15 +401,7 @@ check_app() {
       fail app "$APP_REPO's CHANGELOG.md needs a ## [$2] section naming the jubarte-redlines $2 engine (release.sh step 0 runs the app's preflight)"
     fi
   fi
-  if [ -s "$ASC_CONFIG" ]; then
-    local key
-    key=$(jq -r '.key_path // empty' "$ASC_CONFIG" 2>/dev/null || true)
-    key=${key/#\~/$HOME}
-    if [ -n "$key" ] && [ -s "$key" ]; then ok app-store "App Store Connect API key ($ASC_CONFIG)"
-    else fail app-store "$ASC_CONFIG names no readable key_path"; fi
-  else
-    fail app-store "no $ASC_CONFIG ({\"key_path\",\"issuer_id\",\"key_id\"}) → MAC_APP_STORE_RELEASE.md, One-time setup"
-  fi
+  check_asc_config
   local ids
   ids=$(security find-identity -v 2>/dev/null || true)
   if printf '%s\n' "$ids" | grep "Apple Distribution: Jandira Technologies" >/dev/null; then ok app-store "Apple Distribution certificate"
@@ -415,6 +428,24 @@ check_app() {
   else
     fail app-store "no provisioning profiles in $app/src-tauri (embedded + finder) → download them from developer.apple.com"
   fi
+}
+
+# The App Store Connect key record the upload reads: a readable key_path,
+# and key_id and issuer_id as non-empty strings.
+check_asc_config() {
+  if [ ! -s "$ASC_CONFIG" ]; then
+    fail app-store "no $ASC_CONFIG ({\"key_path\",\"issuer_id\",\"key_id\"}) → MAC_APP_STORE_RELEASE.md, One-time setup"
+    return
+  fi
+  local key f missing=""
+  key=$(jq -r '.key_path // empty' "$ASC_CONFIG" 2>/dev/null || true)
+  key=${key/#\~/$HOME}
+  [ -n "$key" ] && [ -s "$key" ] || missing="$missing key_path(readable)"
+  for f in key_id issuer_id; do
+    jq -e --arg f "$f" '.[$f] | type == "string" and . != ""' "$ASC_CONFIG" >/dev/null 2>&1 || missing="$missing $f"
+  done
+  if [ -z "$missing" ]; then ok app-store "App Store Connect API key ($ASC_CONFIG)"
+  else fail app-store "$ASC_CONFIG lacks:$missing"; fi
 }
 
 # The app checkout holding the provisioning profiles: JUBARTE_APP_DIR, else
@@ -473,9 +504,13 @@ setup_mcp() {
   gh release download "$tag" -R modelcontextprotocol/registry -p mcp-publisher_linux_amd64.tar.gz -D "$tmp"
   sha=$(shasum -a 256 "$tmp/mcp-publisher_linux_amd64.tar.gz" | cut -d' ' -f1)
   rm -rf "$tmp"
+  # The version goes first and comes back last: a run stopped between the
+  # writes leaves it unset, which readiness reports, never a new version
+  # beside the old digest.
+  gh variable delete MCP_PUBLISHER_VERSION -R "$UPSTREAM" >/dev/null 2>&1 || true
   gh variable set MCP_REGISTRY_NAMESPACE -R "$UPSTREAM" --body "io.github.${UPSTREAM%%/*}"
-  gh variable set MCP_PUBLISHER_VERSION -R "$UPSTREAM" --body "$tag"
   gh variable set MCP_PUBLISHER_SHA256 -R "$UPSTREAM" --body "$sha"
+  gh variable set MCP_PUBLISHER_VERSION -R "$UPSTREAM" --body "$tag"
   step "MCP Registry: namespace io.github.${UPSTREAM%%/*}, mcp-publisher $tag ($sha)"
 }
 
@@ -560,12 +595,17 @@ sync_upstream() {
   up=$(git ls-remote "$UPSTREAM_URL" refs/heads/main | cut -f1)
   if [ "$up" = "$head" ]; then step "$UPSTREAM main is already $head"; return; fi
   git merge-base --is-ancestor "$up" "$head" || die "$UPSTREAM main is not an ancestor of main; merge it first"
-  # A direct fast-forward first. Where a ruleset refuses it, the commits go
-  # up as a branch and a pull request merges them (push_main.sh's way).
-  if git push -q "$UPSTREAM_URL" "$head:refs/heads/main" 2>/dev/null; then
+  # A direct fast-forward first. Where a ruleset or branch protection
+  # refuses it (GH013, GH006), the commits go up as a branch and a pull
+  # request merges them (push_main.sh's way). Any other refusal (auth, the
+  # network, a race) stops here with git's own words.
+  local err
+  if err=$(git push -q "$UPSTREAM_URL" "$head:refs/heads/main" 2>&1); then
     step "$UPSTREAM main fast-forwarded to $head"
     return
   fi
+  printf '%s\n' "$err" | grep -qE 'GH013|GH006|[Rr]ule violations|[Pp]rotected branch' \
+    || die "pushing main to $UPSTREAM failed: $err"
   local branch="sync/main-${head:0:12}"
   git push -q --force "$UPSTREAM_URL" "$head:refs/heads/$branch"
   gh pr view "$branch" -R "$UPSTREAM" --json state -q .state 2>/dev/null | grep -x OPEN >/dev/null \
@@ -581,10 +621,25 @@ sync_upstream() {
 }
 
 # A fresh clone of the upstream, with the corpus submodule and the app beside
-# it. A clone that already exists (a resumed release) is reused.
+# it. A clone that already exists (a resumed release) is reused, but only by
+# its own mode: a live tree's origin is the upstream, a rehearsal's is its
+# own bare origin.git (or this checkout, before that was set). A rehearsal
+# tree is reset to start clean, since its dry run leaves the bump behind.
 release_tree() {
-  local work=$1 tree="$1/jubarte" src=${2:-$UPSTREAM_URL}
+  local work=$1 tree="$1/jubarte" src=${2:-$UPSTREAM_URL} origin
+  if [ -d "$tree/.git" ]; then
+    origin=$(git -C "$tree" remote get-url origin 2>/dev/null || true)
+    if [ "$src" = "$UPSTREAM_URL" ]; then
+      [ "$origin" = "$UPSTREAM_URL" ] \
+        || die "$tree's origin is $origin, not $UPSTREAM_URL (a rehearsal's tree?); move it aside, then rerun"
+    else
+      [ "$origin" = "$work/origin.git" ] || [ "$origin" = "$src" ] \
+        || die "$tree's origin is $origin, not this rehearsal's (a live release's tree?); use another JUBARTE_RELEASE_WORK"
+    fi
+  fi
   if [ -d "$tree/.git" ] && [ "$src" != "$UPSTREAM_URL" ]; then
+    git -C "$tree" reset -q --hard
+    git -C "$tree" clean -fdq
     git -C "$tree" fetch -q "$src" HEAD
   elif [ -d "$tree/.git" ]; then
     git -C "$tree" fetch -q origin main
@@ -627,6 +682,28 @@ release_tree() {
   step "release tree $tree at $(git -C "$tree" rev-parse --short HEAD)"
 }
 
+# The release tree must hold the tree readiness checked (HEAD of this
+# checkout): a commit pushed upstream between the sync and the clone, or an
+# upstream --skip-upstream-sync left elsewhere, stops the release. Trees,
+# not commits, so the pull-request merge of sync_upstream passes.
+check_release_tree() {
+  local tree=$1 head=$2 want got
+  want=$(git -C "$tree" rev-parse -q --verify "$head^{tree}" 2>/dev/null || true)
+  got=$(git -C "$tree" rev-parse "HEAD^{tree}")
+  [ -n "$want" ] && [ "$want" = "$got" ] \
+    || die "the release tree ($tree, $(git -C "$tree" rev-parse --short HEAD)) is not the commit readiness checked ($head); review upstream main's new commits, then rerun"
+}
+
+# The work folder of a release or a rehearsal, as an absolute path: the
+# rehearsal's origin URL and release.sh's JUBARTE_APP_DIR are read from
+# inside the clone.
+work_dir() {
+  local ver=$1 kind=$2 w
+  w=${JUBARTE_RELEASE_WORK:-$ROOT/.scratch/$kind-v$ver}
+  case "$w" in /*) ;; *) w="$ROOT/$w" ;; esac
+  printf '%s\n' "$w"
+}
+
 # release.sh's Python scripts need 3.12 (tomllib; ruff.toml's floor), but
 # the Mac's own python3 is older. The release runs with uv's 3.12 first on
 # PATH as python3.
@@ -663,13 +740,32 @@ run_release() {
 
 asc_field() { jq -r ".$1" "$ASC_CONFIG"; }
 
+# The state of $ver's newest build in App Store Connect (VALID, PROCESSING,
+# INVALID, FAILED), empty when it has none. asc-build-status.sh prints a
+# header, then one row per build, newest first: VERSION PROCESSING UPLOADED
+# EXPIRED. The version is matched as its whole column, not a substring.
+asc_build_state() {
+  local ver=$1 tree=$2
+  (cd "$tree/jubarte-app" && scripts/asc-build-status.sh 2>/dev/null || true) \
+    | awk -v v="$ver" '$1 == v { print $2; exit }'
+}
+
 app_store() {
-  local ver=$1 tree=$2 build pkg
+  local ver=$1 tree=$2 build pkg pr
   build=${JUBARTE_APP_BUILD:-$HOME/Library/Caches/jubarte-release/app-v$ver}
   pkg="$build/engine/jubarte-app/dist/Jubarte.pkg"
   if [ -f "$pkg" ]; then
     step "reusing the built pkg $pkg"
   else
+    # The app compiles its release/vVER branch's facts in, so that pull
+    # request (release.sh step 13) merges before any build, and the build
+    # clones the app checkout's main with the merge in it.
+    pr=$(gh pr view "release/v$ver" -R "$APP_REPO" --json state -q .state 2>/dev/null || true)
+    case "$pr" in
+      ""|MERGED) ;;
+      *) die "$APP_REPO's release/v$ver pull request is $pr: merge it once its checks pass (gh pr merge release/v$ver -R $APP_REPO --merge), then rerun" ;;
+    esac
+    git -C "$tree/jubarte-app" pull -q --ff-only
     mkdir -p "$(dirname "$build")"
     (cd "$tree/jubarte-app" && ENGINE_SRC="$UPSTREAM_URL" APP_SRC="$tree/jubarte-app" \
       scripts/build-release-app.sh "v$ver" "$build")
@@ -678,41 +774,59 @@ app_store() {
   local key_id issuer
   key_id=$(asc_field key_id)
   issuer=$(asc_field issuer_id)
-  if (cd "$tree/jubarte-app" && scripts/asc-build-status.sh 2>/dev/null) | grep -F "$ver" >/dev/null; then
-    step "App Store Connect already holds a $ver build; no second upload"
+  local state
+  state=$(asc_build_state "$ver" "$tree")
+  if [ -n "$state" ]; then
+    step "App Store Connect already holds a $ver build ($state); no second upload"
   else
     xcrun altool --upload-app -f "$pkg" -t macos --apiKey "$key_id" --apiIssuer "$issuer"
   fi
   local status=""
   for _ in $(seq 1 60); do
-    status=$(cd "$tree/jubarte-app" && scripts/asc-build-status.sh 2>/dev/null | grep -F "$ver" | head -1 || true)
-    # INVALID before VALID: the one contains the other.
+    status=$(asc_build_state "$ver" "$tree")
     case "$status" in
-      *INVALID*|*FAILED*) die "App Store Connect refused the $ver build: $status" ;;
-      *VALID*) break ;;
+      INVALID|FAILED) die "App Store Connect refused the $ver build: $status" ;;
+      VALID) break ;;
     esac
     sleep "${PUBLISH_POLL_SECONDS:-30}"
   done
-  case "$status" in *INVALID*|*FAILED*|"") die "the $ver build is not VALID after 30 minutes; rerun to resume" ;; *VALID*) ;; *) die "the $ver build is not VALID after 30 minutes; rerun to resume" ;; esac
+  [ "$status" = VALID ] || die "the $ver build is not VALID after 30 minutes; rerun to resume"
   (cd "$tree/jubarte-app" && uv run --with cryptography python3 scripts/asc-new-version.py "$ver" --apply)
 }
 
 follow_upstream() {
   git fetch -q "$UPSTREAM_URL" main
   if git merge-base --is-ancestor HEAD FETCH_HEAD; then
-    git merge -q --ff-only FETCH_HEAD && git push -q origin HEAD:main
+    git merge -q --ff-only FETCH_HEAD \
+      || die "cannot fast-forward this main to $UPSTREAM main (an untracked file in the way?); merge it by hand"
+    git push -q origin HEAD:main
     step "this main and origin follow $UPSTREAM main ($(git rev-parse --short HEAD))"
   else
     step "this main has moved on since the release; merge $UPSTREAM main by hand"
   fi
 }
 
+# A resumed release: release.sh already pushed this version's commits and
+# tag upstream (then a later step stopped), so upstream main is ahead of
+# this main. Where v$ver is tagged upstream and this main is clean, on main
+# and an ancestor of upstream main, it follows upstream first; readiness
+# then checks that state. Anything else is left to readiness to report.
+resume_upstream() {
+  local ver=$1
+  git ls-remote --tags "$UPSTREAM_URL" "refs/tags/v$ver" 2>/dev/null | grep . >/dev/null || return 0
+  [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || return 0
+  [ -z "$(git status --porcelain --untracked-files=no)" ] || return 0
+  say "Resuming v$ver (tagged on $UPSTREAM)"
+  follow_upstream
+}
+
 release() {
   local ver=$1 skip_app=$2 skip_sync=$3
   shift 3
-  local work file
-  work=${JUBARTE_RELEASE_WORK:-$ROOT/.scratch/release-v$ver}
+  local work file head
+  work=$(work_dir "$ver" release)
   file=$(notes_file "$ver")
+  [ "$skip_sync" = 1 ] || resume_upstream "$ver"
   readiness "$ver" "$skip_app" || die "readiness failed; fix every FAIL above, then rerun"
   say "Changelog"
   if ! grep -q "^## \[$ver\]" CHANGELOG.md; then
@@ -723,10 +837,12 @@ release() {
   else
     step "## [$ver] is in place"
   fi
+  head=$(git rev-parse HEAD)
   say "Upstream"
   if [ "$skip_sync" = 1 ]; then step "skipped (--skip-upstream-sync)"; else sync_upstream; fi
   say "Release tree"
   release_tree "$work"
+  check_release_tree "$work/jubarte" "$head"
   say "release.sh $ver"
   run_release "$ver" "$work/jubarte" "$file" "$@"
   if [ "$skip_app" = 1 ]; then
@@ -746,7 +862,7 @@ rehearse() {
   local ver=$1
   shift
   local work file
-  work=${JUBARTE_RELEASE_WORK:-$ROOT/.scratch/rehearse-v$ver}
+  work=$(work_dir "$ver" rehearse)
   file=$(notes_file "$ver")
   readiness "$ver" 0 || step "readiness has FAILs (above); a rehearsal goes on, a release would stop here"
   say "Upstream — not synced in a rehearsal"
@@ -758,7 +874,8 @@ rehearse() {
   # so the dry run shows what else would stop: the engine's dated section
   # (the release promotes [Unreleased]) and the app's section on this engine.
   (cd "$work/jubarte" && promote_changelog "$ver" >/dev/null \
-    && git commit -q -m "docs(changelog): $ver (rehearsal)" -- CHANGELOG.md && git push -q origin main)
+    && git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -q -m "docs(changelog): $ver (rehearsal)" -- CHANGELOG.md \
+    && git push -q origin main)
   if [ -f "$work/jubarte/jubarte-app/CHANGELOG.md" ] \
      && ! grep -q "^## \[$ver\]" "$work/jubarte/jubarte-app/CHANGELOG.md"; then
     (cd "$work/jubarte/jubarte-app" \
@@ -811,6 +928,15 @@ main() {
     rehearse) [ -n "$ver" ] || usage 2; rehearse "$ver" ${pass[@]+"${pass[@]}"} ;;
     release)
       [ -n "$ver" ] || usage 2
+      # release.sh --dry-run exits 0 having published nothing; the App Store
+      # step after it would still run for real.
+      local a
+      for a in ${pass[@]+"${pass[@]}"}; do
+        [ "$a" != --dry-run ] || die "--dry-run is not a release: scripts/publish.sh --rehearse $ver"
+      done
+      # release.sh reads and publishes jandira-tech/jubarte alone.
+      [ "$UPSTREAM" = jandira-tech/jubarte ] && [ "$UPSTREAM_URL" = https://github.com/jandira-tech/jubarte.git ] \
+        || die "a release goes to jandira-tech/jubarte, the repository release.sh publishes; unset JUBARTE_UPSTREAM and JUBARTE_UPSTREAM_URL"
       release "$ver" "$skip_app" "$skip_sync" ${pass[@]+"${pass[@]}"} ;;
   esac
 }

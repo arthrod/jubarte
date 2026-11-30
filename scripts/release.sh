@@ -929,7 +929,8 @@ gh auth status >/dev/null 2>&1 || die "gh not authenticated — run \`gh auth lo
 # release.yml publishes the registries through OIDC; tokens are asked for
 # only when this machine publishes instead.
 if [ "$LOCAL_PUBLISH" = 1 ] || [ "$LOCAL_CRATES" = 1 ]; then
-  [ -s "$HOME/.cargo/credentials.toml" ] || [ -s "$HOME/.cargo/credentials" ] \
+  # Where cargo reads them, and scripts/publish.sh's readiness too.
+  [ -s "${CARGO_HOME:-$HOME/.cargo}/credentials.toml" ] || [ -s "${CARGO_HOME:-$HOME/.cargo}/credentials" ] \
     || [ -n "${CARGO_REGISTRY_TOKEN:-}" ] \
     || die "no crates.io credentials — run \`cargo login\`"
 fi
