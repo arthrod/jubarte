@@ -3484,6 +3484,22 @@ fn wrapped_children(dom: &Dom, parent: NodeId, name: &XName) -> Vec<NodeId> {
     children
 }
 
+/// A `w:gridCol`'s width in twips. `w:w` is optional (`CT_TblGridCol`), and
+/// Word reads an absent one as 0; a universal measure (`1in`, `2.54cm`,
+/// `ST_TwipsMeasure`) is its twips; a value that is neither counts as 0 too,
+/// never a panic (#146, #176).
+fn grid_col_width(dom: &Dom, grid_col: NodeId) -> i64 {
+    let Some(value) = dom.attribute(grid_col, &W::w()) else {
+        return 0;
+    };
+    value
+        .trim()
+        .parse::<i64>()
+        .ok()
+        .or_else(|| crate::util::universal_measure_twips(value).map(|t| t.round() as i64))
+        .unwrap_or(0)
+}
+
 /// A.8 — `FixWidths` (:1484): clone the table and rewrite each `w:tcW`'s
 /// `w:w` to the sum of the grid columns its cell spans (per the ORIGINAL
 /// table's `tblGrid`). FAITHFUL: cells without a `tcW` do not advance the
@@ -3493,11 +3509,7 @@ fn fix_widths(dom: &mut Dom, tbl: NodeId) -> NodeId {
         .elements(tbl, Some(&W::tbl_grid()))
         .into_iter()
         .flat_map(|g| dom.elements(g, Some(&W::grid_col())))
-        .map(|gc| {
-            dom.attribute(gc, &W::w())
-                .and_then(|v| v.parse().ok())
-                .expect("gridCol w:w must be an integer (C# casts)")
-        })
+        .map(|gc| grid_col_width(dom, gc))
         .collect();
     let new_tbl = dom.clone_subtree(tbl);
     for tr in wrapped_children(dom, new_tbl, &W::tr()) {
@@ -3722,11 +3734,7 @@ fn merge_adjacent_tables(dom: &mut Dom, node: NodeId, mode: TableMerge) -> NodeI
             let mut sum = 0i64;
             for g in dom.elements(tbl, Some(&W::tbl_grid())) {
                 for gc in dom.elements(g, Some(&W::grid_col())) {
-                    let v: i64 = dom
-                        .attribute(gc, &W::w())
-                        .and_then(|v| v.parse().ok())
-                        .expect("gridCol w:w must be an integer (C# casts)");
-                    sum += v;
+                    sum = sum.saturating_add(grid_col_width(dom, gc));
                     rolled.push(sum);
                 }
             }
@@ -4836,6 +4844,41 @@ mod revision_boundary_coverage_tests {
             1
         );
         assert_eq!(dom.value(result), "ABCDseparatorcleanclean");
+    }
+
+    // #146, #176: `w:w` is optional on `CT_TblGridCol`, and real documents
+    // write `<w:gridCol/>`. An absent width counts as 0 (Word's reading); a
+    // universal measure (`ST_TwipsMeasure`) counts as its twips. Neither panics.
+    #[test]
+    fn a_grid_column_without_a_width_counts_as_zero_and_never_panics() {
+        let a = table(
+            "",
+            &[1000, 2000],
+            "<w:trPr><w:ins w:id='7'/></w:trPr>",
+            &(cell("A", "<w:tcW w:w='9'/>") + &cell("B", "<w:tcW w:w='8'/>")),
+        )
+        .replacen("<w:gridCol w:w='2000'/>", "<w:gridCol/>", 1);
+        let b = table(
+            "",
+            &[1500, 1500],
+            "",
+            &(cell("C", "<w:tcW w:w='7'/>") + &cell("D", "<w:tcW w:w='6'/>")),
+        )
+        .replacen("<w:gridCol w:w='1500'/>", "<w:gridCol w:w='1in'/>", 1);
+        let (mut dom, root) = parse(&(a + &b));
+        let result = merge_adjacent_tables_transform(&mut dom, root);
+        let merged = dom.elements(result, Some(&W::tbl()))[0];
+        // Cumulative widths: A 1000, 1000 (the bare column); B 1440, 2940.
+        assert_eq!(widths(&dom, merged), ["1000", "440", "1500"]);
+        assert_eq!(dom.value(result), "ABCD");
+        let source = dom.elements(root, Some(&W::tbl()))[0];
+        let fixed = fix_widths(&mut dom, source);
+        let row = dom.element(fixed, &W::tr()).unwrap();
+        let first = dom.elements(row, Some(&W::tc()))[0];
+        let width = dom
+            .element(dom.element(first, &W::tc_pr()).unwrap(), &W::tc_w())
+            .and_then(|w| dom.attribute(w, &W::w()));
+        assert_eq!(width, Some("1000"));
     }
 
     #[test]
