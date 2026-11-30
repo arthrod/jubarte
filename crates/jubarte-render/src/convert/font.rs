@@ -2726,9 +2726,17 @@ pub(crate) fn installed_family_faces(family: &str) -> Vec<((bool, bool), Vec<u8>
 
 /// `family`'s faces from the system, Word and cloud-font folders and
 /// jubarte's own, with the folders the search listed.
-/// macOS's own font folders and Word for Mac's, where a family is looked
-/// for by its file name.
+/// The machine's font folders, where a family is looked for by its file
+/// name: macOS's own and Word for Mac's, or on Linux every folder under
+/// the system's and the user's font roots (`/usr/share/fonts` keeps its
+/// faces in nested folders such as `truetype/liberation2`). Read once per
+/// process on Linux.
 fn system_font_dirs() -> Vec<PathBuf> {
+    if cfg!(target_os = "linux") {
+        static DIRS: LazyLock<Vec<PathBuf>> =
+            LazyLock::new(|| nested_font_dirs(&linux_font_roots()));
+        return DIRS.clone();
+    }
     [
         "/System/Library/Fonts/Supplemental",
         "/Library/Fonts",
@@ -2739,6 +2747,58 @@ fn system_font_dirs() -> Vec<PathBuf> {
     .into_iter()
     .map(PathBuf::from)
     .collect()
+}
+
+/// Linux's font roots, as fontconfig's default configuration lists them:
+/// the system's, then the user's (`$XDG_DATA_HOME/fonts`, else
+/// `~/.local/share/fonts`, and the older `~/.fonts`).
+fn linux_font_roots() -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from);
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
+    let mut roots = vec![
+        PathBuf::from("/usr/share/fonts"),
+        PathBuf::from("/usr/local/share/fonts"),
+    ];
+    roots.extend(data.map(|d| d.join("fonts")));
+    roots.extend(home.map(|h| h.join(".fonts")));
+    roots
+}
+
+/// `roots`, then every folder under them, breadth first and sorted within
+/// each folder. Symbolic links are not followed, and the walk stops at 8
+/// levels and 4096 folders, so a deep or looping tree stays bounded.
+pub(crate) fn nested_font_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
+    const MAX_DEPTH: usize = 8;
+    const MAX_DIRS: usize = 4096;
+    let mut dirs: Vec<PathBuf> = roots.to_vec();
+    let mut level: Vec<PathBuf> = roots.to_vec();
+    for _ in 0..MAX_DEPTH {
+        let mut next = Vec::new();
+        for dir in &level {
+            let Ok(entries) = fs::read_dir(dir) else {
+                continue;
+            };
+            let mut children: Vec<PathBuf> = entries
+                .flatten()
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                .map(|e| e.path())
+                .collect();
+            children.sort();
+            next.extend(children);
+        }
+        next.truncate(MAX_DIRS.saturating_sub(dirs.len()));
+        if next.is_empty() {
+            break;
+        }
+        dirs.extend(next.iter().cloned());
+        level = next;
+    }
+    dirs
 }
 
 /// Word for Mac's cloud-font cache, where Office 365 keeps the families
@@ -3325,13 +3385,17 @@ fn face_family_names(face: &ttf_parser::Face<'_>, id: u16) -> Vec<String> {
 /// typographic ID 16 (Yu Gothic Medium is ID 1 "Yu Gothic Medium"). A name
 /// no face carries (FangSong_GB2312) takes the group's first face.
 fn cjk_family_faces(family: &str, stems: &[&str]) -> Vec<((bool, bool), Vec<u8>)> {
+    // The user folder is part of the answer: another `$JUBARTE_FONT_DIR`
+    // is another search.
+    let user = user_font_dir_in_scope();
     let key = format!(
-        "east-asian\u{1f}{family}\u{1f}{}\u{1f}{}",
+        "east-asian\u{1f}{family}\u{1f}{}\u{1f}{}\u{1f}{}",
         stems.join(","),
+        user.as_deref().unwrap_or(Path::new("")).display(),
         scope_tag()
     );
     indexed_faces(&FONT_INDEX, &key, || {
-        (scan_cjk_family_faces(family, stems), cjk_dirs())
+        (scan_cjk_family_faces(family, stems), cjk_search_dirs())
     })
 }
 
@@ -3353,6 +3417,14 @@ pub(crate) fn cjk_dirs() -> Vec<PathBuf> {
         .map(PathBuf::from)
         .chain(windows_font_dirs())
         .collect()
+}
+
+/// Every folder an East Asian family is looked for in: [`cjk_dirs`], then
+/// jubarte's own folder when the scope searches it.
+pub(crate) fn cjk_search_dirs() -> Vec<PathBuf> {
+    let mut dirs = cjk_dirs();
+    dirs.extend(user_font_dir_in_scope());
+    dirs
 }
 
 /// Windows' font folders: the system's and the per-user one fonts
@@ -3394,7 +3466,7 @@ fn scan_cjk_family_faces(family: &str, stems: &[&str]) -> SourcedFaces {
     scan_cjk_family_faces_with(
         family,
         stems,
-        &cjk_dirs(),
+        &cjk_search_dirs(),
         &|dir| {
             fs::read_dir(dir)
                 .ok()
@@ -3715,6 +3787,11 @@ fn sourced(picked: Vec<((bool, bool), SourcedBytes)>) -> SourcedFaces {
 /// Call before serving confined requests; in-memory font caching stays enabled.
 pub fn disable_font_index_writes() {
     FONT_INDEX_WRITES_DISABLED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether [`disable_font_index_writes`] has run in this process.
+pub fn font_index_writes_disabled() -> bool {
+    FONT_INDEX_WRITES_DISABLED.load(std::sync::atomic::Ordering::SeqCst)
 }
 static FONT_INDEX_WRITES_DISABLED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);

@@ -379,6 +379,28 @@ fn mcp_protocol_resolve_root_refusal_kinds() {
     }
 }
 
+// Review of #327 (CodeRabbit): a session that fails to open its root
+// changes nothing for the rest of the process; font-index writes stay on.
+#[cfg(unix)]
+#[test]
+fn mcp_protocol_failed_startup_keeps_font_index_writes() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    // Mode 000: the root resolves, but `Root::open` cannot open it.
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = std::fs::read_dir(root.path()).is_err();
+    let options = jubarte::mcp::ServeOptions {
+        root: root.path().to_path_buf(),
+    };
+    let served = jubarte::mcp::serve_stdio(&options);
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    // A process that ignores directory modes (root) cannot run this case.
+    if unreadable {
+        assert!(served.is_err());
+        assert!(!jubarte::convert::font_index_writes_disabled());
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn mcp_protocol_resolve_root_symlink_and_loop() {

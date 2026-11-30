@@ -4105,13 +4105,16 @@ pub fn wants_json(argv: &[String]) -> bool {
 /// Whether a command line (without the program name) names the `mcp`
 /// subcommand, past any global option before it (`-q mcp`, `--json mcp`).
 /// stdout is the protocol channel there, so no error line may reach it.
+/// A build without the `mcp` feature has no such command: there `mcp` is
+/// an unknown word, and its usage error keeps its JSON line.
 pub fn routes_to_mcp(argv: &[String]) -> bool {
     let tokens: Vec<&str> = argv
         .iter()
         .map(String::as_str)
         .take_while(|a| *a != "--")
         .collect();
-    first_positional(&top_level_command(), &tokens).as_deref() == Some("mcp")
+    cfg!(feature = "mcp")
+        && first_positional(&top_level_command(), &tokens).as_deref() == Some("mcp")
 }
 
 /// `{"error":{"code":…,"message":…,"usage":…}}` and a newline: the line an

@@ -42,7 +42,8 @@ pub fn allocate_hex8(used: &mut HashSet<String>, seed: u32) -> String {
 }
 
 /// Every `paraId="XXXXXXXX"` value in the package's XML parts other than
-/// `skip`, uppercased: Word wants paraIds unique across the document.
+/// `skip`, uppercased, however the attribute is quoted and spaced: Word
+/// wants paraIds unique across the document.
 pub fn package_para_ids(pkg: &PartFs, skip: &str) -> HashSet<String> {
     let mut used = HashSet::new();
     for name in pkg.parts() {
@@ -59,9 +60,10 @@ pub fn package_para_ids(pkg: &PartFs, skip: &str) -> HashSet<String> {
             continue;
         };
         let mut rest = xml.as_str();
-        while let Some(at) = rest.find("paraId=\"") {
-            rest = &rest[at + 8..];
-            if let Some(value) = rest.get(..8)
+        while let Some(at) = rest.find("paraId") {
+            rest = &rest[at + "paraId".len()..];
+            if let Some(value) = attribute_value(rest)
+                && let Some(value) = value.get(..8)
                 && is_hex8(value)
             {
                 used.insert(value.to_ascii_uppercase());
@@ -69,6 +71,17 @@ pub fn package_para_ids(pkg: &PartFs, skip: &str) -> HashSet<String> {
         }
     }
     used
+}
+
+/// The value of the attribute whose name `rest` follows: XML allows
+/// whitespace around `=` and either quote. `None` when `rest` is no
+/// `= "…"` (`paraIdParent`, or text).
+fn attribute_value(rest: &str) -> Option<&str> {
+    const SPACE: [char; 4] = [' ', '\t', '\r', '\n'];
+    rest.trim_start_matches(SPACE)
+        .strip_prefix('=')?
+        .trim_start_matches(SPACE)
+        .strip_prefix(['"', '\''])
 }
 
 /// Declare `prefix` on `root` and list it in `mc:Ignorable`, declaring `mc`
@@ -179,6 +192,31 @@ mod tests {
         );
         let used = package_para_ids(&pkg, "word/document.xml");
         assert!(used.contains("01000000"), "{used:?}");
+    }
+
+    // Review of #327 (CodeRabbit): XML may quote an attribute with `'` and
+    // space its `=`; such a paraId is taken all the same.
+    #[test]
+    fn para_ids_in_any_attribute_spelling_count() {
+        let mut pkg = PartFs::open(include_bytes!(
+            "../../../tests/fixtures/redline/original.docx"
+        ))
+        .unwrap();
+        pkg.set_part(
+            "word/header8.xml",
+            format!(
+                r#"<w:hdr xmlns:w="{}" xmlns:w14="{}"><w:p w14:paraId='0100000A'/><w:p w14:paraId = "0100000b"/><w:p w14:paraId	=
+'0100000C'/><w:p w14:paraIdParent="0100000D"/></w:hdr>"#,
+                W::URI,
+                W14::URI
+            )
+            .into_bytes(),
+        );
+        let used = package_para_ids(&pkg, "word/document.xml");
+        for id in ["0100000A", "0100000B", "0100000C"] {
+            assert!(used.contains(id), "{id}: {used:?}");
+        }
+        assert!(!used.contains("0100000D"), "{used:?}");
     }
 
     #[test]

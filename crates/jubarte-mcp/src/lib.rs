@@ -184,9 +184,13 @@ pub fn resolve_root(path: &Path) -> Result<PathBuf, Error> {
 ///
 /// Only rmcp's transport writes stdout. The caller may report returned failures
 /// to stderr. EOF is successful both during discovery and after initialization.
+///
+/// Once the root and the runtime are ready, the session turns off font-index
+/// writes for the rest of the process
+/// ([`jubarte_render::convert::disable_font_index_writes`]). A startup that
+/// fails leaves them on.
 pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
     let resolved = resolve_root(&opts.root)?;
-    jubarte_render::convert::disable_font_index_writes();
     let root = confinement::Root::open(&resolved).map_err(|error| {
         io::Error::new(
             error.kind(),
@@ -197,6 +201,8 @@ pub fn serve_stdio(opts: &ServeOptions) -> Result<(), Error> {
         .enable_all()
         .thread_stack_size(8 * 1024 * 1024)
         .build()?;
+    // Before the first request, never before startup succeeds.
+    jubarte_render::convert::disable_font_index_writes();
     runtime.block_on(async move {
         let service = match (Server {
             root: Arc::new(root),

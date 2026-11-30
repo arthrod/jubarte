@@ -79,6 +79,18 @@ impl Root {
 
     /// Read regular input bytes without reopening the root by pathname.
     pub fn read(&self, permit: &JobPermit, path: &str) -> Result<Vec<u8>, Error> {
+        self.read_within(permit, path, MAX_INPUT_BYTES)
+    }
+
+    /// [`Self::read`], refusing more than `limit` bytes (at most
+    /// [`MAX_INPUT_BYTES`]) with [`Error::InputTooLarge`].
+    pub fn read_within(
+        &self,
+        permit: &JobPermit,
+        path: &str,
+        limit: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let limit = limit.min(MAX_INPUT_BYTES);
         self.check_permit(permit)?;
         refuse_private_path(path).map_err(Error::Io)?;
         OutputRoot::validate_read_path(Path::new(path)).map_err(Error::Io)?;
@@ -86,10 +98,10 @@ impl Root {
             .output
             .open_regular(Path::new(path))
             .map_err(Error::Io)?;
-        if file.metadata().map_err(Error::Io)?.len() > MAX_INPUT_BYTES {
+        if file.metadata().map_err(Error::Io)?.len() > limit {
             return Err(Error::InputTooLarge);
         }
-        read_bounded(file, MAX_INPUT_BYTES)
+        read_bounded(file, limit)
     }
 
     /// Bounded, iterative, no-follow document discovery under the held root.

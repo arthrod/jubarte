@@ -1752,7 +1752,7 @@ fn compare_documents_impl(
         // #173: where the revised `w:docDefaults` carry no `w:pPrDefault`,
         // the redline's get Word's built-in paragraph defaults; #307: where
         // they carry no `w:rPrDefault`, Word's factory run defaults.
-        materialize_output_paragraph_defaults(&mut out);
+        materialize_output_paragraph_defaults(&mut out, &main1);
     }
 
     // Word-mode repair: Word synthesizes a default numbering definition when

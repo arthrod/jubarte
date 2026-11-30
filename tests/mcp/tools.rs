@@ -1503,3 +1503,91 @@ fn mcp_tools_comments_schema_requires_out_and_author() {
         );
     }
 }
+
+/// `docx` with every `w:author` attribute of `word/document.xml` removed.
+fn without_authors(docx: &[u8]) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    let mut archive = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i).unwrap();
+        let name = file.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        file.read_to_end(&mut data).unwrap();
+        if name == "word/document.xml" {
+            let mut xml = String::from_utf8(data).unwrap();
+            while let Some(at) = xml.find(" w:author=\"") {
+                let end = xml[at + 11..].find('"').unwrap() + at + 12;
+                xml.replace_range(at..end, "");
+            }
+            data = xml.into_bytes();
+        }
+        zip.start_file(name.as_str(), zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&data).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+// Review of #327 (CodeRabbit): a revision without `w:author` lists with no
+// author, and the success schema accepts that listing.
+#[test]
+fn mcp_tools_changes_without_an_author_match_the_schema() {
+    let mut server = fixture();
+    cli(
+        &server,
+        &[
+            "compare",
+            "a.docx",
+            "b.docx",
+            "-o",
+            "tracked.docx",
+            "--datetime",
+            DATE,
+        ],
+    );
+    std::fs::write(
+        server._root.path().join("anonymous.docx"),
+        without_authors(&bytes(&server, "tracked.docx")),
+    )
+    .unwrap();
+    let changes = ok(
+        &mut server,
+        "docx_changes",
+        json!({"file":"anonymous.docx"}),
+    );
+    let changes = changes.as_array().unwrap();
+    assert!(!changes.is_empty());
+    assert!(
+        changes.iter().all(|c| c.get("author").is_none()),
+        "{changes:?}"
+    );
+    server.eof();
+}
+
+// Review of #327 (CodeRabbit): a picture the Markdown writer cannot decode
+// is written as its alt text, and the result says so, as the CLI does.
+#[test]
+fn mcp_tools_markdown_image_fallback_warns() {
+    let mut server = fixture();
+    std::fs::write(server._root.path().join("broken.png"), b"not a picture").unwrap();
+    std::fs::write(
+        server._root.path().join("broken.md"),
+        "![logo](broken.png)\n",
+    )
+    .unwrap();
+    let result = call(
+        &mut server,
+        "docx_convert",
+        json!({"file":"broken.md","out":"broken.docx","to":"docx","datetime":DATE}),
+    );
+    assert_eq!(result["isError"], false, "{result}");
+    let warnings = result["structuredContent"]["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("broken.png")),
+        "{result}"
+    );
+    server.eof();
+}

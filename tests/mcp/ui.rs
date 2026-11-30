@@ -903,6 +903,8 @@ fn mcp_ui_view_schema_describes_path_choice() {
         json!({}),
         json!({"path":"a.docx"}),
         json!({"paths":["a.docx","b.docx","c.docx"]}),
+        json!({"path":"a.docx","pages":[1]}),
+        json!({"paths":["a.docx"],"pages":[1]}),
     ] {
         assert!(schema.is_valid(&args), "{args}");
     }
@@ -911,6 +913,9 @@ fn mcp_ui_view_schema_describes_path_choice() {
         json!({"paths":[]}),
         json!({"paths":["a","b","c","d"]}),
         json!({"path":"a.docx","dpi":96}),
+        // Pages need a document to render (review of #327, CodeRabbit).
+        json!({"pages":[1]}),
+        json!({"path":"","pages":[1]}),
     ] {
         assert!(!schema.is_valid(&args), "schema should refuse {args}");
     }

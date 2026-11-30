@@ -369,13 +369,24 @@ fn the_unavailable_error_names_the_family_its_style_and_the_substitute_to_instal
 /// A one-paragraph document whose only family, `family`, is the font it
 /// embeds (an obfuscated `.odttf` of `ttf`).
 fn docx_embedding(family: &str, ttf: &[u8]) -> Vec<u8> {
+    docx_embedding_with_header(family, ttf, None)
+}
+
+/// [`docx_embedding`] with `header`, the body of a default header part,
+/// when given.
+fn docx_embedding_with_header(family: &str, ttf: &[u8], header: Option<&str>) -> Vec<u8> {
     use std::io::{Cursor, Write};
     let guid = "{00000000-0000-0000-0000-000000000001}";
     let key = font_table::parse_font_key(guid).expect("guid");
     let mut odttf = ttf.to_vec();
     font_table::deobfuscate_font(&mut odttf, &key);
+    let reference = if header.is_some() {
+        r#"<w:headerReference w:type="default" r:id="rIdH"/>"#
+    } else {
+        ""
+    };
     let document = format!(
-        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:eastAsia="{family}" w:cs="{family}"/></w:rPr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:eastAsia="{family}" w:cs="{family}"/></w:rPr><w:t>HELLO</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr></w:body></w:document>"#
+        r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:pPr><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:eastAsia="{family}" w:cs="{family}"/></w:rPr></w:pPr><w:r><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:eastAsia="{family}" w:cs="{family}"/></w:rPr><w:t>HELLO</w:t></w:r></w:p><w:sectPr>{reference}<w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720"/></w:sectPr></w:body></w:document>"#
     );
     let font_table = format!(
         r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:font w:name="{family}"><w:embedRegular r:id="rId1" w:fontKey="{guid}"/></w:font></w:fonts>"#
@@ -402,6 +413,12 @@ fn docx_embedding(family: &str, ttf: &[u8]) -> Vec<u8> {
         ] {
             z.start_file(name, opt).unwrap();
             z.write_all(xml.as_bytes()).unwrap();
+        }
+        if let Some(header) = header {
+            z.start_file("word/_rels/document.xml.rels", opt).unwrap();
+            z.write_all(br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdH" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/></Relationships>"#).unwrap();
+            z.start_file("word/header1.xml", opt).unwrap();
+            z.write_all(header.as_bytes()).unwrap();
         }
         z.start_file("word/fonts/font1.odttf", opt).unwrap();
         z.write_all(&odttf).unwrap();
@@ -433,6 +450,42 @@ fn a_document_that_embeds_its_own_face_renders_without_any_catalogue_face() {
             assert!(pdf.starts_with(b"%PDF"));
         },
     );
+}
+
+// Review of #327 (CodeRabbit): a header's picture-only paragraph and a
+// flat shape run are measured with the catalogue's faces, before the
+// document's own exist. Those measures paint nothing, so a family only the
+// document carries is no missing face there.
+#[test]
+fn a_header_measure_does_not_refuse_a_family_the_document_embeds() {
+    let mark = r#"<w:rPr><w:rFonts w:ascii="Body Face" w:hAnsi="Body Face" w:eastAsia="Body Face" w:cs="Body Face"/></w:rPr>"#;
+    let inline = r#"<wp:inline><wp:extent cx="914400" cy="457200"/><wp:docPr id="1" name="Logo"/></wp:inline>"#;
+    let flat =
+        r#"<wp:inline><wp:extent cx="914400" cy="0"/><wp:docPr id="2" name="Rule"/></wp:inline>"#;
+    for (name, paragraphs) in [
+        (
+            "picture-only paragraph",
+            format!(
+                r#"<w:p><w:pPr>{mark}</w:pPr><w:r>{mark}<w:drawing>{inline}</w:drawing></w:r></w:p>"#
+            ),
+        ),
+        (
+            "flat shape run",
+            format!(
+                r#"<w:p><w:pPr>{mark}</w:pPr><w:r>{mark}<w:t>Title</w:t></w:r><w:r>{mark}<w:drawing>{flat}</w:drawing></w:r></w:p>"#
+            ),
+        ),
+    ] {
+        let header = format!(
+            r#"<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">{paragraphs}</w:hdr>"#
+        );
+        let docx =
+            docx_embedding_with_header("Body Face", FaceId::CarlitoRegular.bytes(), Some(&header));
+        without_any_font(|| {
+            let pdf = docx_to_pdf(&docx).unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(pdf.starts_with(b"%PDF"), "{name}");
+        });
+    }
 }
 
 /// A host with Carlito regular and an italic face under two names.
@@ -539,6 +592,49 @@ fn a_hermetic_scope_lists_no_folder_and_finds_no_installed_face() {
     });
     // The scope ends with it: the machine's folders are listed again.
     assert!(!font::cjk_dirs().is_empty());
+}
+
+// Review of #327 (CodeRabbit): `$JUBARTE_FONT_DIR` answers an East Asian
+// family too, with the machine's folders on or off; a hermetic scope lists
+// nothing.
+#[test]
+fn the_east_asian_search_reads_the_user_folder() {
+    font::with_scope(font::FontScope::USER_ONLY, || {
+        assert_eq!(
+            font::cjk_search_dirs(),
+            font::user_font_dir().into_iter().collect::<Vec<_>>()
+        );
+    });
+    font::with_scope(font::FontScope::HERMETIC, || {
+        assert!(font::cjk_search_dirs().is_empty());
+    });
+    let dirs = font::cjk_search_dirs();
+    assert!(dirs.starts_with(&font::cjk_dirs()));
+    assert_eq!(dirs.last().cloned(), font::user_font_dir());
+}
+
+// Review of #327 (CodeRabbit): Linux keeps its fonts in nested folders
+// (`/usr/share/fonts/truetype/liberation2`); each one is searched.
+#[test]
+fn nested_font_folders_are_listed_under_their_root() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("fonts");
+    let deep = root.join("truetype").join("liberation2");
+    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(root.join("opentype")).unwrap();
+    std::fs::write(deep.join("LiberationSans-Regular.ttf"), b"font").unwrap();
+    let missing = temp.path().join("missing");
+    let dirs = font::nested_font_dirs(&[root.clone(), missing.clone()]);
+    assert_eq!(
+        dirs,
+        [
+            root.clone(),
+            missing,
+            root.join("opentype"),
+            root.join("truetype"),
+            deep
+        ]
+    );
 }
 
 #[test]
