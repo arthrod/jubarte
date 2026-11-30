@@ -91,6 +91,24 @@ class ReleaseArgs(unittest.TestCase):
         self.assertIn(DOCS_FLAG, r.stderr)
 
 
+class NoSourceBuilds(unittest.TestCase):
+    """Sonar shell:S8541: a uv or uvx call that fetches maturin must not
+    build a source distribution, which would run its setup code. maturin
+    ships wheels, so --no-build costs nothing; uv run still builds the
+    project it runs in."""
+
+    def test_every_maturin_fetch_refuses_source_builds(self) -> None:
+        calls = [
+            line.strip()
+            for line in RELEASE_SH.read_text().splitlines()
+            if "maturin==" in line and ("uvx " in line or "uv run " in line)
+        ]
+        self.assertGreaterEqual(len(calls), 4, calls)
+        for call in calls:
+            with self.subTest(call=call):
+                self.assertIn("--no-build ", call)
+
+
 class ResumeDryRuns(unittest.TestCase):
     """A resumed release must not die in step 5 on a registry that already
     holds the version (npm refuses even a dry run over a published version)."""
