@@ -64,7 +64,6 @@
 #   JUBARTE_APP_BUILD     the app build folder, which must lie outside both
 #                         checkouts (default ~/Library/Caches/jubarte-release/app-vVER)
 #   JUBARTE_NOTES         the notes file (default $JUBARTE_RELEASE_WORK/notes.md)
-#   JUBARTE_BENCH_REPO    the neurotic_docx_bench checkout (default: beside this one)
 #   ASC_CONFIG            the App Store Connect key record
 #                         (default ~/.appstoreconnect/jubarte.json)
 set -euo pipefail
@@ -77,9 +76,6 @@ APP_REPO=${JUBARTE_APP_REPO:-arthrod/jubarte-app}
 UPSTREAM_URL=${JUBARTE_UPSTREAM_URL:-https://github.com/$UPSTREAM.git}
 APP_URL=${JUBARTE_APP_URL:-https://github.com/$APP_REPO.git}
 ASC_CONFIG=${ASC_CONFIG:-$HOME/.appstoreconnect/jubarte.json}
-# The neurotic_docx_bench checkout, whose `bench fetch` pins the site's
-# benchmark release (`bench` on PATH wins).
-BENCH_REPO=${JUBARTE_BENCH_REPO:-$(dirname "$ROOT")/neurotic_docx_bench}
 CRATES_IO=${CRATES_IO_API:-https://crates.io/api/v1/crates}
 NPM_REGISTRY=${NPM_REGISTRY:-https://registry.npmjs.org}
 PYPI_JSON=${PYPI_JSON:-https://pypi.org/pypi}
@@ -159,15 +155,6 @@ init_notes() {
 > How the README and the other docs were updated for this release.
 EOF
   step "wrote $file — fill in each section, then: scripts/publish.sh $ver"
-}
-
-# The bench CLI: `bench` on PATH, else the bench checkout's own.
-bench_cmd() {
-  if command -v bench >/dev/null 2>&1; then
-    bench "$@"
-  else
-    uv run -q --project "$BENCH_REPO" bench "$@"
-  fi
 }
 
 # ---- readiness ---------------------------------------------------------------
@@ -319,10 +306,10 @@ check_app() {
   if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then
     fail app-store "the Mac app builds on Apple silicon macOS only"; return
   fi
-  if command -v bench >/dev/null 2>&1 || [ -f "$BENCH_REPO/pyproject.toml" ]; then
-    ok app "the bench CLI (bench fetch pins the site's benchmark release)"
+  if command -v bench >/dev/null 2>&1; then
+    ok app "bench (bench-ops): bench fetch pins the site's benchmark release"
   else
-    fail app "no bench CLI and no $BENCH_REPO → clone neurotic_docx_bench there, or set JUBARTE_BENCH_REPO"
+    fail app "no bench command → uv tool install git+https://github.com/arthrod/bench-ops"
   fi
   if gh repo view "$APP_REPO" --json name >/dev/null 2>&1; then ok app-store "app repository $APP_REPO reachable"
   else fail app-store "cannot read $APP_REPO → gh auth with access to it"; fi
@@ -493,7 +480,7 @@ release_tree() {
   # What the app's preflight asks of its checkout: the site's packages and
   # the pinned benchmark release the site builds from.
   (cd "$tree/jubarte-app/jubarte-site" && pnpm install -s --frozen-lockfile)
-  bench_cmd fetch --repo "$tree/jubarte-app" >/dev/null
+  bench fetch --repo "$tree/jubarte-app" >/dev/null
   step "release tree $tree at $(git -C "$tree" rev-parse --short HEAD)"
 }
 
