@@ -539,6 +539,9 @@ function alignColumns() {
     /** @type {Map<number, HTMLElement[]>} */
     const rows = new Map();
     shown.forEach((pane, i) => {
+      // A column showing its empty or failed state hides its result: that
+      // box measures 0 wherever the card is scrolled, so it takes no part (#318).
+      if (fits[i].closest("[hidden]")) return;
       const row = Math.round(pane.column.getBoundingClientRect().top);
       rows.set(row, [...(rows.get(row) ?? []), fits[i]]);
     });
