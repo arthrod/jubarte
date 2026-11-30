@@ -839,7 +839,7 @@ class BuildPins(unittest.TestCase):
         # Commands, not the comments and the step table that name them.
         code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#") and "|" not in line[:3])
         commands = MATURIN_COMMAND.findall(code)
-        pinned = re.findall(r"\buv(?:x --from| run --with) maturin==(\d+\.\d+\.\d+) maturin\s+(?:sdist|build|publish|develop|upload)\b", code)
+        pinned = re.findall(r"\buv(?:x --no-build --from| run --no-build --with) maturin==(\d+\.\d+\.\d+) maturin\s+(?:sdist|build|publish|develop|upload)\b", code)
         self.assertEqual(len(commands), 4, commands)
         self.assertEqual(len(pinned), len(commands), "a release.sh maturin command names no version")
         self.assertEqual(set(pinned), {version})
