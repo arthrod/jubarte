@@ -10,6 +10,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path, PureWindowsPath
 import re
+import os
 import stat
 import struct
 import sys
@@ -145,11 +146,13 @@ def tree_entries(root: Path) -> list[Entry]:
     if root.is_symlink() or not root.is_dir():
         raise ValueError("root must be a real directory, not a symlink")
     entries: list[Entry] = []
-    to_read: list[tuple[int, Path]] = []
+    # Each text file to read, with the walk's (device, inode) of it.
+    to_read: list[tuple[int, Path, tuple[int, int]]] = []
 
     def visit(folder: Path) -> None:
         for path in sorted(folder.iterdir()):
-            mode = path.lstat().st_mode
+            status = path.lstat()
+            mode = status.st_mode
             name = path.relative_to(root).as_posix()
             if stat.S_ISLNK(mode):
                 raise ValueError(f"symlink refused: {name}")
@@ -157,14 +160,14 @@ def tree_entries(root: Path) -> list[Entry]:
                 entries.append(Entry(name, 0, "directory"))
                 visit(path)
             elif stat.S_ISREG(mode):
-                size = path.stat().st_size
+                size = status.st_size
                 read = name == "SKILL.md" or name.startswith("references/") or name.lower().endswith(".json")
                 # No text file this check reads may pass the protocol ceiling:
                 # refuse it before reading it into memory.
                 if read and size > TEXT_READ_BOUND:
                     raise ValueError(f"{name} too large to check: {size} > {TEXT_READ_BOUND}")
                 if read:
-                    to_read.append((len(entries), path))
+                    to_read.append((len(entries), path, (status.st_dev, status.st_ino)))
                 entries.append(Entry(name, size))
             else:
                 raise ValueError(f"special file refused: {name}")
@@ -175,14 +178,26 @@ def tree_entries(root: Path) -> list[Entry]:
     files = sum(1 for entry in entries if entry.kind == "file")
     if files > 512:
         raise ValueError(f"protocol files: {files} > 512")
-    text = sum(entries[index].size for index, _ in to_read)
+    text = sum(entries[index].size for index, _, _ in to_read)
     if text > TEXT_READ_BOUND:
         raise ValueError(f"text budget: {text} > {TEXT_READ_BOUND}")
     # Second pass: read each text file with one byte to spare, so a file
     # that changed after its stat, larger or smaller, is refused.
-    for index, path in to_read:
+    # The open does not follow a link, and the file it opens must be the one
+    # the walk saw: a path swapped for a symlink or another file after the
+    # walk is refused, never read (review of #315).
+    for index, path, identity in to_read:
         entry = entries[index]
-        with path.open("rb") as handle:
+        try:
+            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0))
+        except OSError as error:
+            if path.is_symlink():
+                raise ValueError(f"symlink refused: {entry.name}") from error
+            raise
+        with os.fdopen(descriptor, "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            if not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != identity:
+                raise ValueError(f"{entry.name} changed while checked: not the file the walk saw")
             content = handle.read(entry.size + 1)
         if len(content) != entry.size:
             raise ValueError(f"{entry.name} changed size while checked: {entry.size} -> {len(content)}+")
