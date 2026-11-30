@@ -594,7 +594,10 @@ rehearse() {
       && printf '## [%s] - %s\n\nRehearsal stand-in: the app on the jubarte-redlines %s engine.\n\n' "$ver" "$(date +%F)" "$ver" > CHANGELOG.rehearsal \
       && awk 'NR == FNR { add = add $0 "\n"; next } !done && /^## \[/ { printf "%s", add; done = 1 } { print }' CHANGELOG.rehearsal CHANGELOG.md > CHANGELOG.tmp \
       && mv CHANGELOG.tmp CHANGELOG.md && rm CHANGELOG.rehearsal \
-      && git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -q -am "rehearsal: $ver section")
+      && git -c user.name=rehearsal -c user.email=rehearsal@localhost commit -q -am "rehearsal: $ver section" \
+      && rm -rf "$work/app-origin.git" && git init -q --bare "$work/app-origin.git" \
+      && git remote set-url origin "$work/app-origin.git" \
+      && git push -q origin "HEAD:$(git rev-parse --abbrev-ref HEAD)" && git fetch -q origin)
     step "rehearsal stand-in: the app's ## [$ver] section (write the real one in $APP_REPO)"
   fi
   # A dry run publishes nothing, so a new crate's token is not needed yet;
