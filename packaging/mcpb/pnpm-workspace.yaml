@@ -2,6 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # tmp 0.0.33 (via external-editor, under mcpb's prompts) has a path
-# traversal (GHSA-ph9p-34f9-6g65); 0.2.6 keeps the tmpNameSync it calls.
+# traversal (GHSA-ph9p-34f9-6g65); 0.2.7 (GHSA-7c78-jf6q-g5cm fixed) keeps the tmpNameSync it calls.
 overrides:
-  tmp: 0.2.6
+  tmp: 0.2.7
