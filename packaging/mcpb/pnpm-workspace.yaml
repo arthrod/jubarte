@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
+# SPDX-License-Identifier: Apache-2.0
+
+# tmp 0.0.33 (via external-editor, under mcpb's prompts) has a path
+# traversal (GHSA-ph9p-34f9-6g65); 0.2.6 keeps the tmpNameSync it calls.
+overrides:
+  tmp: 0.2.6
