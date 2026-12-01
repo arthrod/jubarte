@@ -1,0 +1,38 @@
+{
+  "name": "jubarte",
+  "version": "0.21.0",
+  "description": "Read, edit, compare, validate and render Word .docx files, with tracked-changes redlines.",
+  "author": {
+    "name": "Jandira Technologies, LLC"
+  },
+  "homepage": "https://jubarte.pro",
+  "repository": "https://github.com/jandira-tech/jubarte",
+  "license": "Apache-2.0",
+  "keywords": [
+    "docx",
+    "word",
+    "redline",
+    "mcp"
+  ],
+  "icon": "./icon.svg",
+  "userConfig": {
+    "root": {
+      "type": "directory",
+      "title": "Document folder",
+      "description": "Absolute folder Jubarte may read and write.",
+      "required": true
+    }
+  },
+  "mcpServers": {
+    "jubarte": {
+      "command": "uvx",
+      "args": [
+        "--from",
+        "jubarte-docx[mcp]==0.21.0",
+        "jubarte-mcp",
+        "--root",
+        "${user_config.root}"
+      ]
+    }
+  }
+}

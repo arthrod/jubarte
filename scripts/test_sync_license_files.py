@@ -110,6 +110,7 @@ class SyncLicenseFiles(unittest.TestCase):
         for folder in (
             "jubarte-python/compat",
             "jubarte-python/mcp",
+            "plugins/jubarte",
             "jubarte-python/python/jubarte",
             "jubarte-wasm/npm",
             "jubarte-wasm/cli",

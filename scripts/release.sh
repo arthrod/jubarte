@@ -1552,7 +1552,7 @@ else
       jubarte-wasm/Cargo.lock jubarte-wasm/npm/package.json jubarte-wasm/cli/package.json \
       jubarte-rust-inproc/Cargo.toml jubarte-rust-inproc/Cargo.lock \
       gemini-extension.json .claude-plugin/plugin.json .codex-plugin/plugin.json \
-      .mcp.json server.json Dockerfile packaging/generated scripts/release_skill_checklist.txt \
+      .mcp.json server.json Dockerfile packaging/generated plugins/jubarte scripts/release_skill_checklist.txt \
       skills/jubarte/SKILL.md crates/jubarte-mcp/skill/jubarte/SKILL.md \
       release_info \
       docs/api \

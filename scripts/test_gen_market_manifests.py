@@ -318,3 +318,15 @@ def test_the_dockerfile_runs_this_versions_server_rooted_at_documents():
     text = generate("1.2.3")["Dockerfile"].decode()
     assert 'pip install --no-cache-dir "jubarte-docx[mcp]==1.2.3"' in text
     assert 'ENTRYPOINT ["jubarte-mcp", "--root", "/documents"]' in text
+
+
+def test_the_directory_plugin_folder_is_small_and_launches_uvx():
+    """The Claude directory scans only plugins/jubarte/ (#336)."""
+    out = generate("1.2.3")
+    folder = sorted(p for p in out if p.startswith("plugins/jubarte/"))
+    assert folder == ["plugins/jubarte/.claude-plugin/plugin.json", "plugins/jubarte/README.md", "plugins/jubarte/icon.svg"]
+    plugin = json.loads(out["plugins/jubarte/.claude-plugin/plugin.json"])
+    assert plugin["name"] == "jubarte"
+    assert plugin["icon"] == "./icon.svg"
+    launch = plugin["mcpServers"]["jubarte"]
+    assert [launch["command"], *launch["args"]] == [*UVX, "--root", "${user_config.root}"]

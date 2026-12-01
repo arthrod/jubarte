@@ -280,7 +280,42 @@ def root_manifests(version: str) -> dict[str, bytes]:
             "gemini-extension.json": gemini,
             "server.json": canonical_record(version),
         }.items()
-    } | {"Dockerfile": dockerfile(version)}
+    } | {"Dockerfile": dockerfile(version)} | directory_plugin(version, claude)
+
+
+# The Claude plugin directory scans the folder it is pointed at, and the
+# repository is too large to scan in time: plugins/jubarte/ is the listing's
+# own small folder. The server serves the jubarte skill itself, so the
+# folder holds the launch, its icon and its README alone.
+DIRECTORY_PLUGIN = "plugins/jubarte"
+
+
+def directory_plugin(version: str, claude: dict) -> dict[str, bytes]:
+    plugin = {k: v for k, v in claude.items() if k != "skills"}
+    plugin["icon"] = "./icon.svg"
+    readme = (
+        "<!--\nSPDX-FileCopyrightText: 2026 Jandira Technologies, LLC\n\n"
+        "SPDX-License-Identifier: Apache-2.0\n-->\n"
+        "# Jubarte for Claude\n\n"
+        "An MCP server for Word documents. It reads, edits, compares, validates and\n"
+        "renders `.docx` files with Jubarte's Word-faithful engine; every edit comes\n"
+        "back as a clean copy plus a tracked-changes redline that opens in Word.\n\n"
+        "Install: `/plugin install jubarte --marketplace jandira-tech/jubarte`.\n"
+        "Claude asks for the one folder Jubarte may read and write. The server runs\n"
+        f"through [uv](https://docs.astral.sh/uv/): `uvx --from jubarte-docx[mcp]=={version} jubarte-mcp`.\n\n"
+        "Tools: `docx_text`, `docx_edit`, `docx_compare`, `docx_render`,\n"
+        "`docx_changes`, `docx_accept`, `docx_reject`, `docx_inspect`,\n"
+        "`docx_validate`, `docx_comments`, `docx_audit`, `docx_capabilities` and\n"
+        "`docx_view` (a document card in hosts that draw MCP Apps). The jubarte\n"
+        "skill comes with the server.\n\n"
+        "Source, documentation and the native per-platform bundles:\n"
+        "https://github.com/jandira-tech/jubarte. Apache-2.0, Jandira Technologies, LLC.\n"
+    )
+    return {
+        f"{DIRECTORY_PLUGIN}/.claude-plugin/plugin.json": encode(plugin),
+        f"{DIRECTORY_PLUGIN}/README.md": readme.encode(),
+        f"{DIRECTORY_PLUGIN}/icon.svg": (ROOT / PLUGIN_ICON).read_bytes(),
+    }
 
 
 def dockerfile(version: str) -> bytes:

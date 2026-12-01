@@ -106,6 +106,7 @@ def package_dirs(root: Path) -> list[Path]:
         root / "jubarte-python",
         root / "jubarte-python" / "compat",
         root / "jubarte-python" / "mcp",
+        root / "plugins" / "jubarte",
         root / "jubarte-wasm" / "npm",
         root / "jubarte-wasm" / "cli",
     ]
