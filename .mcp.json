@@ -3,7 +3,9 @@
     "jubarte": {
       "command": "uvx",
       "args": [
-        "jubarte-mcp@0.21.0",
+        "--from",
+        "jubarte-docx[mcp]==0.21.0",
+        "jubarte-mcp",
         "--root",
         "."
       ]

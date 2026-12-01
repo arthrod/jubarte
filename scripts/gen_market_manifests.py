@@ -189,7 +189,9 @@ def manifests(version: str, target: str, variant: str, *, mcpb_sha256: str = "0"
 
 
 def uvx(version: str, root: str) -> dict:
-    return {"command": "uvx", "args": [f"{LAUNCHER}@{version}", "--root", root]}
+    """Run the server from jubarte-docx[mcp] of exactly this version: on PyPI
+    with every release since 0.21.0, so a manifest on main always starts."""
+    return {"command": "uvx", "args": ["--from", f"jubarte-docx[mcp]=={version}", LAUNCHER, "--root", root]}
 
 
 def canonical_record(version: str, mcpb_sha256: dict[str, str] | None = None) -> dict:

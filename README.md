@@ -364,16 +364,19 @@ as `io.github.jandira-tech/jubarte`. With [uv](https://docs.astral.sh/uv/)
 installed, one command runs it on any platform:
 
 ```sh
-uvx jubarte-mcp --root /absolute/documents
+uvx --from 'jubarte-docx[mcp]' jubarte-mcp --root /absolute/documents
 ```
+
+From 0.21.1, `uvx jubarte-mcp --root /absolute/documents` is the same
+command (the `jubarte-mcp` package on PyPI).
 
 | Client | Install |
 | --- | --- |
-| Claude Code (2.1.275+) | `/plugin install jubarte --marketplace jandira-tech/jubarte` (server and skill), or `claude mcp add jubarte -- uvx jubarte-mcp --root "$PWD"` |
+| Claude Code (2.1.275+) | `/plugin install jubarte --marketplace jandira-tech/jubarte` (server and skill), or `claude mcp add jubarte -- uvx --from 'jubarte-docx[mcp]' jubarte-mcp --root "$PWD"` |
 | Claude Desktop | the signed `.mcpb` for your platform from the [releases](https://github.com/jandira-tech/jubarte/releases) (native engine, no Python) |
 | Gemini CLI | `gemini extensions install https://github.com/jandira-tech/jubarte` |
-| Codex | `codex mcp add jubarte -- uvx jubarte-mcp --root /absolute/documents`, or the plugin at this repository's root (`.codex-plugin/`) |
-| Cursor, VS Code, Windsurf, Zed, any JSON config | `{"mcpServers": {"jubarte": {"command": "uvx", "args": ["jubarte-mcp", "--root", "/absolute/documents"]}}}` |
+| Codex | `codex mcp add jubarte -- uvx --from 'jubarte-docx[mcp]' jubarte-mcp --root /absolute/documents`, or the plugin at this repository's root (`.codex-plugin/`) |
+| Cursor, VS Code, Windsurf, Zed, any JSON config | `{"mcpServers": {"jubarte": {"command": "uvx", "args": ["--from", "jubarte-docx[mcp]", "jubarte-mcp", "--root", "/absolute/documents"]}}}` |
 | Agent Skills folder | `cp -R skill/jubarte /absolute/project/.agents/skills/` from a release's skill ZIP |
 
 `--root` is the one folder the server may read and write. `docx_view`

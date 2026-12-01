@@ -53,11 +53,11 @@ class GeminiExtension(unittest.TestCase):
                 self.assertNotIn("trust", server)
 
     def test_the_server_is_jubarte_mcp_contained_to_the_workspace(self) -> None:
-        # The repository holds no binary: the PyPI launcher of this version
-        # runs through uvx on any platform (arthrod/jubarte#336).
+        # The repository holds no binary: the MCP server of this version's
+        # jubarte-docx runs through uvx on any platform (arthrod/jubarte#336).
         args = self.data["mcpServers"]["jubarte"]["args"]
         self.assertEqual(self.data["mcpServers"]["jubarte"]["command"], "uvx")
-        self.assertEqual(args[0], f"jubarte-mcp@{cargo_version()}")
+        self.assertEqual(args[:3], ["--from", f"jubarte-docx[mcp]=={cargo_version()}", "jubarte-mcp"])
         self.assertEqual(args[args.index("--root") + 1], "${workspacePath}")
 
     def test_context_file_and_skill_exist(self) -> None:

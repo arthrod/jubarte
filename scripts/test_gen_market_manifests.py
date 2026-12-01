@@ -103,7 +103,7 @@ def test_codex_skill_only_until_native_launch_variables_are_verified():
             assert "mcpServers" not in json.loads(data)
 
 
-UVX = ["uvx", "jubarte-mcp@1.2.3"]
+UVX = ["uvx", "--from", "jubarte-docx[mcp]==1.2.3", "jubarte-mcp"]
 
 
 def test_root_manifests_are_platform_neutral_and_launch_uvx():
