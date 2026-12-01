@@ -11,6 +11,7 @@ uv run --no-project --python 3.12 python scripts/test_publish_sh.py
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -438,7 +439,12 @@ class Signing(Base):
         super().setUp()
         self.keys = self.tmp / "keys"
         self.update = self.tmp / "update.rs"
-        self.update.write_text(self.UPDATE.read_text())
+        # The updater as it was before --setup-signing: no key trusted.
+        rust = re.sub(r"const RELEASE_KEYS: &\[ReleaseKey\] = &\[.*?\];", "const RELEASE_KEYS: &[ReleaseKey] = &[];",
+                      self.UPDATE.read_text(), count=1, flags=re.S)
+        rust = re.sub(r"const FIRST_SIGNED_RELEASE: Option<&str> = [^;]*;",
+                      "const FIRST_SIGNED_RELEASE: Option<&str> = None;", rust, count=1)
+        self.update.write_text(rust)
         self.env = f'SIGNING_KEYS="{self.keys}"; UPDATE_RS="{self.update}"'
 
     def test_no_trusted_key_fails_and_names_the_setup(self) -> None:
@@ -812,6 +818,32 @@ class ReleaseTree(Base):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("origin", r.stderr)
         self.assertEqual(git("remote", "get-url", "origin", cwd=self.work / "jubarte"), str(self.up))
+
+    def test_a_rerun_drops_the_bump_a_stopped_run_left(self) -> None:
+        # 2026-11-30: release.sh step 1 bumps the tree, step 3 stopped, and
+        # the rerun's preflight refused the dirty tree.
+        tree = self.work / "jubarte"
+        git("clone", "-q", str(self.up), str(tree), cwd=self.tmp)
+        (tree / "x").write_text("bumped")
+        (tree / "new").write_text("untracked")
+        r = self.run_fn(f'drop_stale_bump "{tree}"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(git("status", "--porcelain", cwd=tree), "")
+        self.assertIn("left uncommitted", r.stdout)
+
+    def test_a_rerun_keeps_a_release_commit_not_pushed_yet(self) -> None:
+        # release.sh resumes from its own commit: never reset it away.
+        tree = self.work / "jubarte"
+        git("clone", "-q", str(self.up), str(tree), cwd=self.tmp)
+        (tree / "x").write_text("bumped")
+        git("add", "x", cwd=tree)
+        git("commit", "-q", "-m", "release", cwd=tree)
+        (tree / "x").write_text("more")
+        head = git("rev-parse", "HEAD", cwd=tree)
+        r = self.run_fn(f'drop_stale_bump "{tree}"')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(git("rev-parse", "HEAD", cwd=tree), head)
+        self.assertNotEqual(git("status", "--porcelain", cwd=tree), "")
 
     def test_the_release_tree_must_hold_the_checked_tree(self) -> None:
         # Review of #328: a push to upstream main between the sync and the

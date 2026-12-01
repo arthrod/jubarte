@@ -660,6 +660,20 @@ sync_upstream() {
 # its own mode: a live tree's origin is the upstream, a rehearsal's is its
 # own bare origin.git (or this checkout, before that was set). A rehearsal
 # tree is reset to start clean, since its dry run leaves the bump behind.
+# A live release tree whose HEAD is still origin/main holds no release commit:
+# whatever it has uncommitted is a bump release.sh left when an earlier run
+# stopped (step 1 bumps, a later step refused). release.sh's preflight
+# refuses a dirty tree and the rerun bumps again, so drop it. A tree with
+# its own commit keeps everything: release.sh resumes from that commit.
+drop_stale_bump() {
+  local tree=$1
+  [ -n "$(git -C "$tree" status --porcelain)" ] || return 0
+  [ -z "$(git -C "$tree" rev-list origin/main..HEAD 2>/dev/null)" ] || return 0
+  git -C "$tree" reset -q --hard
+  git -C "$tree" clean -fdq
+  step "dropped the version bump an earlier run left uncommitted in $tree"
+}
+
 release_tree() {
   local work=$1 tree="$1/jubarte" src=${2:-$UPSTREAM_URL} origin
   if [ -d "$tree/.git" ]; then
@@ -678,6 +692,7 @@ release_tree() {
     git -C "$tree" fetch -q "$src" HEAD
   elif [ -d "$tree/.git" ]; then
     git -C "$tree" fetch -q origin main
+    drop_stale_bump "$tree"
     git -C "$tree" checkout -q main
     git -C "$tree" merge -q --ff-only origin/main
   else
