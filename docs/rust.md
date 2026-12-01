@@ -248,7 +248,7 @@ use the native binary when retention is needed.
 
 ```text
 $ jubarte --help
-jubarte 0.20.0
+jubarte 0.21.0
 Read, edit, compare and render Word documents
 
 Usage: jubarte [OPTIONS]

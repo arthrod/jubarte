@@ -9,7 +9,7 @@
 
 [package]
 name = "jubarte-python"
-version = "0.20.0"
+version = "0.21.0"
 edition = "2024"
 rust-version = "1.94"
 publish = false
@@ -36,6 +36,7 @@ repository = "https://github.com/jandira-tech/jubarte"
 "0.18.0" = "Hardened package open and bounded crafted input; apply_markdown_strict refuses a patch it cannot apply exactly; over a hundred compare, accept/reject, edit-plan and Markdown-view fixes."
 "0.19.0" = "0.19.0: Apache-2.0 from this release; the engine is the jubarte-docx distribution, imported as jubarte, and jubarte-redlines is its compatibility shim."
 "0.20.0" = "Drawing ids are unique across the whole document, so redlines Windows Word 2024 refused as corrupt for repeated or shared drawing ids now open; jubarte validate reports and repairs both shapes; dependencies refreshed."
+"0.21.0" = "jubarte-docx 0.21.0 adds the `jubarte-mcp` server (pip install \"jubarte-docx[mcp]\") with its document card, plus the engine's word-windows mode and compare fixes."
 [lib]
 name = "jubarte_python"
 crate-type = ["cdylib"]

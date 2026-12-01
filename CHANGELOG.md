@@ -17,6 +17,10 @@ See [docs/maintainers/VERSIONING.md](docs/maintainers/VERSIONING.md) for the rel
 
 ## [0.21.0] - 2026-11-30
 
+> **Summary.** jubarte becomes an MCP server and an Agent Skill: `jubarte mcp` serves docx_* tools with a paginated document card for MCP Apps hosts, and each release ships full and slim skill packages, plugin ZIPs and `.mcpb` bundles, listed in the MCP Registry. `--mode word-windows` follows Windows Word 2024's Compare. The embedded fonts become a feature, and a render that finds no usable face fails with FONT_UNAVAILABLE instead of drawing the wrong one. Compare fixes cover bare grid columns, nested cell deletions, range ends met before their starts and inline math revisions. On the 600-pair and 860-document sets, scored against Word's own output: redlines mean 75.55 (Docxodus 71.67), counting as 0 the 2 redlines Word crashed on while exporting; PDFs mean 77.87 (LibreOffice 58.07) with no failed document.
+>
+> **Docs.** README and docs/adoption/skill.md describe the MCP server and skill installs; docs/maintainers/PUBLISHING.md documents the one-command release (scripts/publish.sh).
+
 ### Added
 
 - **One command publishes a release everywhere: `scripts/publish.sh`** (docs/maintainers/PUBLISHING.md; arthrod/jubarte#328). The channels are crates.io, npm, PyPI, the MCP Registry, the GitHub release and the Mac App Store, up to Apple's "Submit for Review" click. `--check [VERSION]` reports each channel's readiness as ok, warn or FAIL, with the fix beside it, and changes nothing. A release brings `jandira-tech/jubarte` main up to the fork's main and runs `release.sh` in a fresh clone of it, with the six summaries from one notes file (`--init-notes`). It adds `--local-publish-crates` while a crate is new on crates.io. It then builds, uploads and records the app version through the app repository's scripts. `--setup-mcp` sets the three variables `release.yml`'s MCP Registry job reads.

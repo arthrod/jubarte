@@ -448,7 +448,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "20fd6de4ccfcc187e38bc21cfa543cb5a302cb86a8b114eb7f0bf0dc9f8ac00f"
 dependencies = [
  "io-lifetimes 3.0.1",
- "windows-sys 0.60.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64",
  "cap-std",
@@ -530,7 +530,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte-cli"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64",
  "clap",
@@ -553,7 +553,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte-doc"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "jubarte-dom",
  "jubarte-opc",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte-dom"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "foldhash",
  "js-sys",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte-edit"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64",
  "cap-primitives",
@@ -613,7 +613,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte-markdown"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64",
  "image",
@@ -636,7 +636,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte-opc"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "jubarte-dom",
  "oxml-opc",
@@ -652,7 +652,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte-python"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "jubarte",
  "jubarte-cli",
@@ -668,7 +668,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte-redlines"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "jubarte-dom",
  "jubarte-opc",
@@ -676,7 +676,7 @@ dependencies = [
 
 [[package]]
 name = "jubarte-render"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "flate2",
  "image",
