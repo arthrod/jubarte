@@ -341,6 +341,51 @@ class TagGate(unittest.TestCase):
         self.assertEqual(checkout["with"].get("fetch-depth"), 0)
 
 
+DOCKER_RUN = re.compile(r"docker run\b[^\n]*(?:\\\n[^\n]*)*")
+WORKSPACE_MOUNT = re.compile(r'-v "\$PWD":/work(:ro)?\b')
+RESTORE_OWNER = 'sudo chown -R "$(id -u):$(id -g)" .'
+
+
+def root_owned_writes(text: str) -> list[str]:
+    """Steps that mount the workspace writable into a container (root there)
+    without giving the files back to the runner user: a later step of the job
+    then cannot create in .scratch/ or target/ (0.21.0's skill job, EACCES)."""
+    problems = []
+    for job_name, job in yaml.safe_load(text)["jobs"].items():
+        for step in job.get("steps", []):
+            run = step.get("run", "")
+            writable = [
+                m.group(0)
+                for m in DOCKER_RUN.finditer(run)
+                if (mount := WORKSPACE_MOUNT.search(m.group(0))) and not mount.group(1)
+            ]
+            if not writable:
+                continue
+            last = max(run.rfind(cmd) for cmd in writable)
+            if run.find(RESTORE_OWNER, last) < 0:
+                problems.append(f"{job_name}: {step.get('name', run.splitlines()[0])}")
+    return problems
+
+
+class ContainerOwnership(unittest.TestCase):
+    def test_no_container_leaves_the_workspace_root_owned(self) -> None:
+        self.assertEqual(root_owned_writes(WORKFLOW.read_text()), [])
+
+    def test_a_writable_mount_without_the_chown_is_caught(self) -> None:
+        text = (
+            "jobs:\n  j:\n    steps:\n      - name: build\n        run: |\n"
+            '          docker run --rm -v "$PWD":/work -w /work img sh build.sh\n'
+        )
+        self.assertEqual(root_owned_writes(text), ["j: build"])
+
+    def test_a_read_only_mount_needs_no_chown(self) -> None:
+        text = (
+            "jobs:\n  j:\n    steps:\n      - name: smoke\n        run: |\n"
+            '          docker run --rm -v "$PWD":/work:ro -w /work img /work/bin --help\n'
+        )
+        self.assertEqual(root_owned_writes(text), [])
+
+
 class Matrices(unittest.TestCase):
     """Each platform list is written in more than one place; they agree."""
 
