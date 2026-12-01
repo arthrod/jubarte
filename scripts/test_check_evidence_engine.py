@@ -327,6 +327,30 @@ class EvidenceEngine(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn("Cargo.toml", r.stderr)
 
+    def test_an_mcp_change_is_set_aside_while_mcp_is_no_default_feature(self) -> None:
+        # The bench scores the default binary, which does not compile the
+        # MCP adapter in; release.sh proves the MCP crate on its own.
+        self.write("crates/jubarte-mcp/src/ui.rs", "const PIN: &str = \"old\";\n")
+        engine = self.commit("mcp at the evidence")
+        self.write("crates/jubarte-mcp/src/ui.rs", "const PIN: &str = \"new\";\n")
+        self.write("crates/jubarte-mcp/assets/document.html.gz", "card\n")
+        self.results(engine)
+        self.commit("the card rebuilt")
+        r = self.check()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("crates/jubarte-mcp/", r.stdout)
+
+    def test_an_mcp_change_is_named_once_the_scored_binary_has_mcp(self) -> None:
+        self.write("Cargo.toml", CARGO_TOML + '\n[features]\ndefault = ["mcp"]\nmcp = []\n')
+        self.write("crates/jubarte-mcp/src/ui.rs", "const PIN: &str = \"old\";\n")
+        engine = self.commit("mcp by default")
+        self.write("crates/jubarte-mcp/src/ui.rs", "const PIN: &str = \"new\";\n")
+        self.results(engine)
+        self.commit("the card rebuilt")
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stdout)
+        self.assertIn("crates/jubarte-mcp/src/ui.rs", r.stderr)
+
     def test_results_naming_two_commits_disagree(self) -> None:
         other = self.commit("another engine")
         self.results(self.engine, other)

@@ -210,11 +210,11 @@ before|you|bench hygiene while scoring: one scoring job at a time; Word only thr
 1|auto|Version sync: every manifest, the 4 tracked Cargo.locks (., jubarte-python, jubarte-wasm, jubarte-rust-inproc; fuzz/ tracks none), the 4 library READMEs; a half-bumped tree from an interrupted run dies naming the file|scripts/release.sh step 1 (the half_bumped loop)
 2|auto|Engine CHANGELOG dated ## [@V@] section + link footer|grep -n "^## \[@V@\]" CHANGELOG.md
 3|auto|The six release_info files verified: results bound to their sample CSV by sha256 and to the scored binary by commit + sha256, website and app data records sound|python3 scripts/check_release_info.py @V@ --bench-root ../neurotic_docx_bench
-3|auto|The evidence was scored on this tree's CLI engine: the commit both results JSONs name differs from HEAD in no engine input (src/ outside its comments, a layout change still counting; assets, schemas, keys byte for byte; Cargo.toml and Cargo.lock beyond the version and crates.io listing) — 0.11.2's evidence missed two code changes|python3 scripts/check_evidence_engine.py @V@
+3|auto|The evidence was scored on this tree's CLI engine: the commit both results JSONs name differs from HEAD in no engine input (src/ outside its comments, a layout change still counting; assets, schemas, keys byte for byte; Cargo.toml and Cargo.lock beyond the version and crates.io listing) (crates/jubarte-mcp/ set aside while mcp is no default feature of the scored binary; step 5 proves it) — 0.11.2's evidence missed two code changes|python3 scripts/check_evidence_engine.py @V@
 3|auto|The measured NUMBERS sentence of --changelog-summary and of the app's CHANGELOG section states the evidence's own figures at two decimals — sample size, both means, the comparator, the failures and their noun when the phrase names one (the last sample noun before a word like "of", "instead" or "whose"), every "no failed" claim in the sentence ("no failed X are omitted" says they are counted, not that none failed; another sentence's is not read: keep such claims out of the summary); a median or interval it states is not checked (keep them out, or check them by hand); it reaches the GitHub notes, the app's About window and jubarte.pro, so a mismatch ships a wrong claim three times|python3 scripts/check_release_info.py @V@ --summary "<changelog summary>" --changelog jubarte-app/CHANGELOG.md
 4|auto|The five summaries + the docs statement land in their channels; step 4 lists the docs files changed since the previous tag beside the statement|scripts/release.sh step 4 (it greps each landing)
 4|auto|docs/adoption pages: no row this release ships is still labelled main — step 4 dies naming each, to be flipped to released (the README's labels name no moving version)|scripts/release.sh step 4 (adoption_main_rows)
-5|auto|Gates: fmt, clippy -D warnings, tests, public docs -D warnings, sweep units, script tests, pytest, licence copies and THIRD_PARTY_NOTICES coverage; and, even under --skip-gates, every tracked file that can carry a comment (outside wasm-bindgen's npm/ glue, its docs/api snapshots and tests/fixtures/) carries SPDX-License-Identifier in its first 4 KiB|scripts/sync_license_files.py --check; scripts/release.sh step 5 (headerless_files)
+5|auto|Gates: fmt, clippy -D warnings, tests, public docs -D warnings, sweep units, script tests, pytest, licence copies and THIRD_PARTY_NOTICES coverage, the MCP adapter on its own (jubarte-mcp unit tests, the card pin, the card tests: step 3 sets the crate aside while mcp is no default feature); and, even under --skip-gates, every tracked file that can carry a comment (outside wasm-bindgen's npm/ glue, its docs/api snapshots and tests/fixtures/) carries SPDX-License-Identifier in its first 4 KiB|scripts/sync_license_files.py --check; scripts/release.sh step 5 (headerless_files)
 5|auto|Security scan: cargo-deny advisories across the five workspace manifests and gitleaks over the whole reachable history plus every publishable file — it runs even under --skip-gates|bash scripts/security-check.sh (unconditionally, just above the gates block)
 6|auto|API drift: the private rustdoc builds with warnings denied and its drift from the previous release's snapshot is logged; the sign-off is step 0's cargo-semver-checks gate (--open-docs also opens the rendered docs)|scripts/release.sh step 6; scripts/api_snapshot.py --drift <previous tag> v@V@
 7|auto|Dry-runs: cargo, npm x2, maturin sdist (folder wiped first) carrying the pypi comment; every registry ships the README cut for v@V@|scripts/release.sh step 7
@@ -1374,7 +1374,15 @@ if [ "$SKIP_GATES" = 0 ]; then
   "${py312[@]}" scripts/sync_skill.py --check >/dev/null
   "${py312[@]}" scripts/check_skill_dir.py skills/jubarte >/dev/null
   "${py312[@]}" scripts/check_skill_dir.py crates/jubarte-mcp/skill/jubarte >/dev/null
-  step "fmt / clippy / tests / docs / sweep-units / pytest / licences all green"
+  # The MCP adapter on its own: the bench scores the default binary, which
+  # does not compile it in, so step 3's evidence check sets
+  # crates/jubarte-mcp/ aside and this proves it instead (the root
+  # --all-features run above already holds the it_mcp suite): the crate's
+  # unit tests, the card's pin and the card's own tests.
+  cargo test -q -p jubarte-mcp >/dev/null
+  "${py312[@]}" scripts/sync_ui_card.py --check >/dev/null
+  (cd jubarte-mcp-ui && pnpm install -s --frozen-lockfile && pnpm -s test >/dev/null)
+  step "fmt / clippy / tests / docs / sweep-units / pytest / licences / MCP adapter and card all green"
 else
   say "5. Gates — SKIPPED (--skip-gates)"
 fi

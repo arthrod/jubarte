@@ -212,6 +212,15 @@ def lockfile(doc: dict | None) -> dict | None:
     return {**doc, "package": out}
 
 
+MCP_CRATE = "crates/jubarte-mcp/"
+
+
+def default_features(rev: str) -> list[str]:
+    """The root manifest's default features at REV (none when unreadable)."""
+    doc = toml_at(rev, "Cargo.toml") or {}
+    return list(doc.get("features", {}).get("default", []))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("version")
@@ -233,12 +242,21 @@ def main() -> int:
                 f"{rev} is no commit of this repository — git fetch, or the evidence names a build from elsewhere"
             )
 
+    # The bench scores the default binary. While neither tree makes `mcp` a
+    # default feature, that binary does not compile the MCP adapter in, so a
+    # change under crates/jubarte-mcp/ is no change to what was scored;
+    # release.sh step 6 proves the MCP crate on its own (its suites and the
+    # card's pin).
+    mcp_aside = not any("mcp" in default_features(rev) for rev in (commit, args.rev))
     # -z: a path holding a space is one path (#1772)
     diff = git("diff", "--name-only", "-z", commit, args.rev, "--", *INPUTS)
     if diff.returncode != 0:
         return usage(f"git diff {commit} {args.rev} failed: {diff.stderr.strip()}")
-    changed, comments = [], []
+    changed, comments, aside = [], [], []
     for path in filter(None, diff.stdout.split("\0")):
+        if mcp_aside and path.startswith(MCP_CRATE):
+            aside.append(path)
+            continue
         # only the Rust sources under src/ are read as text: any other
         # changed input (the fonts under assets/ are binary, an .rs there is
         # data) is a change as it stands (#1772, #1781)
@@ -272,6 +290,8 @@ def main() -> int:
         return 1
     for path in comments:
         print(f"  comment-only since the evidence: {path}")
+    for path in aside:
+        print(f"  not in the scored binary (mcp is no default feature): {path}")
     print(f"evidence engine {commit[:12]}: the CLI engine inputs equal {args.rev}'s")
     return 0
 
