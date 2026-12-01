@@ -12,6 +12,7 @@ import {
 } from "./spacing.mjs";
 import YAML from "yaml";
 import { resolvePageGeometry } from "./page-geometry.mjs";
+import { unwrapHtmlComment } from "./html-comments.mjs";
 import { fromMarkdown } from "mdast-util-from-markdown";
 
 /**
@@ -459,10 +460,7 @@ export function parseDirective(raw, options = {}) {
     start: options.offset || 0,
     end: (options.offset || 0) + raw.length,
   };
-  const inner = raw
-    .replace(/^\s*<!--/, "")
-    .replace(/-->\s*$/, "")
-    .trim();
+  const inner = unwrapHtmlComment(raw);
   const content = inner.replace(/\s*\r?\n\s*/g, " ");
   const base = { raw, content: inner, range, start: range.start, end: range.end, clauses: [] };
   let match;

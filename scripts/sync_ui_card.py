@@ -9,7 +9,7 @@ import io
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-PIN = "f4757048a55d7b4d1eadca20ad8e0bcddefc74173d4c8375f51de2a94e366568"
+PIN = "57e2f4b8195454474101389641feb904d7398abf9df295cc65b3b44263283699"
 
 
 def main():

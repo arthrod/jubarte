@@ -20,9 +20,14 @@ const PRESETS = {
   "B4 (JIS)": twips(14570, 20636),
   "B5 (JIS)": twips(10318, 14570),
 };
+/** `text` as a regular expression that matches it literally (code scanning #91). */
+export function escapeRegExp(text) {
+  return text.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+}
+
 const PAPER = Object.keys(PRESETS)
   .sort((a, b) => b.length - a.length)
-  .map((name) => name.replace(/[()]/g, "\\$&"))
+  .map(escapeRegExp)
   .join("|");
 const PAPER_SIZE = new RegExp(`^(${PAPER})(?:\\s+(portrait|landscape))?$`, "i");
 const PAPER_START = new RegExp(`^(${PAPER})(?:\\s|$)`, "i");

@@ -7,6 +7,7 @@
 // JUBARTE_MCP and JUBARTE to the server and CLI executables for an
 // installation other than jubarte-python's .venv).
 import assert from "node:assert/strict";
+import { stripHtmlComments } from "../reader/html-comments.mjs";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,7 +29,7 @@ function words(text) {
 }
 function readWords(file, choice) {
   const md = execFileSync(jubarte, ["read", file, "--track-changes", choice], { encoding: "utf8" });
-  const body = md.replace(/^---\n[\s\S]*?\n---\n/, "").replace(/<!--[\s\S]*?-->/g, "").replace(/^#+\s/gm, "");
+  const body = stripHtmlComments(md.replace(/^---\n[\s\S]*?\n---\n/, "")).replace(/^#+\s/gm, "");
   return words(body);
 }
 /** True when `needle` appears in order inside `hay` (headers and page numbers may sit between). */

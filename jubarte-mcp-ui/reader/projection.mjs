@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { pictureMime } from "./pictures.mjs";
+import { stripHtmlComments } from "./html-comments.mjs";
 import { decodeString } from "micromark-util-decode-string";
 // Word's Table Grid gives its cells' paragraphs no space after and single lines (#124).
 const WORD_TABLE_GRID_CELLS = Object.freeze({
@@ -295,9 +296,7 @@ const anchorOnly = (n) => {
   return (
     v != null &&
     new RegExp(ANCHOR.source, "i").test(v) &&
-    v
-      .replace(ANCHOR, "")
-      .replace(/<!--[\s\S]*?-->/g, "")
+    stripHtmlComments(v.replace(ANCHOR, ""))
       .trim() === ""
   );
 };
@@ -577,7 +576,7 @@ export function projectDialect(tree, critic, document) {
   // An HTML comment the directive pass left (a picture's drawing, a text box's
   // bounds) writes no text in the engine, so it draws nothing here (b106).
   const commentOnly = (n) =>
-    n.type === "html" && n.value.replace(/<!--[\s\S]*?-->/g, "").trim() === "";
+    n.type === "html" && stripHtmlComments(n.value).trim() === "";
   // A block's children without definitions, comments and <a id> bookmarks; a
   // bookmark on a line of its own becomes the next block's alias (#37).
   function siblings(children) {
@@ -768,7 +767,7 @@ export function projectDialect(tree, critic, document) {
           c.sourceStart >= d.end &&
           c.sourceStart < nextStart &&
           // An HTML comment between the directive and its mark is no text (CodeRabbit, #136).
-          !words(document.body.slice(d.end, c.sourceStart).replace(/<!--[\s\S]*?-->/g, "")),
+          !words(stripHtmlComments(document.body.slice(d.end, c.sourceStart))),
       );
       if (mark) markOnly.set(d, mark);
     }
