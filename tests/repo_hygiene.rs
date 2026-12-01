@@ -59,6 +59,8 @@ const TOP_LEVEL: &[&str] = &[
     "jubarte-python",
     "jubarte-rust-inproc",
     "jubarte-wasm",
+    // The release signing public keys (docs/SELF_UPDATE.md, Signed releases).
+    "keys",
     // the skill packages' generator inputs and the .mcpb packager lockfile
     "packaging",
     "pyrefly.toml",
