@@ -49,7 +49,7 @@ Exit codes: `0` done, `1` error, `2` usage error or `validate` findings
 | docx-js for prose | `jubarte convert draft.md -o draft.docx [--reference-doc house.docx]`, with CriticMarkup becoming tracked changes and comments. `--page letter` (the default) or `--page a4` addresses docx-js's silent A4. | released |
 | Repeated anchors | an `occurrence` field (1-based) to pick the Nth match instead of a longer anchor; without it a repeated anchor is refused `AMBIGUOUS_ANCHOR` with the count. | released |
 | Legacy `.doc` | `jubarte convert old.doc` writes `old.docx`: text, Heading 1-9 and Title, bulleted and numbered lists, bold and italic, tables. Fonts, headers, footers, notes, pictures and page setup are not read yet ([plans.md](plans.md) §1). | released |
-| Calling it as tools instead of a command line | The native `jubarte mcp --root /absolute/documents` server serves `docx_read`, `docx_edit_plan`, `docx_convert`, `docx_compare`, `docx_changes`, `docx_accept`, `docx_reject` and more as MCP tools, every path confined to `--root`; see [mcp.md](mcp.md). | main |
+| Calling it as tools instead of a command line | The native `jubarte mcp --root /absolute/documents` server serves `docx_read`, `docx_edit_plan`, `docx_convert`, `docx_compare`, `docx_changes`, `docx_accept`, `docx_reject` and more as MCP tools, every path confined to `--root`; see [mcp.md](mcp.md). | released |
 
 ## 3. What you lose, or keep
 

@@ -15,6 +15,8 @@ See [docs/maintainers/VERSIONING.md](docs/maintainers/VERSIONING.md) for the rel
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-11-30
+
 ### Added
 
 - **One command publishes a release everywhere: `scripts/publish.sh`** (docs/maintainers/PUBLISHING.md; arthrod/jubarte#328). The channels are crates.io, npm, PyPI, the MCP Registry, the GitHub release and the Mac App Store, up to Apple's "Submit for Review" click. `--check [VERSION]` reports each channel's readiness as ok, warn or FAIL, with the fix beside it, and changes nothing. A release brings `jandira-tech/jubarte` main up to the fork's main and runs `release.sh` in a fresh clone of it, with the six summaries from one notes file (`--init-notes`). It adds `--local-publish-crates` while a crate is new on crates.io. It then builds, uploads and records the app version through the app repository's scripts. `--setup-mcp` sets the three variables `release.yml`'s MCP Registry job reads.
@@ -5356,6 +5358,7 @@ measured Q0 performance stack) plus release tooling (`VERSIONING.md`,
 - See [KNOWN_ISSUES.md](KNOWN_ISSUES.md); the covering tests are marked
   `#[ignore]` with matching reasons.
 
+[0.21.0]: https://github.com/jandira-tech/jubarte/releases/tag/v0.21.0
 [0.20.0]: https://github.com/jandira-tech/jubarte/releases/tag/v0.20.0
 [0.19.0]: https://github.com/jandira-tech/jubarte/releases/tag/v0.19.0
 [0.18.0]: https://github.com/jandira-tech/jubarte/releases/tag/v0.18.0
