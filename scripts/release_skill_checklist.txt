@@ -1,3 +1,3 @@
 # SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
 # SPDX-License-Identifier: Apache-2.0
-12|you|Check the skill release assets: 10 skill ZIPs, 10 plugin ZIPs, 10 MCPBs, 10 Registry records, 1 server.json default, 1 marketplace.json, 1 sizes.json, 1 skill-artifact-digests.json; all named in SHA256SUMS.txt|gh release view v@V@ --web
+12|you|Check the skill release assets: 5 skill ZIPs, 5 plugin ZIPs, 5 MCPBs, 5 Registry records, 1 server.json default, 1 marketplace.json, 1 sizes.json, 1 skill-artifact-digests.json; all named in SHA256SUMS.txt|gh release view v@V@ --web

@@ -30,6 +30,25 @@ def test_inventory_requires_every_target_variant_and_kind():
         check_inventory([Path(n) for n in names] + [Path("jubarte-skill-stale.zip")], VERSION)
 
 
+@pytest.fixture(autouse=True)
+def every_variant_released(request, monkeypatch):
+    """The gate's tests run on every variant, slim included, so it is ready
+    when slim rejoins RELEASED_VARIANTS (arthrod/jubarte#335)."""
+    if request.node.name == "test_the_release_ships_full_alone_until_slim_meets_its_budget":
+        return
+    import check_skill_release
+    import gen_market_manifests
+    monkeypatch.setattr(check_skill_release, "RELEASED_VARIANTS", tuple(VARIANTS))
+    monkeypatch.setattr(gen_market_manifests, "RELEASED_VARIANTS", tuple(VARIANTS))
+
+
+def test_the_release_ships_full_alone_until_slim_meets_its_budget():
+    import check_skill_release
+    import gen_market_manifests
+    assert gen_market_manifests.RELEASED_VARIANTS == ("full",)
+    assert check_skill_release.RELEASED_VARIANTS is gen_market_manifests.RELEASED_VARIANTS
+
+
 def bundle(folder):
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED) as archive:

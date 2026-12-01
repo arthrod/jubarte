@@ -11,8 +11,9 @@ on 2026-10-03.
 
 ## Native skill distribution
 
-Five targets, each in full and slim: `macos-aarch64`, `macos-x86_64`,
-`linux-musl-x86_64`, `linux-musl-aarch64`, `windows-x86_64`.
+Five targets, each in full (slim from a later release, see below):
+`macos-aarch64`, `macos-x86_64`, `linux-musl-x86_64`, `linux-musl-aarch64`,
+`windows-x86_64`.
 Each has an Agent Skills ZIP, market-wrapper ZIP and Desktop MCPB.
 See [skill.md](skill.md) for download, verification and install commands for
 Claude Code plugin marketplace, Claude Desktop, Gemini CLI extension, Codex,
@@ -27,6 +28,9 @@ Slim has a stricter 16,146,432-byte total and 128-file budget. Layer 7 measured
 macOS arm64 slim at 14,360,646 extracted bytes (14,264,672 executable), leaving
 1,785,786 bytes of total headroom. See [packaging/README.md](../../packaging/README.md)
 for provenance. These numbers do not replace the per-tag `sizes.json` checks.
+The 0.21.0 build met the slim budget on macOS arm64 alone (15.9 to 23.4 MB on
+the other targets), so 0.21.0 ships full only
+([#335](https://github.com/arthrod/jubarte/issues/335)).
 
 ## Size beside the tools it replaces
 

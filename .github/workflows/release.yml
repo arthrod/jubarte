@@ -308,7 +308,9 @@ jobs:
       - name: Package, strictly check, measure, and pack MCPB
         run: |
           set -euo pipefail
-          for variant in full slim; do
+          # The released variants (gen_market_manifests.RELEASED_VARIANTS):
+          # slim waits for its byte budget on every target (arthrod/jubarte#335).
+          for variant in full; do
             market=".scratch/market-$variant"
             desktop=".scratch/desktop-$variant"
             python3 scripts/package_skill.py --target "$ART" --variant "$variant" \
@@ -329,9 +331,9 @@ jobs:
           from pathlib import Path
           sys.path.insert(0, 'scripts')
           from check_skill_release import checked_skill
-          from gen_market_manifests import VARIANTS, row_names
+          from gen_market_manifests import RELEASED_VARIANTS, row_names
           sizes = {}
-          for variant, row in VARIANTS.items():
+          for variant in RELEASED_VARIANTS:
               art, ver = os.environ['ART'], os.environ['VER']
               archive = Path('dist') / row_names(ver, variant, art)[0]
               sizes[variant] = checked_skill(archive, variant, art)[0]

@@ -60,7 +60,12 @@ def test_gate_precedes_every_publication_and_preserves_attested_skill_bytes():
     downloads = [s for s in jobs['skill-gate']['steps'] if s.get('with', {}).get('pattern') == 'skill-*']
     assert len(downloads) == 1
     assert downloads[0]['with'].get('merge-multiple', False) is False
-    assert 'jubarte-skill-*|*jubarte-plugin-*) continue' in text
+    # The sign job rewrites what it downloads; the attested skill assets never
+    # reach it (artifacts skill-*, not jubarte-*), so their hashed bytes hold.
+    sign = jobs['sign']
+    assert 'skill' not in sign['needs'] and 'skill-gate' not in sign['needs']
+    patterns = [s['with']['pattern'] for s in sign['steps'] if s.get('with', {}).get('pattern')]
+    assert patterns and not any(p.startswith('skill') for p in patterns)
     for name in ['publish-crates', 'publish-pypi', 'publish-npm', 'publish-mcp-registry']:
         assert 'release' in jobs[name]['needs']
 

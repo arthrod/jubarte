@@ -20,19 +20,25 @@ Full embeds fonts and includes self-update. Slim omits both; it needs host
 fonts for PDF/PNG. Reading, editing, comparing and validating work without
 fonts. Run `jubarte doctor --json` to inspect font availability. A render
 without an available face returns `FONT_UNAVAILABLE` before publishing output.
-Full can exceed 16 MiB; hosts with a 16 MiB skill limit must use slim.
+Full can exceed 16 MiB; hosts with a 16 MiB skill limit need slim.
 Both variants contain the same skill text and MCP Apps card.
+
+**0.21.0 ships full only.** Slim met its byte budget on macOS arm64 alone in
+the 0.21.0 build (the other four targets came out between 15.9 and 23.4 MB),
+so its assets are held back until it fits on every target
+([#335](https://github.com/arthrod/jubarte/issues/335)). The commands below
+take `VARIANT=slim` once a release carries it.
 
 ## Download and verify
 
-The examples use slim on Apple silicon; change `TARGET` and `VARIANT` to
+The examples use full on Apple silicon; change `TARGET` and `VARIANT` to
 match your machine. Shell snippets use a POSIX shell; Windows users can use
 Git Bash and substitute `jubarte.exe` for `jubarte`.
 
 ```sh
-VERSION=0.20.0 # replace with a tagged release containing these assets
+VERSION=0.21.0 # replace with a tagged release containing these assets
 TARGET=macos-aarch64
-VARIANT=slim
+VARIANT=full
 PLATFORM=$(printf %s "$TARGET" | tr '-' '.') # asset names avoid updater tokens
 REPO=jandira-tech/jubarte
 SUFFIX=

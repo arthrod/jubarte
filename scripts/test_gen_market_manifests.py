@@ -15,6 +15,25 @@ from gen_market_manifests import encode, generate, marketplace
 TARGETS = ["macos-aarch64", "macos-x86_64", "linux-musl-x86_64", "linux-musl-aarch64", "windows-x86_64"]
 
 
+@pytest.fixture(autouse=True)
+def every_variant_released(request, monkeypatch):
+    """Generation is tested for every variant, slim included, so it is ready
+    when slim rejoins RELEASED_VARIANTS (arthrod/jubarte#335). The repository
+    check reads the committed tree, which holds the released set alone."""
+    if "repository" in request.node.name:
+        return
+    import gen_market_manifests
+    monkeypatch.setattr(gen_market_manifests, "RELEASED_VARIANTS", ("full", "slim"))
+
+
+def test_the_repository_generates_the_released_variants_alone():
+    import gen_market_manifests
+    assert gen_market_manifests.RELEASED_VARIANTS == ("full",)
+    outputs = gen_market_manifests.generate("1.2.3")
+    assert not any(path.startswith("packaging/generated/slim/") for path in outputs)
+    assert all("-slim-" not in p["name"] for p in gen_market_manifests.marketplace("1.2.3")["plugins"])
+
+
 @pytest.mark.parametrize("target", TARGETS)
 @pytest.mark.parametrize("variant", ["full", "slim"])
 def test_market_launches_are_native_and_target_specific(target, variant):

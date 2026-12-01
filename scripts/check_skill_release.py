@@ -17,13 +17,13 @@ import zipfile
 from check_skill_package import (
     Entry, FULL_ARCHIVE_BOUND, archive_content, archive_entries, check_entries, check_tree, record_kind,
 )
-from gen_market_manifests import ROOT, TARGETS, VARIANTS, PLUGIN_ICON, encode, manifests, row_names, record_name
+from gen_market_manifests import ROOT, TARGETS, RELEASED_VARIANTS, PLUGIN_ICON, encode, manifests, row_names, record_name
 from gen_market_manifests import marketplace as template_marketplace
 from package_skill import check_binary, package_files, user_readme, gemini_context
 
 
 def artifact_names(version: str) -> set[str]:
-    return {name for v in VARIANTS for t in TARGETS for name in row_names(version, v, t)}
+    return {name for v in RELEASED_VARIANTS for t in TARGETS for name in row_names(version, v, t)}
 
 
 def check_inventory(paths: list[Path], version: str) -> dict[str, Path]:
@@ -118,7 +118,7 @@ def checked_wrapper(path: Path, files: dict[str, bytes], version: str, variant: 
 def artifacts(folder: Path, version: str) -> tuple[dict[str, Path], dict]:
     paths = inventory(folder, version)
     sizes = {}
-    for variant in VARIANTS:
+    for variant in RELEASED_VARIANTS:
         for target in TARGETS:
             skill, desktop, plugin = row_names(version, variant, target)
             measured, files = checked_skill(paths[skill], variant, target)
@@ -133,7 +133,7 @@ def metadata(paths: dict[str, Path], sizes: dict, version: str) -> dict[str, byt
     outputs = {}
     marketplace = template_marketplace(version)
     hashes = {n: hashlib.sha256(p.read_bytes()).hexdigest() for n, p in sorted(paths.items())}
-    for variant in VARIANTS:
+    for variant in RELEASED_VARIANTS:
         for target in TARGETS:
             record = json.loads(manifests(version, target, variant)['server.json'])
             record['packages'][0]['fileSha256'] = hashes[row_names(version, variant, target)[1]]

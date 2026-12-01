@@ -32,6 +32,12 @@ VARIANTS = {
     "full": {"suffix": "", "features": "cli,mcp,fast-alloc,embedded-fonts,self-update"},
     "slim": {"suffix": "-slim", "features": "cli,mcp,fast-alloc"},
 }
+# The variants a release ships: its skill, plugin and .mcpb assets, the
+# marketplace and the MCP Registry records. Slim stays buildable and checked
+# (package_skill.py, check_skill_package.py) but is left out until it meets
+# its byte budget on every target: in 0.21.0 only macOS arm64 did
+# (arthrod/jubarte#335).
+RELEASED_VARIANTS = ("full",)
 DESCRIPTION = "Read, edit, compare, validate and render Word documents with a bundled native engine."
 REPO = "https://github.com/jandira-tech/jubarte"
 PLUGIN_ICON = ".claude-plugin/icon.svg"
@@ -188,7 +194,7 @@ def marketplace(version: str) -> dict:
                 "sha256": ZERO,
             },
         }
-        for variant in VARIANTS
+        for variant in RELEASED_VARIANTS
         for target in TARGETS
     ]
     return {
@@ -222,7 +228,7 @@ def check_marketplace(data: dict) -> None:
 
 def generate(version: str) -> dict[str, bytes]:
     outputs = {}
-    for variant in VARIANTS:
+    for variant in RELEASED_VARIANTS:
         for target in TARGETS:
             folder = f"packaging/generated/{variant}/{target}"
             outputs.update(
@@ -233,7 +239,7 @@ def generate(version: str) -> dict[str, bytes]:
     defaults = manifests(version, next(iter(TARGETS)), "full")
     for path in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json", "server.json"]:
         outputs[path] = defaults[path]
-    count = len(TARGETS) * len(VARIANTS)
+    count = len(TARGETS) * len(RELEASED_VARIANTS)
     outputs['scripts/release_skill_checklist.txt'] = (
         '# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC\n'
         '# SPDX-License-Identifier: Apache-2.0\n'
