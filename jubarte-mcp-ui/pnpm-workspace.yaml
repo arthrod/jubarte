@@ -8,3 +8,7 @@ allowBuilds:
   esbuild: false
 patchedDependencies:
   '@chenglou/pretext@0.0.5': patches/@chenglou__pretext@0.0.5.patch
+overrides:
+  # GHSA-ghv9-86vm-4v8m (Dependabot #9): cross-spawn < 7.1.0, through the
+  # dev toolchain only; nothing of it reaches the built card.
+  cross-spawn: 7.1.0
