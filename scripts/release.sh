@@ -1032,6 +1032,12 @@ sed -i.bak -E -e "s/^version = \"[0-9]+\.[0-9]+\.[0-9]+\"$/version = \"$VER\"/" 
   -e "s/(jubarte-docx\[mcp\])==[0-9]+\.[0-9]+\.[0-9]+\"/\1==$VER\"/g" \
   jubarte-python/mcp/pyproject.toml && rm jubarte-python/mcp/pyproject.toml.bak
 step "jubarte-python/mcp/pyproject.toml (the jubarte-mcp launcher) → $VER, pinning jubarte-docx[mcp]==$VER"
+# The market manifests (#336): the root's portable ones (Gemini extension,
+# Claude and Codex plugins, .mcp.json, server.json, Dockerfile) and the
+# per-target wrappers under packaging/generated/ all name the version.
+uv run -q --no-project --python 3.12 python scripts/gen_market_manifests.py >/dev/null \
+  || die "scripts/gen_market_manifests.py failed"
+step "market manifests → $VER (scripts/gen_market_manifests.py)"
 (cd jubarte-wasm/npm && npm pkg set "version=$VER" >/dev/null)
 # `npx jubarte-redlines` runs on the jubarte-wasm of its own release.
 (cd jubarte-wasm/cli && npm pkg set "version=$VER" "dependencies.jubarte-wasm=^$VER" >/dev/null)
@@ -1545,7 +1551,8 @@ else
       jubarte-wasm/Cargo.toml \
       jubarte-wasm/Cargo.lock jubarte-wasm/npm/package.json jubarte-wasm/cli/package.json \
       jubarte-rust-inproc/Cargo.toml jubarte-rust-inproc/Cargo.lock \
-      gemini-extension.json \
+      gemini-extension.json .claude-plugin/plugin.json .codex-plugin/plugin.json \
+      .mcp.json server.json Dockerfile packaging/generated scripts/release_skill_checklist.txt \
       skills/jubarte/SKILL.md crates/jubarte-mcp/skill/jubarte/SKILL.md \
       release_info \
       docs/api \

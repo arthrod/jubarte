@@ -312,3 +312,9 @@ def test_integration_generator_check_refuses_missing_plugin_icon(tmp_path):
     assert main(["--root", str(tmp_path), "--check"]) == 0
     icon.unlink()
     assert main(["--root", str(tmp_path), "--check"]) == 1
+
+
+def test_the_dockerfile_runs_this_versions_server_rooted_at_documents():
+    text = generate("1.2.3")["Dockerfile"].decode()
+    assert 'pip install --no-cache-dir "jubarte-docx[mcp]==1.2.3"' in text
+    assert 'ENTRYPOINT ["jubarte-mcp", "--root", "/documents"]' in text
