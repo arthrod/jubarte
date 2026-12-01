@@ -494,8 +494,9 @@ jobs:
 
   # The one sdist: the GitHub release attaches it and publish-pypi uploads
   # it, so both carry the same bytes (two maturin runs would not). The
-  # jubarte-redlines shim (jubarte-python/compat), pure Python, is built
-  # here too: its wheel and sdist pin jubarte-docx at this version.
+  # jubarte-redlines shim (jubarte-python/compat) and the jubarte-mcp
+  # launcher (jubarte-python/mcp, #336), pure Python, are built here too:
+  # their wheels and sdists pin jubarte-docx at this version.
   sdist:
     name: PyPI sdist
     needs: version
@@ -509,6 +510,7 @@ jobs:
       # The wheels' maturin (maturin-version above), not the newest (#2559).
       - run: pipx run --spec maturin==1.16.0 maturin sdist --manifest-path jubarte-python/Cargo.toml --out dist
       - run: pipx run uv build jubarte-python/compat --out-dir dist
+      - run: pipx run uv build jubarte-python/mcp --out-dir dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sdist-${{ needs.version.outputs.version }}
@@ -683,9 +685,12 @@ jobs:
             $pre \
             dist/*
 
+  # The one server, io.github.jandira-tech/jubarte (#336): its PyPI package
+  # is the jubarte-mcp launcher, so it publishes after PyPI holds it (the
+  # Registry reads the package's README for its mcp-name line).
   publish-mcp-registry:
     name: publish MCP Registry
-    needs: [version, release]
+    needs: [version, release, publish-pypi]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -725,7 +730,7 @@ jobs:
           python3 - <<'PY'
           import json, os
           from pathlib import Path
-          for path in Path('.scratch/registry/dist').glob('server-*.json'):
+          for path in Path('.scratch/registry/dist').glob('server*.json'):
               record = json.loads(path.read_text())
               if record['name'].split('/')[0] != os.environ['MCP_REGISTRY_NAMESPACE']:
                   raise SystemExit('Registry namespace differs from generated server identity')
@@ -747,10 +752,8 @@ jobs:
           export PATH="$PWD/tool:$PATH"
           mcp-publisher login github-oidc
           mkdir publish
-          for record in dist/server-*.json; do
-            cp "$record" publish/server.json
-            (cd publish && mcp-publisher publish)
-          done
+          cp dist/server.json publish/server.json
+          (cd publish && mcp-publisher publish)
 
   # --- registries: OIDC trusted publishing (#1642) -----------------------------
   # No registry token exists. Each publish job asks GitHub for an ID token
@@ -838,9 +841,10 @@ jobs:
       - id: live
         run: |
           set -euo pipefail
-          # jubarte-docx (the engine) and jubarte-redlines (its shim).
+          # jubarte-docx (the engine), jubarte-redlines (its shim) and
+          # jubarte-mcp (its MCP launcher).
           live=true
-          for dist in jubarte-docx jubarte-redlines; do
+          for dist in jubarte-docx jubarte-redlines jubarte-mcp; do
             # The listing is saved as data and queried with jq; nothing
             # downloaded reaches an interpreter.
             listing="$RUNNER_TEMP/$dist.json"
@@ -852,7 +856,7 @@ jobs:
             fi
           done
           if [ "$live" = true ]; then
-            echo "both distributions hold $VER: skipped"
+            echo "every distribution holds $VER: skipped"
             echo "live=true" >> "$GITHUB_OUTPUT"
           fi
       - if: steps.live.outputs.live != 'true'

@@ -41,6 +41,12 @@ def shim_files(version: str) -> tuple[str, str]:
     return (f"jubarte_redlines-{version}-py3-none-any.whl", f"jubarte_redlines-{version}.tar.gz")
 
 
+def launcher_files(version: str) -> tuple[str, str]:
+    """The `jubarte-mcp` launcher's wheel and sdist (jubarte-python/mcp,
+    arthrod/jubarte#336): pure Python, the Registry's package for the server."""
+    return (f"jubarte_mcp-{version}-py3-none-any.whl", f"jubarte_mcp-{version}.tar.gz")
+
+
 def missing_platforms(filenames: list[str], *, version: str) -> set[str]:
     """Required tags with no wheel of exactly `version`.
 
@@ -79,6 +85,11 @@ def main(argv: list[str] | None = None) -> int:
     lost = [f for f in shim if f not in present]
     if lost:
         print(f"missing jubarte-redlines shim for {args.version}: {', '.join(lost)}", file=sys.stderr)
+        return 1
+    launcher = [f for f in launcher_files(args.version) if args.sdist or f.endswith(".whl")]
+    lost = [f for f in launcher if f not in present]
+    if lost:
+        print(f"missing jubarte-mcp launcher for {args.version}: {', '.join(lost)}", file=sys.stderr)
         return 1
     print(f"all {len(REQUIRED_WHEEL_TAGS)} advertised wheel platforms present for {args.version}")
     return 0

@@ -46,6 +46,13 @@ PLUGIN_ICON = ".claude-plugin/icon.svg"
 # release, so a version bump leaves it alone and --check validates its shape.
 MARKETPLACE = ".claude-plugin/marketplace.json"
 ZERO = "0" * 64
+# The repository root holds no binary, so the manifests galleries read from
+# it (Gemini's extension gallery, the Claude and Codex marketplaces, the MCP
+# Registry's one server record) launch the PyPI launcher through uvx, on any
+# platform (arthrod/jubarte#336). jubarte-python/mcp is that launcher.
+SERVER_NAME = "io.github.jandira-tech/jubarte"
+LAUNCHER = "jubarte-mcp"
+ROOT_DESCRIPTION = "Read, edit, compare, validate and render Word .docx files, with tracked-changes redlines."
 
 
 def version_at(root: Path) -> str:
@@ -181,6 +188,99 @@ def manifests(version: str, target: str, variant: str, *, mcpb_sha256: str = "0"
     }
 
 
+def uvx(version: str, root: str) -> dict:
+    return {"command": "uvx", "args": [f"{LAUNCHER}@{version}", "--root", root]}
+
+
+def canonical_record(version: str, mcpb_sha256: dict[str, str] | None = None) -> dict:
+    """The one MCP Registry server: the PyPI launcher, then each target's full
+    .mcpb (its digest zero until a release measures it)."""
+    digests = mcpb_sha256 or {}
+    bundles = [
+        {
+            "registryType": "mcpb",
+            "identifier": f"{REPO}/releases/download/v{version}/{row_names(version, 'full', target)[1]}",
+            "fileSha256": digests.get(target, ZERO),
+            "transport": {"type": "stdio"},
+        }
+        for target in TARGETS
+    ]
+    return {
+        "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+        "name": SERVER_NAME,
+        "title": "Jubarte",
+        "description": ROOT_DESCRIPTION,
+        "version": version,
+        "websiteUrl": "https://jubarte.pro",
+        "repository": {"url": REPO, "source": "github"},
+        "packages": [
+            {
+                "registryType": "pypi",
+                "registryBaseUrl": "https://pypi.org",
+                "identifier": LAUNCHER,
+                "version": version,
+                "runtimeHint": "uvx",
+                "transport": {"type": "stdio"},
+                "packageArguments": [
+                    {
+                        "type": "named",
+                        "name": "--root",
+                        "description": "Folder Jubarte may read and write (default: the working directory).",
+                        "format": "filepath",
+                    }
+                ],
+            },
+            *bundles,
+        ],
+    }
+
+
+def root_manifests(version: str) -> dict[str, bytes]:
+    """The source tree's own manifests: portable, launched through uvx."""
+    metadata = {
+        "name": "jubarte",
+        "version": version,
+        "description": ROOT_DESCRIPTION,
+        "author": {"name": "Jandira Technologies, LLC"},
+        "homepage": "https://jubarte.pro",
+        "repository": REPO,
+        "license": "Apache-2.0",
+        "keywords": ["docx", "word", "redline", "mcp"],
+    }
+    claude = {
+        **metadata,
+        "icon": "./" + PLUGIN_ICON,
+        "userConfig": {
+            "root": {
+                "type": "directory",
+                "title": "Document folder",
+                "description": "Absolute folder Jubarte may read and write.",
+                "required": True,
+            }
+        },
+        "skills": "./skills/",
+        "mcpServers": {"jubarte": uvx(version, "${user_config.root}")},
+    }
+    codex = {**metadata, "skills": "./skills/", "mcpServers": "./.mcp.json"}
+    gemini = {
+        "name": "jubarte",
+        "version": version,
+        "description": ROOT_DESCRIPTION,
+        "mcpServers": {"jubarte": uvx(version, "${workspacePath}")},
+        "contextFileName": "GEMINI.md",
+    }
+    return {
+        path: encode(data)
+        for path, data in {
+            ".claude-plugin/plugin.json": claude,
+            ".codex-plugin/plugin.json": codex,
+            ".mcp.json": {"mcpServers": {"jubarte": uvx(version, ".")}},
+            "gemini-extension.json": gemini,
+            "server.json": canonical_record(version),
+        }.items()
+    }
+
+
 def marketplace(version: str) -> dict:
     """The plugin marketplace for `version`, its archive digests left zero."""
     plugins = [
@@ -197,6 +297,8 @@ def marketplace(version: str) -> dict:
         for variant in RELEASED_VARIANTS
         for target in TARGETS
     ]
+    # First, the repository itself: portable, it launches `uvx jubarte-mcp`.
+    plugins.insert(0, {"name": "jubarte", "version": version, "description": ROOT_DESCRIPTION, "source": "./"})
     return {
         "name": "jubarte",
         "owner": {"name": "Jandira Technologies, LLC"},
@@ -222,6 +324,8 @@ def check_marketplace(data: dict) -> None:
     if _without_digests(data) != _without_digests(marketplace(version)):
         raise ValueError(f"marketplace differs from the {version} template")
     for plugin in data["plugins"]:
+        if not isinstance(plugin["source"], dict):
+            continue
         if not re.fullmatch(r"[0-9a-f]{64}", str(plugin["source"].get("sha256"))):
             raise ValueError(f"{plugin['name']}: sha256 is not 64 lowercase hex")
 
@@ -234,17 +338,15 @@ def generate(version: str) -> dict[str, bytes]:
             outputs.update(
                 {f"{folder}/{path}": content for path, content in manifests(version, target, variant).items()}
             )
-    # Source-tree defaults describe the first table target. Ship a generated,
-    # staged wrapper, never install this source checkout as a binary release.
-    defaults = manifests(version, next(iter(TARGETS)), "full")
-    for path in [".claude-plugin/plugin.json", ".codex-plugin/plugin.json", "gemini-extension.json", "server.json"]:
-        outputs[path] = defaults[path]
+    # The source tree's own manifests launch the PyPI launcher; the
+    # per-target wrappers above carry the native engine.
+    outputs.update(root_manifests(version))
     count = len(TARGETS) * len(RELEASED_VARIANTS)
     outputs['scripts/release_skill_checklist.txt'] = (
         '# SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC\n'
         '# SPDX-License-Identifier: Apache-2.0\n'
         f'12|you|Check the skill release assets: {count} skill ZIPs, {count} plugin ZIPs, '
-        f'{count} MCPBs, {count} Registry records, 1 server.json default, '
+        f'{count} MCPBs, {count} per-target Registry records, 1 server.json (the one Registry server), '
         '1 marketplace.json, 1 sizes.json, 1 skill-artifact-digests.json; '
         'all named in SHA256SUMS.txt|gh release view v@V@ --web\n'
     ).encode()

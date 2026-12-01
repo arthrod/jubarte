@@ -397,10 +397,11 @@ crates_has()  { scripts/publish_crates.sh "$VER" --pending 2>/dev/null | tail -1
 # The project listing, not /pypi/<name>/<version>/json: PyPI's CDN keeps a
 # 404 for that URL once anything asked before the upload (the v0.11.0 verify
 # failed on a live release), while the listing is purged on upload.
-# jubarte-docx is the engine's distribution and jubarte-redlines its shim
-# (jubarte-python/compat); a release holds both.
+# jubarte-docx is the engine's distribution, jubarte-redlines its shim
+# (jubarte-python/compat) and jubarte-mcp its MCP launcher
+# (jubarte-python/mcp); a release holds all three.
 pypi_dist_has() { curl -sf --max-time 15 "https://pypi.org/pypi/$1/json" | python3 -c 'import json, sys; sys.exit(sys.argv[1] not in json.load(sys.stdin)["releases"])' "$VER"; }
-pypi_has()    { pypi_dist_has jubarte-docx && pypi_dist_has jubarte-redlines; }
+pypi_has()    { pypi_dist_has jubarte-docx && pypi_dist_has jubarte-redlines && pypi_dist_has jubarte-mcp; }
 npm_has()     { [ "$(npm view "jubarte-wasm@$VER" version 2>/dev/null)" = "$VER" ]; }
 npm_cli_has() { [ "$(npm view "jubarte-redlines@$VER" version 2>/dev/null)" = "$VER" ]; }
 ghrel_has()   { gh release view "$TAG" -R jandira-tech/jubarte >/dev/null 2>&1; }
@@ -1026,6 +1027,11 @@ sed -i.bak -E -e "s/^version = \"[0-9]+\.[0-9]+\.[0-9]+\"$/version = \"$VER\"/" 
   -e "s/(jubarte-docx(\[mcp\])?)==[0-9]+\.[0-9]+\.[0-9]+\"/\1==$VER\"/g" \
   jubarte-python/compat/pyproject.toml && rm jubarte-python/compat/pyproject.toml.bak
 step "jubarte-python/compat/pyproject.toml (the jubarte-redlines shim) → $VER, pinning jubarte-docx==$VER"
+# The jubarte-mcp launcher (#336): its version and its jubarte-docx[mcp] pin.
+sed -i.bak -E -e "s/^version = \"[0-9]+\.[0-9]+\.[0-9]+\"$/version = \"$VER\"/" \
+  -e "s/(jubarte-docx\[mcp\])==[0-9]+\.[0-9]+\.[0-9]+\"/\1==$VER\"/g" \
+  jubarte-python/mcp/pyproject.toml && rm jubarte-python/mcp/pyproject.toml.bak
+step "jubarte-python/mcp/pyproject.toml (the jubarte-mcp launcher) → $VER, pinning jubarte-docx[mcp]==$VER"
 (cd jubarte-wasm/npm && npm pkg set "version=$VER" >/dev/null)
 # `npx jubarte-redlines` runs on the jubarte-wasm of its own release.
 (cd jubarte-wasm/cli && npm pkg set "version=$VER" "dependencies.jubarte-wasm=^$VER" >/dev/null)
@@ -1044,12 +1050,15 @@ half_bumped() {
   die "$1 is not on $VER after the version sync — a half-bumped tree from an interrupted step 1; fix $1 by hand, commit or reset, and rerun"
 }
 for f in Cargo.toml jubarte-python/Cargo.toml jubarte-wasm/Cargo.toml \
-         jubarte-rust-inproc/Cargo.toml jubarte-python/compat/pyproject.toml; do
+         jubarte-rust-inproc/Cargo.toml jubarte-python/compat/pyproject.toml \
+         jubarte-python/mcp/pyproject.toml; do
   # a comment may follow the version (the root Cargo.toml has one)
   grep -Eq "^version = \"$VER\"[[:space:]]*(#.*)?$" "$f" || half_bumped "$f"
 done
 [ "$(grep -c "jubarte-docx\(\[mcp\]\)\?==$VER\"" jubarte-python/compat/pyproject.toml)" = 2 ] \
   || half_bumped "jubarte-python/compat/pyproject.toml (its jubarte-docx pins)"
+[ "$(grep -c "jubarte-docx\[mcp\]==$VER\"" jubarte-python/mcp/pyproject.toml)" = 1 ] \
+  || half_bumped "jubarte-python/mcp/pyproject.toml (its jubarte-docx[mcp] pin)"
 for f in jubarte-wasm/npm/package.json jubarte-wasm/cli/package.json \
          gemini-extension.json; do
   grep -q "\"version\": \"$VER\"" "$f" || half_bumped "$f"
@@ -1532,7 +1541,7 @@ else
       jubarte-python/README.md crates/*/README.md \
       jubarte-python/Cargo.toml jubarte-python/Cargo.lock \
       jubarte-python/pyproject.toml jubarte-python/uv.lock \
-      jubarte-python/compat/pyproject.toml \
+      jubarte-python/compat/pyproject.toml jubarte-python/mcp/pyproject.toml \
       jubarte-wasm/Cargo.toml \
       jubarte-wasm/Cargo.lock jubarte-wasm/npm/package.json jubarte-wasm/cli/package.json \
       jubarte-rust-inproc/Cargo.toml jubarte-rust-inproc/Cargo.lock \
@@ -1863,6 +1872,7 @@ elif [ "$LOCAL_PUBLISH" = 1 ]; then
       uvx --no-build --from maturin==1.16.0 maturin build --release --manifest-path jubarte-python/Cargo.toml --out dist/pypi
     uvx --no-build --from maturin==1.16.0 maturin sdist --manifest-path jubarte-python/Cargo.toml --out dist/pypi
     uv build jubarte-python/compat --out-dir dist/pypi
+    uv build jubarte-python/mcp --out-dir dist/pypi
     echo "  ! only the local-platform wheel + sdist will reach PyPI (--no-wait given)" >&2
   fi
   if [ "$got_wheels" = 1 ]; then

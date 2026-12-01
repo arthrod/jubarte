@@ -17,7 +17,7 @@ import zipfile
 from check_skill_package import (
     Entry, FULL_ARCHIVE_BOUND, archive_content, archive_entries, check_entries, check_tree, record_kind,
 )
-from gen_market_manifests import ROOT, TARGETS, RELEASED_VARIANTS, PLUGIN_ICON, encode, manifests, row_names, record_name
+from gen_market_manifests import ROOT, TARGETS, RELEASED_VARIANTS, PLUGIN_ICON, canonical_record, encode, manifests, row_names, record_name
 from gen_market_manifests import marketplace as template_marketplace
 from package_skill import check_binary, package_files, user_readme, gemini_context
 
@@ -138,9 +138,13 @@ def metadata(paths: dict[str, Path], sizes: dict, version: str) -> dict[str, byt
             record = json.loads(manifests(version, target, variant)['server.json'])
             record['packages'][0]['fileSha256'] = hashes[row_names(version, variant, target)[1]]
             outputs[record_name(variant, target)] = encode(record)
-    # A valid single-server default, plus ten individually publishable records.
-    outputs['server.json'] = outputs[record_name('full', next(iter(TARGETS)))]
+    # The one server the Registry publishes (arthrod/jubarte#336): the PyPI
+    # launcher and every target's full .mcpb, measured.
+    outputs['server.json'] = encode(canonical_record(
+        version, {target: hashes[row_names(version, 'full', target)[1]] for target in TARGETS}))
     for plugin in marketplace['plugins']:
+        if not isinstance(plugin['source'], dict):
+            continue
         plugin['source']['sha256'] = hashes[plugin['source']['url'].rsplit('/', 1)[1]]
     outputs['marketplace.json'] = encode(marketplace)
     outputs['sizes.json'] = encode(sizes)

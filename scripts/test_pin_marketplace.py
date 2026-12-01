@@ -14,9 +14,14 @@ from pin_marketplace import pin
 VERSION = "1.2.3"
 
 
+
+def archives(data: dict) -> list[dict]:
+    """The archive plugins; the repository plugin (source "./") has no digest."""
+    return [p for p in data["plugins"] if isinstance(p["source"], dict)]
+
 def released(version: str = VERSION) -> dict:
     data = marketplace(version)
-    for n, plugin in enumerate(data["plugins"], start=1):
+    for n, plugin in enumerate(archives(data), start=1):
         plugin["source"]["sha256"] = f"{n:064x}"
     return data
 
@@ -26,7 +31,7 @@ def release_dir(tmp_path: Path, data: dict, *, list_marketplace: bool = True, su
     folder.mkdir()
     body = encode(data)
     (folder / "marketplace.json").write_bytes(body)
-    lines = {p["source"]["url"].rsplit("/", 1)[1]: p["source"]["sha256"] for p in data["plugins"]}
+    lines = {p["source"]["url"].rsplit("/", 1)[1]: p["source"]["sha256"] for p in archives(data)}
     lines.update(sums or {})
     if list_marketplace:
         lines["marketplace.json"] = hashlib.sha256(body).hexdigest()
@@ -66,14 +71,14 @@ def test_a_doubtful_release_is_refused_and_the_source_is_untouched(tmp_path, roo
     data = released()
     kwargs = {}
     if spoil == "zero digest":
-        data["plugins"][0]["source"]["sha256"] = "0" * 64
+        archives(data)[0]["source"]["sha256"] = "0" * 64
     elif spoil == "digest disagrees with SHA256SUMS":
-        name = data["plugins"][1]["source"]["url"].rsplit("/", 1)[1]
+        name = archives(data)[1]["source"]["url"].rsplit("/", 1)[1]
         kwargs["sums"] = {name: "f" * 64}
     elif spoil == "marketplace not in SHA256SUMS":
         kwargs["list_marketplace"] = False
     elif spoil == "template mismatch":
-        data["plugins"][2]["source"]["url"] = "https://example.com/evil.zip"
+        archives(data)[2]["source"]["url"] = "https://example.com/evil.zip"
     elif spoil == "other version":
         data = released("1.2.4")
     with pytest.raises(ValueError):
@@ -92,9 +97,9 @@ def test_the_check_refuses_drift(field):
     if field == "name":
         data["plugins"][0]["name"] = "jubarte-other"
     elif field == "url":
-        data["plugins"][0]["source"]["url"] += "x"
+        archives(data)[0]["source"]["url"] += "x"
     else:
-        data["plugins"][0]["source"]["sha256"] = "XYZ"
+        archives(data)[0]["source"]["sha256"] = "XYZ"
     with pytest.raises(ValueError):
         check_marketplace(data)
 

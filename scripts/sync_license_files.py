@@ -9,8 +9,8 @@
 The repository has one licence file, the root `LICENSE` (Apache-2.0), and
 one `NOTICE`, Jandira's. A registry packs only what is inside a package's
 folder, so every published folder carries a copy of both: each workspace
-crate, the Python bindings and their compatibility shim, and the two npm
-packages. Edit the root files only; this script copies them.
+crate, the Python bindings, their compatibility shim and MCP launcher,
+and the two npm packages. Edit the root files only; this script copies them.
 
 What comes from another project is noted beside it, in a
 `THIRD_PARTY_NOTICES.md`: a crate's at the crate's root, where it ships with
@@ -105,6 +105,7 @@ def package_dirs(root: Path) -> list[Path]:
         *crates,
         root / "jubarte-python",
         root / "jubarte-python" / "compat",
+        root / "jubarte-python" / "mcp",
         root / "jubarte-wasm" / "npm",
         root / "jubarte-wasm" / "cli",
     ]

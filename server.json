@@ -1,16 +1,68 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "name": "io.github.jandira-tech/jubarte-full-macos-aarch64",
-  "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
+  "name": "io.github.jandira-tech/jubarte",
+  "title": "Jubarte",
+  "description": "Read, edit, compare, validate and render Word .docx files, with tracked-changes redlines.",
   "version": "0.21.0",
+  "websiteUrl": "https://jubarte.pro",
   "repository": {
     "url": "https://github.com/jandira-tech/jubarte",
     "source": "github"
   },
   "packages": [
     {
+      "registryType": "pypi",
+      "registryBaseUrl": "https://pypi.org",
+      "identifier": "jubarte-mcp",
+      "version": "0.21.0",
+      "runtimeHint": "uvx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "named",
+          "name": "--root",
+          "description": "Folder Jubarte may read and write (default: the working directory).",
+          "format": "filepath"
+        }
+      ]
+    },
+    {
       "registryType": "mcpb",
       "identifier": "https://github.com/jandira-tech/jubarte/releases/download/v0.21.0/jubarte-full-0.21.0-macos.aarch64.mcpb",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/jandira-tech/jubarte/releases/download/v0.21.0/jubarte-full-0.21.0-macos.x86_64.mcpb",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/jandira-tech/jubarte/releases/download/v0.21.0/jubarte-full-0.21.0-linux.musl.x86_64.mcpb",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/jandira-tech/jubarte/releases/download/v0.21.0/jubarte-full-0.21.0-linux.musl.aarch64.mcpb",
+      "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "transport": {
+        "type": "stdio"
+      }
+    },
+    {
+      "registryType": "mcpb",
+      "identifier": "https://github.com/jandira-tech/jubarte/releases/download/v0.21.0/jubarte-full-0.21.0-windows.x86_64.mcpb",
       "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "transport": {
         "type": "stdio"

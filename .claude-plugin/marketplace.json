@@ -9,6 +9,12 @@
   },
   "plugins": [
     {
+      "name": "jubarte",
+      "version": "0.20.0",
+      "description": "Read, edit, compare, validate and render Word .docx files, with tracked-changes redlines.",
+      "source": "./"
+    },
+    {
       "name": "jubarte-full-macos-aarch64",
       "version": "0.20.0",
       "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",

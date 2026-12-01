@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "jubarte": {
+      "command": "uvx",
+      "args": [
+        "jubarte-mcp@0.21.0",
+        "--root",
+        "."
+      ]
+    }
+  }
+}

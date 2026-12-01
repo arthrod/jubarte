@@ -1,7 +1,7 @@
 {
-  "name": "jubarte-full-macos-aarch64",
+  "name": "jubarte",
   "version": "0.21.0",
-  "description": "Read, edit, compare, validate and render Word documents with a bundled native engine.",
+  "description": "Read, edit, compare, validate and render Word .docx files, with tracked-changes redlines.",
   "author": {
     "name": "Jandira Technologies, LLC"
   },
@@ -11,7 +11,8 @@
   "keywords": [
     "docx",
     "word",
-    "redline"
+    "redline",
+    "mcp"
   ],
   "icon": "./.claude-plugin/icon.svg",
   "userConfig": {
@@ -25,9 +26,9 @@
   "skills": "./skills/",
   "mcpServers": {
     "jubarte": {
-      "command": "${CLAUDE_PLUGIN_ROOT}/skills/jubarte/bin/jubarte",
+      "command": "uvx",
       "args": [
-        "mcp",
+        "jubarte-mcp@0.21.0",
         "--root",
         "${user_config.root}"
       ]

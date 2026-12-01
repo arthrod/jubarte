@@ -36,7 +36,7 @@ PUBLISHED_0_10_1 = [
 def complete_set(version: str) -> list[str]:
     """Every engine wheel plus the jubarte-redlines shim's wheel."""
     wheels = [f"jubarte_docx-{version}-cp310-abi3-{tag}.whl" for tag in REQUIRED_WHEEL_TAGS]
-    return [*wheels, f"jubarte_redlines-{version}-py3-none-any.whl"]
+    return [*wheels, f"jubarte_redlines-{version}-py3-none-any.whl", f"jubarte_mcp-{version}-py3-none-any.whl"]
 
 
 class MissingPlatforms(unittest.TestCase):
@@ -131,7 +131,7 @@ class CommandLine(unittest.TestCase):
         self.assertIn(REQUIRED_WHEEL_TAGS[0], err)
 
     def test_sdist_requires_the_versions_sdists(self) -> None:
-        names = [*complete_set("0.11.2"), "jubarte_docx-0.11.1.tar.gz", "jubarte_redlines-0.11.2.tar.gz"]
+        names = [*complete_set("0.11.2"), "jubarte_docx-0.11.1.tar.gz", "jubarte_redlines-0.11.2.tar.gz", "jubarte_mcp-0.11.2.tar.gz"]
         code, _out, err = self.run_stdin(names, "--version", "0.11.2", "--sdist")
         self.assertEqual(code, 1)
         self.assertIn("jubarte_docx-0.11.2.tar.gz", err)
@@ -148,6 +148,12 @@ class CommandLine(unittest.TestCase):
         code, _out, err = self.run_stdin(names, "--version", "0.19.0")
         self.assertEqual(code, 1)
         self.assertIn("jubarte_redlines-0.19.0-py3-none-any.whl", err)
+
+    def test_the_mcp_launcher_wheel_is_required(self) -> None:
+        names = [n for n in complete_set("0.21.1") if not n.startswith("jubarte_mcp-")]
+        code, _out, err = self.run_stdin(names, "--version", "0.21.1")
+        self.assertEqual(code, 1)
+        self.assertIn("jubarte_mcp-0.21.1-py3-none-any.whl", err)
 
     def test_wheels_under_the_old_engine_name_do_not_count(self) -> None:
         old = [f"jubarte_redlines-0.19.0-cp310-abi3-{tag}.whl" for tag in REQUIRED_WHEEL_TAGS]

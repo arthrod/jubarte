@@ -1256,6 +1256,8 @@ GH_RELEASE_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$*" in
       echo jubarte_docx-9.9.9.tar.gz
       echo jubarte_redlines-9.9.9-py3-none-any.whl
       echo jubarte_redlines-9.9.9.tar.gz
+      echo jubarte_mcp-9.9.9-py3-none-any.whl
+      echo jubarte_mcp-9.9.9.tar.gz
     fi ;;
   "run list"*)
     echo "42 ${GH_RUN_STATE:-in_progress}" ;;
@@ -1340,7 +1342,9 @@ class WheelDownload(unittest.TestCase):
     done
     echo jubarte_docx-9.9.9.tar.gz
     echo jubarte_redlines-9.9.9-py3-none-any.whl
-    echo jubarte_redlines-9.9.9.tar.gz ;;
+    echo jubarte_redlines-9.9.9.tar.gz
+    echo jubarte_mcp-9.9.9-py3-none-any.whl
+    echo jubarte_mcp-9.9.9.tar.gz ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
 """
@@ -1437,9 +1441,10 @@ fi
         return r, int(state.read_text()) if state.exists() else 0
 
     def test_a_listing_that_lags_the_upload_is_asked_again(self) -> None:
-        # Two misses, then jubarte-docx and jubarte-redlines on the third try.
+        # Two misses, then jubarte-docx, jubarte-redlines and jubarte-mcp
+        # on the third try.
         r, calls = self.probe("3")
-        self.assertEqual((r.stdout, calls), ("listed\n", 4), r.stderr)
+        self.assertEqual((r.stdout, calls), ("listed\n", 5), r.stderr)
 
     def test_a_version_that_never_appears_is_missing_after_a_bounded_wait(self) -> None:
         r, calls = self.probe("99")
@@ -1507,7 +1512,7 @@ class Checklist(unittest.TestCase):
         step = result.stdout.split('step 12 ', 1)[1].split('step 13 ', 1)[0]
         count = len(TARGETS) * len(RELEASED_VARIANTS)
         assert len(artifact_names('1.2.3')) == 3 * count
-        for label in ['skill ZIPs', 'plugin ZIPs', 'MCPBs', 'Registry records']:
+        for label in ['skill ZIPs', 'plugin ZIPs', 'MCPBs', 'per-target Registry records']:
             assert f'{count} {label}' in step, step
         for name in ['server.json', 'marketplace.json', 'sizes.json', 'skill-artifact-digests.json']:
             assert f'1 {name}' in step
@@ -2643,6 +2648,8 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
     if art sdist-9.9.9; then
       : > "$dir/sdist-9.9.9/jubarte_docx-9.9.9.tar.gz"
       : > "$dir/sdist-9.9.9/jubarte_redlines-9.9.9.tar.gz"
+      : > "$dir/sdist-9.9.9/jubarte_mcp-9.9.9-py3-none-any.whl"
+      : > "$dir/sdist-9.9.9/jubarte_mcp-9.9.9.tar.gz"
     fi
     for a in linux-x86_64 linux-aarch64 linux-musl-x86_64 linux-musl-aarch64 macos-x86_64 macos-aarch64 windows-x86_64; do
       ext=tar.gz; [ "$a" = windows-x86_64 ] && ext=zip

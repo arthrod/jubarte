@@ -33,7 +33,7 @@ class GeminiExtension(unittest.TestCase):
 
     def test_name_is_a_valid_extension_directory_name(self) -> None:
         self.assertRegex(self.data["name"], r"^[a-z0-9-]+$")
-        self.assertEqual(self.data["name"], "jubarte-full-macos-aarch64")
+        self.assertEqual(self.data["name"], "jubarte")
 
     def test_version_matches_cargo(self) -> None:
         self.assertEqual(self.data["version"], cargo_version())
@@ -53,10 +53,12 @@ class GeminiExtension(unittest.TestCase):
                 self.assertNotIn("trust", server)
 
     def test_the_server_is_jubarte_mcp_contained_to_the_workspace(self) -> None:
+        # The repository holds no binary: the PyPI launcher of this version
+        # runs through uvx on any platform (arthrod/jubarte#336).
         args = self.data["mcpServers"]["jubarte"]["args"]
-        self.assertEqual(args[0], "mcp")
+        self.assertEqual(self.data["mcpServers"]["jubarte"]["command"], "uvx")
+        self.assertEqual(args[0], f"jubarte-mcp@{cargo_version()}")
         self.assertEqual(args[args.index("--root") + 1], "${workspacePath}")
-        self.assertEqual(self.data["mcpServers"]["jubarte"]["command"], "${extensionPath}/skills/jubarte/bin/jubarte")
 
     def test_context_file_and_skill_exist(self) -> None:
         self.assertTrue((ROOT / self.data["contextFileName"]).is_file())

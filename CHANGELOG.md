@@ -15,6 +15,10 @@ See [docs/maintainers/VERSIONING.md](docs/maintainers/VERSIONING.md) for the rel
 
 ## [Unreleased]
 
+### Fixed
+
+- **One MCP server, launched the same way everywhere** (arthrod/jubarte#336). 0.21.0 reached the MCP Registry as five per-platform names, and the repository's root `gemini-extension.json`, Claude and Codex plugin manifests and `server.json` described the macOS arm64 build and launched a binary the source tree does not hold, so a gallery that installs from the repository got a server that could not start. A new PyPI distribution, `jubarte-mcp` (jubarte-python/mcp), depends on `jubarte-docx[mcp]` at the same version and runs its server, so `uvx jubarte-mcp --root DIR` works on every platform; its README names the Registry server. The root manifests now launch it through uvx, the Codex plugin gains `.mcp.json`, the plugin marketplace leads with the portable `jubarte` plugin (`/plugin install jubarte --marketplace jandira-tech/jubarte`), and each release publishes one Registry server, `io.github.jandira-tech/jubarte`, whose packages are the PyPI launcher and the five `.mcpb` bundles with their digests. `glama.json` names the Glama listing's maintainer.
+
 ## [0.21.0] - 2026-11-30
 
 > **Summary.** jubarte becomes an MCP server and an Agent Skill: `jubarte mcp` serves docx_* tools with a paginated document card for MCP Apps hosts, and each release ships the full skill package, plugin ZIPs and `.mcpb` bundles for five targets, listed in the MCP Registry. `--mode word-windows` follows Windows Word 2024's Compare. The embedded fonts become a feature, and a render that finds no usable face fails with FONT_UNAVAILABLE instead of drawing the wrong one. Compare fixes cover bare grid columns, nested cell deletions, range ends met before their starts and inline math revisions. On the 600-pair and 860-document sets, scored against Word's own output: redlines mean 75.55 (Docxodus 71.67), counting as 0 the 2 redlines Word crashed on while exporting; PDFs mean 77.87 (LibreOffice 58.07) with no failed document.

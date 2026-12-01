@@ -94,7 +94,7 @@ def test_integration_wrong_hash_is_refused(dist, kind):
     if kind == "server":
         data['packages'][0]['fileSha256'] = '0' * 64
     else:
-        data['plugins'][0]['source']['sha256'] = '0' * 64
+        data['plugins'][1]['source']['sha256'] = '0' * 64
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError, match="hash|metadata"):
         check_release(dist, VERSION)

@@ -73,15 +73,24 @@ def test_market_launches_are_native_and_target_specific(target, variant):
 
 def test_marketplace_lists_all_ten_qualified_artifacts():
     market = marketplace("1.2.3")
-    assert len(market["plugins"]) == 10
-    assert len({p["name"] for p in market["plugins"]}) == 10
+    archives = [p for p in market["plugins"] if p["name"] != "jubarte"]
+    assert len(archives) == 10
+    assert len({p["name"] for p in archives}) == 10
+
+
+def test_marketplace_leads_with_the_portable_repository_plugin():
+    """`/plugin install jubarte@jubarte` installs the repository root, which
+    launches `uvx jubarte-mcp` on any platform (arthrod/jubarte#336)."""
+    first = marketplace("1.2.3")["plugins"][0]
+    assert first["name"] == "jubarte"
+    assert first["source"] == "./"
 
 
 def test_marketplace_uses_installable_archives_and_kebab_names():
     import re
 
     market = marketplace("1.2.3")
-    for plugin in market["plugins"]:
+    for plugin in market["plugins"][1:]:
         assert re.fullmatch(r"[a-z0-9-]+", plugin["name"])
         assert isinstance(plugin["source"], dict), "metadata-only directories are not installable plugins"
         assert plugin["source"]["source"] == "archive"
@@ -89,8 +98,48 @@ def test_marketplace_uses_installable_archives_and_kebab_names():
 
 
 def test_codex_skill_only_until_native_launch_variables_are_verified():
-    plugin = json.loads(generate("1.2.3")[".codex-plugin/plugin.json"])
-    assert "mcpServers" not in plugin
+    for path, data in generate("1.2.3").items():
+        if path.startswith("packaging/") and path.endswith(".codex-plugin/plugin.json"):
+            assert "mcpServers" not in json.loads(data)
+
+
+UVX = ["uvx", "jubarte-mcp@1.2.3"]
+
+
+def test_root_manifests_are_platform_neutral_and_launch_uvx():
+    """The source tree holds no binary, so the manifests a gallery reads from
+    the repository root launch the PyPI server through uvx (#336)."""
+    out = generate("1.2.3")
+    gemini = json.loads(out["gemini-extension.json"])
+    assert gemini["name"] == "jubarte"
+    launch = gemini["mcpServers"]["jubarte"]
+    assert [launch["command"], *launch["args"]] == [*UVX, "--root", "${workspacePath}"]
+    claude = json.loads(out[".claude-plugin/plugin.json"])
+    assert claude["name"] == "jubarte"
+    launch = claude["mcpServers"]["jubarte"]
+    assert [launch["command"], *launch["args"]] == [*UVX, "--root", "${user_config.root}"]
+    codex = json.loads(out[".codex-plugin/plugin.json"])
+    assert codex["name"] == "jubarte"
+    assert codex["mcpServers"] == "./.mcp.json"
+    launch = json.loads(out[".mcp.json"])["mcpServers"]["jubarte"]
+    assert [launch["command"], *launch["args"]] == [*UVX, "--root", "."]
+    for path in ("gemini-extension.json", ".claude-plugin/plugin.json", ".codex-plugin/plugin.json", ".mcp.json", "server.json"):
+        assert b"bin/jubarte" not in out[path], path
+        assert b"macos-aarch64" not in out[path], path
+
+
+def test_root_registry_record_is_the_one_canonical_server():
+    record = json.loads(generate("1.2.3")["server.json"])
+    assert record["name"] == "io.github.jandira-tech/jubarte"
+    assert record["version"] == "1.2.3"
+    pypi, *bundles = record["packages"]
+    assert pypi["registryType"] == "pypi"
+    assert pypi["identifier"] == "jubarte-mcp"
+    assert pypi["version"] == "1.2.3"
+    assert pypi["runtimeHint"] == "uvx"
+    assert pypi["transport"] == {"type": "stdio"}
+    assert [b["registryType"] for b in bundles] == ["mcpb"] * len(TARGETS)
+    assert all(b["identifier"].startswith("https://github.com/jandira-tech/jubarte/releases/download/v1.2.3/jubarte-full-1.2.3-") for b in bundles)
 
 
 def test_integration_generator_detects_missing_changed_and_stale_outputs(tmp_path):
@@ -112,7 +161,7 @@ def test_integration_generator_detects_missing_changed_and_stale_outputs(tmp_pat
 
 def test_claude_root_is_required_user_config_not_conditional_project_variable():
     for path, data in generate("1.2.3").items():
-        if path.endswith("/plugin.json") and ".claude-plugin" in path:
+        if path.startswith("packaging/") and path.endswith(".claude-plugin/plugin.json"):
             plugin = json.loads(data)
             assert plugin["mcpServers"]["jubarte"]["args"] == ["mcp", "--root", "${user_config.root}"]
             root = plugin["userConfig"]["root"]
@@ -225,7 +274,7 @@ def test_integration_installed_validator_registry():
     # Empty registry deliberately prevents remote reference retrieval.
     validator = Draft202012Validator(schema, registry=Registry())
     for path, data in generate("1.2.3").items():
-        if path.endswith("/server.json"):
+        if path.endswith("server.json"):
             validator.validate(json.loads(data))
 
 

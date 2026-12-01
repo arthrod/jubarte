@@ -357,45 +357,38 @@ Browser builds are exported from `jubarte-wasm/web` and
 
 ### MCP server and Agent Skill
 
-The native `jubarte mcp --root /absolute/documents` server exposes the Rust
-engine over stdio. Both full and slim skill packages contain its tools,
-immutable skill text and MCP Apps document card. `docx_view` accepts at most five
-rendered pages total across all documents per call; larger requests return
-`INVALID_ARGUMENT`. Full embeds fonts; slim
-needs host fonts for PDF/PNG. Run `jubarte doctor --json`; a font-less render
-returns `FONT_UNAVAILABLE`. Read, edit, compare and validate need no fonts.
-Full exceeds the 16 MiB skill ceiling; choose slim for hosts with that limit.
+Jubarte is an MCP server for Word documents: read, edit, compare, validate
+and render `.docx`, every edit returned as a clean copy plus a Word redline.
+It is listed in the [MCP Registry](https://registry.modelcontextprotocol.io/)
+as `io.github.jandira-tech/jubarte`. With [uv](https://docs.astral.sh/uv/)
+installed, one command runs it on any platform:
 
-Use a tagged release containing the skill artifacts. `VERSION`, `TARGET`,
-`VARIANT`, `PLATFORM`, extraction and verification are explained in the
-[installation guide](docs/adoption/skill.md); the source checkout contains no
-bundled executable. Generated manifests do not prove directory acceptance.
-
-In Claude Code 2.1.275 or later, install the default slim plugin for macOS arm64
-in one step. The command reads the repository's marketplace, which each
-release pins to its own archives and their digests:
-
-```text
-/plugin install jubarte-slim-macos-aarch64 --marketplace jandira-tech/jubarte
+```sh
+uvx jubarte-mcp --root /absolute/documents
 ```
 
-For the full variant with embedded fonts:
-
-```text
-/plugin install jubarte-full-macos-aarch64 --marketplace jandira-tech/jubarte
-```
-
-For older Claude Code, keep the two-step released-marketplace form below.
-
-| Market | Install after download and extraction |
+| Client | Install |
 | --- | --- |
-| Claude Code plugin marketplace | `claude plugin marketplace add "https://github.com/jandira-tech/jubarte/releases/download/v$VERSION/marketplace.json"`, then `claude plugin install jubarte-slim-macos-aarch64@jubarte` (choose your CPU/variant) |
-| Claude Desktop | `open "jubarte-$VARIANT-$VERSION-$PLATFORM.mcpb"` on macOS, or open the bundle through Desktop's extension UI |
+| Claude Code (2.1.275+) | `/plugin install jubarte --marketplace jandira-tech/jubarte` (server and skill), or `claude mcp add jubarte -- uvx jubarte-mcp --root "$PWD"` |
+| Claude Desktop | the signed `.mcpb` for your platform from the [releases](https://github.com/jandira-tech/jubarte/releases) (native engine, no Python) |
+| Gemini CLI | `gemini extensions install https://github.com/jandira-tech/jubarte` |
+| Codex | `codex mcp add jubarte -- uvx jubarte-mcp --root /absolute/documents`, or the plugin at this repository's root (`.codex-plugin/`) |
+| Cursor, VS Code, Windsurf, Zed, any JSON config | `{"mcpServers": {"jubarte": {"command": "uvx", "args": ["jubarte-mcp", "--root", "/absolute/documents"]}}}` |
+| Agent Skills folder | `cp -R skill/jubarte /absolute/project/.agents/skills/` from a release's skill ZIP |
+
+`--root` is the one folder the server may read and write. `docx_view`
+accepts at most five rendered pages per call; larger requests return
+`INVALID_ARGUMENT`. The `.mcpb` bundles, plugin ZIPs and skill ZIPs carry the
+native `jubarte mcp` with its fonts embedded, per platform; the
+[installation guide](docs/adoption/skill.md) explains `VERSION`, `TARGET` and
+`PLATFORM`, extraction and verification. Run `jubarte doctor --json` to see
+which fonts a render will use.
+
+| Native per-platform install | After download and extraction |
+| --- | --- |
+| Claude Code, pinned archive | `/plugin install jubarte-full-macos-aarch64 --marketplace jandira-tech/jubarte` (choose your platform) |
 | Gemini CLI extension | `gemini extensions install "$(pwd)/plugin"` |
 | Codex | `codex mcp add jubarte -- "$(pwd)/skill/jubarte/bin/jubarte" mcp --root /absolute/documents` |
-| MCP Registry | `gh release download "v$VERSION" --repo jandira-tech/jubarte --pattern "server-$VARIANT-$PLATFORM.json"`; install its referenced MCPB in a compatible client |
-| Agent Skills folder | `mkdir -p /absolute/project/.agents/skills` then `cp -R skill/jubarte /absolute/project/.agents/skills/` |
-| Smithery via MCPB | Download the same `.mcpb` and use Smithery's MCPB import/upload flow; a public listing remains subject to acceptance |
 | Direct stdio | `/absolute/path/to/skill/jubarte/bin/jubarte mcp --root /absolute/documents` |
 
 skills.sh / agentskills listings and Codex's plugin loader are covered in the
@@ -1328,10 +1321,11 @@ documents.
 - [Releases](https://github.com/jandira-tech/jubarte/releases)
 - [npm CLI](https://www.npmjs.com/package/jubarte-redlines)
 
-MCP Registry installation is pending until the owner configures three
-repository variables and OIDC publishing: `MCP_REGISTRY_NAMESPACE`,
+Each release publishes one MCP Registry server, `io.github.jandira-tech/jubarte`,
+whose packages are the `jubarte-mcp` launcher on PyPI and the five `.mcpb`
+bundles. The job reads three repository variables, `MCP_REGISTRY_NAMESPACE`,
 `MCP_PUBLISHER_VERSION` (the pinned `mcp-publisher` release, as `vX.Y.Z`) and
 `MCP_PUBLISHER_SHA256` (that archive's 64-character lowercase SHA-256). With
 the namespace unset, the release skips Registry publication with a warning;
 with the namespace set and either pin missing or malformed, the Registry job
-fails. Direct release downloads work either way.
+fails.

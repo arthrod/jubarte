@@ -46,6 +46,8 @@ def pin(release: Path, version: str, root: Path = ROOT) -> bool:
         raise ValueError(f"marketplace.json is not version {version}")
     check_marketplace(data)
     for plugin in data["plugins"]:
+        if not isinstance(plugin["source"], dict):
+            continue  # the repository itself ("./"): no archive to pin
         digest = plugin["source"]["sha256"]
         archive = plugin["source"]["url"].rsplit("/", 1)[1]
         if digest == ZERO:

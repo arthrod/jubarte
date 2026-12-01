@@ -109,6 +109,7 @@ class SyncLicenseFiles(unittest.TestCase):
         self.write("crates/jubarte-x/THIRD_PARTY_NOTICES.md", NOTICE_FILE)
         for folder in (
             "jubarte-python/compat",
+            "jubarte-python/mcp",
             "jubarte-python/python/jubarte",
             "jubarte-wasm/npm",
             "jubarte-wasm/cli",
@@ -139,12 +140,13 @@ class SyncLicenseFiles(unittest.TestCase):
             "crates/jubarte-x",
             "jubarte-python",
             "jubarte-python/compat",
+            "jubarte-python/mcp",
             "jubarte-wasm/npm",
             "jubarte-wasm/cli",
         ):
             for name in ("LICENSE", "NOTICE"):
                 self.assertEqual((self.root / folder / name).read_bytes(), (self.root / name).read_bytes())
-        for folder in ("jubarte-python", "jubarte-python/compat", "jubarte-wasm/cli"):
+        for folder in ("jubarte-python", "jubarte-python/compat", "jubarte-python/mcp", "jubarte-wasm/cli"):
             self.assertFalse((self.root / folder / "THIRD_PARTY_NOTICES.md").exists(), folder)
         # the wheel installs the Python one with the package; npm packs its root
         for folder in ("jubarte-python/python/jubarte", "jubarte-wasm/npm"):
@@ -171,7 +173,7 @@ class SyncLicenseFiles(unittest.TestCase):
         self.refused("NOTICE names the MCP App view")
 
     def test_package_notice_cannot_claim_an_absent_ui_bundle(self) -> None:
-        for folder in ("crates/jubarte-x", "jubarte-python/compat", "jubarte-wasm/npm", "jubarte-wasm/cli"):
+        for folder in ("crates/jubarte-x", "jubarte-python/compat", "jubarte-python/mcp", "jubarte-wasm/npm", "jubarte-wasm/cli"):
             with self.subTest(folder=folder):
                 path = f"{folder}/NOTICE"
                 shared = (self.root / "NOTICE").read_text()
