@@ -146,3 +146,91 @@ fn a_bare_paragraph_takes_its_slots_line_whatever_program_the_slot_holds() {
         );
     }
 }
+
+/// An Arial 10 pt document with three paragraphs of Word's default list:
+/// `bullet` in Symbol, a tab, text; hanging 18 pt, no space after.
+fn symbol_bulleted_docx(bullet: char) -> Vec<u8> {
+    let item = |text: &str| {
+        format!(
+            r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    };
+    package(&[
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            &format!(
+                r#"<w:document xmlns:w="{W}"><w:body>{}{}{}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#,
+                item("First item"),
+                item("Second item"),
+                item("Third item")
+            ),
+        ),
+        (
+            "word/styles.xml",
+            &format!(
+                r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Arial" w:cs="Arial"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>"#
+            ),
+        ),
+        (
+            "word/numbering.xml",
+            &format!(
+                r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="{bullet}"/><w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="720"/></w:tabs><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:cs="Symbol" w:hint="default"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+            ),
+        ),
+    ])
+}
+
+#[test]
+fn a_symbol_bulleted_line_keeps_symbols_part_above_the_baseline() {
+    // #346, panel member 10: Word's bullets are U+F0B7 in Symbol, whose
+    // hhea line is 1.2251 em. Over Arial 10 pt text a bullet line is 12.17:
+    // Symbol's part above the baseline (12.25 less its 2.20) over Arial's
+    // 2.12 below, which is what the native binary lays with Word's
+    // Symbol.ttf. The slot's embedded stand-in is Liberation Sans (1.1499
+    // em), which gave 11.50.
+    let docx = symbol_bulleted_docx('\u{F0B7}');
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(ys.len(), 3, "three lines with ink: {ys:?}");
+    for (a, b) in ys.windows(2).map(|w| (w[0], w[1])) {
+        let pitch = a - b;
+        assert!(
+            (pitch - 12.17).abs() < 0.02,
+            "a Symbol-bulleted line of Arial 10 pt is 12.17 pt; got {pitch} (ys {ys:?})"
+        );
+    }
+}
+
+#[test]
+fn the_symbol_slot_measures_symbols_line_and_paints_its_stand_ins_glyphs() {
+    // Word's Symbol.ttf 5.00i (DFonts): hhea 2059 / -450 / 0, typographic
+    // descender -442, Windows ascent and descent 2059 / 450, in 2048.
+    let symbol = Face::bundled(FaceId::Symbol);
+    let sans = Face::bundled(FaceId::SansRegular);
+    let (line, below, above) = (
+        symbol.single_line_pt(10.0),
+        symbol.line_descent_pt(10.0),
+        symbol.ascent_pt(10.0),
+    );
+    assert!(
+        (line - 12.25).abs() < 0.005
+            && (below - 2.20).abs() < 0.005
+            && (above - 10.05).abs() < 0.005,
+        "Symbol's line at 10 pt is 12.25, 2.20 of it below the baseline, its first line 10.05 down; got {line}, {below}, {above}"
+    );
+    assert!(
+        std::ptr::eq(symbol.bytes(), sans.bytes()),
+        "the slot still paints Liberation Sans's program"
+    );
+}

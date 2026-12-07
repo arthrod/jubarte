@@ -1004,6 +1004,45 @@ impl FaceId {
             Self::Symbol => "Symbol",
         }
     }
+
+    /// The family's line where the slot's embedded program is another
+    /// family's with a different one. `None` where the program is the
+    /// family's own or its metric twin (Carlito, Liberation), and where the
+    /// family is not measured yet (#348).
+    fn family_line(self) -> Option<FamilyLine> {
+        match self {
+            // Word's Symbol.ttf 5.00i (DFonts). The slot embeds Liberation
+            // Sans for Symbol's U+F0xx glyphs: 1.1499 em against 1.2251.
+            Self::Symbol => Some(FamilyLine {
+                upem: 2048,
+                ascent: 2059,
+                descent: -450,
+                line_gap: 0,
+                run_descent: -442,
+                win_ascent: 2059,
+                win_descent: 450,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// The vertical tables of the family a slot's embedded program stands in
+/// for, read from the file Word used: the line Word gives that family,
+/// which the stand-in's own tables do not have (#346). In the family's
+/// units (`upem`).
+struct FamilyLine {
+    upem: u16,
+    /// hhea ascender, descender and lineGap.
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    /// The descender a run keeps under its baseline ([`Face::descent`]):
+    /// the typographic one where the file has it, else hhea's.
+    run_descent: i16,
+    /// OS/2 Windows ascent and descent, for the first line's paint ascent.
+    win_ascent: u16,
+    win_descent: u16,
 }
 
 /// Parsed metrics + cmap for one bundled, system-overlaid or embedded face.
@@ -1085,7 +1124,32 @@ impl<'a> Face<'a> {
     /// `embedded-fonts` has none (a test build always carries them).
     #[cfg(any(feature = "embedded-fonts", test))]
     fn embedded(id: FaceId) -> Option<Self> {
-        Self::from_bytes(id, id.bytes(), id.postscript().to_string())
+        let mut face = Self::from_bytes(id, id.bytes(), id.postscript().to_string())?;
+        // A program standing in for another family measures that family's
+        // line (#346).
+        if let Some(family) = id.family_line() {
+            face.measure_family_line(&family);
+        }
+        Some(face)
+    }
+
+    /// Measure as the slot's family does, in this program's units: the
+    /// arithmetic [`Self::from_bytes`] runs on a face that does not set
+    /// USE_TYPO_METRICS. The glyphs and their advances stay the program's.
+    fn measure_family_line(&mut self, family: &FamilyLine) {
+        let scale = self.upem / f32::from(family.upem);
+        let descent = f32::from(family.descent).abs();
+        self.descent = f32::from(family.run_descent) * scale;
+        self.line_height =
+            (f32::from(family.ascent) + descent + f32::from(family.line_gap)) * scale;
+        self.line_descent = descent * scale;
+        let win_ascent = f32::from(family.win_ascent) * scale;
+        let win_total = win_ascent + f32::from(family.win_descent) * scale;
+        self.paint_ascent = if win_total > self.line_height {
+            self.line_height - self.line_descent
+        } else {
+            win_ascent + (self.line_height - win_total)
+        };
     }
 
     #[cfg(not(any(feature = "embedded-fonts", test)))]
