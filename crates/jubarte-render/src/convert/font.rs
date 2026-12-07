@@ -1073,7 +1073,7 @@ const fn line(
     )
 }
 
-/// [`line`] in a font of another em.
+/// [`line()`] in a font of another em.
 const fn scaled(
     upem: u16,
     ascent: i16,
