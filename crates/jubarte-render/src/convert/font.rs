@@ -1006,24 +1006,70 @@ impl FaceId {
     }
 
     /// The family's line where the slot's embedded program is another
-    /// family's with a different one. `None` where the program is the
-    /// family's own or its metric twin (Carlito, Liberation), and where the
-    /// family is not measured yet (#348).
+    /// family's with a different one (#346, #348). `None` where the program
+    /// is the family's own or its metric twin (Carlito, Liberation), where
+    /// the family's line is its stand-in's (Aptos and Calibri Light, both
+    /// 1.2207 em on Carlito), and for a family not measured yet.
     fn family_line(self) -> Option<FamilyLine> {
+        // The files Word used, their tables read as they stand: Symbol
+        // 5.00i, Verdana 5.02, Cambria 6.90, Book Antiqua 2.35 and Consolas
+        // 5.32 from Word's own DFonts, Georgia 5.00x-4 from macOS. All in
+        // 2048 units. Each slot embeds a Liberation program for them
+        // (Liberation Mono for Consolas), 1.1499 em where Symbol's line is
+        // 1.2251, Verdana's 1.2153, Cambria's 1.1724, Book Antiqua's 1.2056,
+        // Consolas's 1.1709 and Georgia's 1.1362.
+        const VERDANA: FamilyLine = line(2059, -430, 0, -423, 2059, 430);
+        const CAMBRIA: FamilyLine = line(1946, -455, 0, -455, 1946, 455);
+        const CONSOLAS: FamilyLine = line(1521, -527, 350, -527, 1884, 514);
+        const GEORGIA: FamilyLine = line(1878, -449, 0, -444, 1878, 449);
+        // Book Antiqua's Windows box is taller than its line; the styles
+        // differ in that box and in their typographic descender.
+        const BOOK_ANTIQUA: FamilyLine = line(1891, -578, 0, -578, 1967, 578);
         match self {
-            // Word's Symbol.ttf 5.00i (DFonts). The slot embeds Liberation
-            // Sans for Symbol's U+F0xx glyphs: 1.1499 em against 1.2251.
-            Self::Symbol => Some(FamilyLine {
-                upem: 2048,
-                ascent: 2059,
-                descent: -450,
-                line_gap: 0,
-                run_descent: -442,
-                win_ascent: 2059,
-                win_descent: 450,
-            }),
+            Self::Symbol => Some(line(2059, -450, 0, -442, 2059, 450)),
+            Self::VerdanaRegular
+            | Self::VerdanaBold
+            | Self::VerdanaItalic
+            | Self::VerdanaBoldItalic => Some(VERDANA),
+            Self::CambriaRegular
+            | Self::CambriaBold
+            | Self::CambriaItalic
+            | Self::CambriaBoldItalic => Some(CAMBRIA),
+            Self::BookAntiquaRegular => Some(BOOK_ANTIQUA),
+            Self::BookAntiquaBold => Some(line(1891, -578, 0, -543, 1891, 543)),
+            Self::BookAntiquaItalic => Some(line(1891, -578, 0, -573, 1889, 573)),
+            Self::BookAntiquaBoldItalic => Some(line(1891, -578, 0, -563, 1888, 575)),
+            Self::ConsolasRegular
+            | Self::ConsolasBold
+            | Self::ConsolasItalic
+            | Self::ConsolasBoldItalic => Some(CONSOLAS),
+            Self::GeorgiaRegular
+            | Self::GeorgiaBold
+            | Self::GeorgiaItalic
+            | Self::GeorgiaBoldItalic => Some(GEORGIA),
             _ => None,
         }
+    }
+}
+
+/// A [`FamilyLine`] in 2048 units: hhea ascender, descender and lineGap,
+/// the run's descender, then the Windows ascent and descent.
+const fn line(
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    run_descent: i16,
+    win_ascent: u16,
+    win_descent: u16,
+) -> FamilyLine {
+    FamilyLine {
+        upem: 2048,
+        ascent,
+        descent,
+        line_gap,
+        run_descent,
+        win_ascent,
+        win_descent,
     }
 }
 
@@ -1031,6 +1077,7 @@ impl FaceId {
 /// for, read from the file Word used: the line Word gives that family,
 /// which the stand-in's own tables do not have (#346). In the family's
 /// units (`upem`).
+#[derive(Clone, Copy)]
 struct FamilyLine {
     upem: u16,
     /// hhea ascender, descender and lineGap.

@@ -128,16 +128,16 @@ fn a_bare_paragraph_takes_its_styles_line_small_or_not() {
 }
 
 #[test]
-fn a_bare_paragraph_takes_its_slots_line_whatever_program_the_slot_holds() {
+fn a_bare_paragraph_measures_as_a_text_line_of_its_family() {
     // Cambria, Verdana and Aptos have slots of their own whose embedded
-    // program is another family's (Liberation Serif, Liberation Sans,
-    // Carlito). An empty paragraph keeps the line its text lines keep, so it
-    // keeps its place against them: Word gives a bare Inter paragraph the
-    // Cambria it draws the text in (#345: 12.72 on panel member 14's first
-    // page). It measures as one text line of its family, never as the 11 pt
-    // Calibri line, which opened panel member 21's first page 11pt from
-    // Word's where the mark's line is 1.3pt.
-    for (family, line) in [("Cambria", 12.65), ("Verdana", 12.65), ("Aptos", 13.43)] {
+    // program is another family's; Cambria and Verdana measure their
+    // family's line (#348), and all three lay their text in it. An empty
+    // paragraph measures as a text line of its family, so it keeps its
+    // place against them: Word gives a bare Inter paragraph the Cambria it
+    // draws the text in (#345: 12.72 on panel member 14's first page), never
+    // the 11 pt Calibri line, which opened panel member 21's first page
+    // 11pt from Word's where the mark's line is 1.3pt.
+    for (family, line) in [("Cambria", 12.90), ("Verdana", 13.37), ("Aptos", 13.43)] {
         let docx = normal_style_docx(BARE_PARAGRAPH_BODY, family, 22);
         let (pitch, empty) = text_pitch_and_empty_line(&docx);
         assert!(
@@ -233,4 +233,103 @@ fn the_symbol_slot_measures_symbols_line_and_paints_its_stand_ins_glyphs() {
         std::ptr::eq(symbol.bytes(), sans.bytes()),
         "the slot still paints Liberation Sans's program"
     );
+}
+
+#[test]
+fn stand_in_slots_measure_their_familys_line_and_paint_their_program() {
+    // #348. Word's own files: Verdana 5.02, Cambria 6.90, Book Antiqua 2.35,
+    // Consolas 5.32 (DFonts), Georgia 5.00x-4 (macOS). Each slot's line at
+    // 10 pt, the part of it below the baseline, and the first line's
+    // ascent: the arithmetic of `Face::from_bytes` on that file. The
+    // program stays the stand-in's named in the last column.
+    for (id, line, below, above, stand_in) in [
+        (
+            FaceId::VerdanaRegular,
+            12.15,
+            2.10,
+            10.05,
+            FaceId::SansRegular,
+        ),
+        (
+            FaceId::VerdanaBoldItalic,
+            12.15,
+            2.10,
+            10.05,
+            FaceId::SansBoldItalic,
+        ),
+        (
+            FaceId::CambriaRegular,
+            11.72,
+            2.22,
+            9.50,
+            FaceId::SerifRegular,
+        ),
+        (
+            FaceId::CambriaBoldItalic,
+            11.72,
+            2.22,
+            9.50,
+            FaceId::SerifBoldItalic,
+        ),
+        // A Windows box taller than the line does not push the text down.
+        (
+            FaceId::BookAntiquaRegular,
+            12.06,
+            2.82,
+            9.23,
+            FaceId::SerifRegular,
+        ),
+        (
+            FaceId::BookAntiquaBold,
+            12.06,
+            2.82,
+            9.40,
+            FaceId::SerifBold,
+        ),
+        (
+            FaceId::ConsolasRegular,
+            11.71,
+            2.57,
+            9.20,
+            FaceId::MonoRegular,
+        ),
+        (
+            FaceId::GeorgiaItalic,
+            11.36,
+            2.19,
+            9.17,
+            FaceId::SerifItalic,
+        ),
+    ] {
+        let face = Face::bundled(id);
+        let (l, b, a) = (
+            face.single_line_pt(10.0),
+            face.line_descent_pt(10.0),
+            face.ascent_pt(10.0),
+        );
+        assert!(
+            (l - line).abs() < 0.006 && (b - below).abs() < 0.006 && (above - a).abs() < 0.006,
+            "{id:?} at 10 pt: line {line}, {below} below the baseline, first line {above} down; got {l}, {b}, {a}"
+        );
+        assert!(
+            std::ptr::eq(face.bytes(), Face::bundled(stand_in).bytes()),
+            "{id:?} still paints {stand_in:?}'s program"
+        );
+    }
+}
+
+#[test]
+fn text_in_a_stand_in_family_keeps_its_familys_pitch() {
+    // Panel member 18 is Verdana, member 11 Book Antiqua 14: the native
+    // binary, reading Word's files, stays within 0.15 pt of Word on both;
+    // the package stepped Liberation Sans's and Liberation Serif's lines.
+    for (family, half_points, pitch) in [("Verdana", 22, 13.37), ("Book Antiqua", 28, 16.88)] {
+        let docx = normal_style_docx(BARE_PARAGRAPH_BODY, family, half_points);
+        let (got, empty) = text_pitch_and_empty_line(&docx);
+        assert!(
+            (got - pitch).abs() < 0.02 && (empty - pitch).abs() < 0.02,
+            "{family} {} pt steps {pitch}; got {got}, empty line {empty}",
+            half_points / 2
+        );
+    }
 }
