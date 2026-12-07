@@ -368,3 +368,90 @@ fn a_slot_filled_from_the_hosts_open_substitute_measures_the_slots_familys_line(
         "a file of the family's own keeps its tables (Liberation Sans's here): 11.50; got {line}"
     );
 }
+#[test]
+fn a_family_on_anothers_slot_keeps_its_own_line() {
+    // #348, #356. These families have no slot of their own: Palatino lands
+    // on Book Antiqua's (Word draws it in macOS Palatino, 1.1001 em, where
+    // Book Antiqua's is 1.2056), Trebuchet MS, Tahoma and Arial Narrow on
+    // Arial's (1.1499 em), Century Gothic, Segoe UI and Poppins on Cambria's
+    // (1.1724 em), Helvetica on Arial's where Word gives it 1.2 em. Word
+    // lays each in its own line: its PDFs step Palatino 12.00 / 12.24 at
+    // 11 pt, Segoe UI 13.20 / 13.44 at 10 pt, Poppins 16.32 / 16.56 at 11.
+    for (family, line) in [
+        ("Palatino", 12.10),
+        ("Trebuchet MS", 12.77),
+        ("Tahoma", 13.28),
+        ("Arial Narrow", 12.62),
+        ("Century Gothic", 13.49),
+        ("Segoe UI", 14.63),
+        ("Poppins", 16.50),
+        ("Helvetica", 13.20),
+    ] {
+        let docx = normal_style_docx(BARE_PARAGRAPH_BODY, family, 22);
+        let (pitch, empty) = text_pitch_and_empty_line(&docx);
+        assert!(
+            (pitch - line).abs() < 0.02 && (empty - line).abs() < 0.02,
+            "{family} 11 pt steps {line}; got {pitch}, empty line {empty}"
+        );
+    }
+}
+
+#[test]
+fn a_stand_in_face_paints_the_slots_program_and_is_reported_as_one() {
+    use super::font_table::parse_font_table_xml;
+    // The stand-in is the program of the slot the family resolves to, with
+    // the family's tables; the font report says the family was substituted.
+    let run = || {
+        let table = parse_font_table_xml(
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+        );
+        let mut fonts = Fonts::new();
+        font::add_stand_in_faces(&mut fonts, &table, ["Palatino", "Tahoma", "Calibri"]);
+        let palatino = fonts.classify_in("Palatino", false, false, &table);
+        let tahoma = fonts.classify_in("Tahoma", true, false, &table);
+        let calibri = fonts.classify_in("Calibri", false, false, &table);
+        let palatino_program = std::ptr::eq(
+            fonts.get(palatino.0).bytes(),
+            Face::bundled(FaceId::BookAntiquaRegular).bytes(),
+        );
+        let tahoma_program = std::ptr::eq(
+            fonts.get(tahoma.0).bytes(),
+            Face::bundled(FaceId::SansBold).bytes(),
+        );
+        let line = fonts.get(palatino.0).single_line_pt(11.0);
+        (
+            palatino_program,
+            tahoma_program,
+            line,
+            palatino.1,
+            tahoma.1,
+            calibri.1.step,
+            fonts,
+        )
+    };
+    let (palatino_program, tahoma_program, line, palatino, tahoma, calibri, _fonts) =
+        embedded_fonts_only(run);
+    assert!(
+        palatino_program,
+        "Palatino paints the Book Antiqua slot's program"
+    );
+    assert!(
+        tahoma_program,
+        "bold Tahoma paints Arial's slot's bold program"
+    );
+    assert!(
+        (line - 12.10).abs() < 0.01,
+        "Palatino's line at 11 pt is 12.10; got {line}"
+    );
+    assert_eq!(palatino.step, FontStep::OpenFallback);
+    assert!(palatino.substituted(), "{palatino:?}");
+    assert!(!palatino.synthetic, "{palatino:?}");
+    assert_eq!(tahoma.step, FontStep::OpenFallback);
+    assert!(tahoma.substituted(), "{tahoma:?}");
+    assert!(
+        !tahoma.synthetic,
+        "bold Tahoma is the slot's bold: {tahoma:?}"
+    );
+    // A family the catalogue paints is not given a stand-in.
+    assert_eq!(calibri, FontStep::OpenFallback);
+}
