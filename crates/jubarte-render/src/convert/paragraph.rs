@@ -616,17 +616,18 @@ pub(super) fn paragraph_block(
             run.style.size = mark.size;
         }
     }
+    // An empty paragraph's line is its mark's line box, whatever the mark's
+    // size and family (#345, panel member 9: a bare <w:p/> in Times New
+    // Roman 10 pt is an 11.51 pt line in Word). The strut is the mark's
+    // effective run properties in every build: gating it on the machine
+    // having the font measured the same document at Calibri's 11 pt line in
+    // the npm package, which embeds its faces and reads none.
     if runs.is_empty() && floats_only && boxes_float {
+        let mut mark = rstyle.clone();
         if let Some(rpr) = mark_rpr {
-            let mut mark = rstyle.clone();
             apply_mark_rpr(dom, rpr, &mut mark, sheet);
-            runs.push(TextRun::new(" ", mark));
-        } else if pstyle.line_exact.is_some()
-            || rstyle.size >= 14.0
-            || Fonts::is_installed_family(&rstyle.family)
-        {
-            runs.push(TextRun::new(" ", rstyle));
         }
+        runs.push(TextRun::new(" ", mark));
     }
     Block::Paragraph {
         runs,
