@@ -13,10 +13,12 @@ character is set.
 
 The advance is the PDF's own: the font's /Widths array, read through its /ToUnicode map or, for Word's macOS
 export, through the one-byte MacRoman or Windows encoding it names. It is exact where a subset program's tables
-are renumbered, and it is there for fonts whose files a session cannot open (Office's cloud fonts).
+are renumbered, and it is there for fonts whose files a session cannot open (Office's cloud fonts). The space
+is the one character an export may declare no width for and draw as no glyph (Cambria's subsets on macOS): its
+advance is then read off the lines, as `observed_spaces` says, and reported as observed.
 `scripts/gen_font_widths.py` turns the output into the renderer's table (arthrod/jubarte#362).
 
-    python3 -I scripts/collect_font_advances.py stems.txt word_advances.json
+    python3 -I scripts/collect_font_advances.py stems.txt word_advances.json --bench-root ../neurotic_docx_bench
 """
 
 import json
@@ -28,6 +30,7 @@ from pathlib import Path
 import fitz
 
 BENCH = (Path(__file__).resolve().parent.parent.parent / "../neurotic_docx_bench/corpus/word").resolve()
+MIN_SPACES = 20  # observations before an undeclared space's advance is called measured
 
 
 def stem_path(stem: str) -> Path:
@@ -133,6 +136,29 @@ def cid_widths(d: fitz.Document, xref: int) -> dict[str, int]:
     return {text: int(round(widths.get(code, default_w))) for code, text in mapping.items() if len(text) == 1}
 
 
+def observed_spaces(span: dict, declared: dict[str, int]) -> list[int]:
+    """The advance of each space a span sets, in thousandths of an em, where the span is set unstretched:
+    the character before the space moves by the width its font declares, so the line is neither justified
+    nor kerned there. Word's macOS export declares no width for the space of some subsets (Cambria's
+    among them): it draws none, and moves the pen by the space's own advance."""
+    chars = [c for s in [span] for c in s["chars"]]
+    size = span["size"]
+    out: list[int] = []
+    if size <= 0:
+        return out
+    for i, c in enumerate(chars):
+        if c["c"] != " " or i == 0 or i + 1 >= len(chars):
+            continue
+        want = declared.get(chars[i - 1]["c"])
+        before = chars[i]["origin"][0] - chars[i - 1]["origin"][0]
+        if want is None or abs(before - want * size / 1000.0) > 0.06:
+            continue
+        gap = chars[i + 1]["origin"][0] - chars[i]["origin"][0]
+        if gap > 0:
+            out.append(int(round(gap / size * 1000)))
+    return out
+
+
 def main() -> None:
     args = sys.argv[1:]
     global BENCH
@@ -157,31 +183,40 @@ def main() -> None:
                 for page in d:
                     for row in page.get_fonts(full=True):
                         name = row[3].split("+")[-1]
-                        rec = fonts.setdefault(name, {"adv": {}, "count": {}})
+                        rec = fonts.setdefault(name, {"adv": {}, "count": {}, "space": {}})
                         found = font_widths(d, row[0])
                         if not found:
                             found = cid_widths(d, row[0])
                         for ch, width in found.items():
                             rec["adv"].setdefault(ch, width)
-                    for b in page.get_text("dict")["blocks"]:
+                    for b in page.get_text("rawdict")["blocks"]:
                         if b.get("type") != 0:
                             continue
                         for l in b["lines"]:
                             for s in l["spans"]:
-                                if not s["text"]:
+                                if not s.get("chars"):
                                     continue
-                                count = fonts.setdefault(s["font"].split("+")[-1], {"adv": {}, "count": {}})["count"]
-                                for ch in s["text"]:
+                                name = s["font"].split("+")[-1]
+                                rec = fonts.setdefault(name, {"adv": {}, "count": {}, "space": {}})
+                                for width in observed_spaces(s, rec["adv"]):
+                                    rec["space"][width] = rec["space"].get(width, 0) + 1
+                                count = rec["count"]
+                                for ch in (c["c"] for c in s["chars"]):
                                     if ch not in "\n\r\t":
                                         count[ch] = count.get(ch, 0) + 1
         except Exception as exc:  # noqa: BLE001 - a PDF that cannot be read is skipped; the set is large
             print(f"skip {stem[:40]}: {exc}", file=sys.stderr)
     serial = {name: {"adv": {ord(ch): w for ch, w in r["adv"].items()},
-                     "count": {ord(ch): n for ch, n in r["count"].items()}} for name, r in fonts.items()}
+                     "count": {ord(ch): n for ch, n in r["count"].items()},
+                     "space": r["space"]} for name, r in fonts.items()}
     out.write_text(json.dumps({"pdfs": seen, "fonts": serial}))
     known = sum(sum(n for c, n in r["count"].items() if c in r["adv"]) for r in fonts.values())
     total = sum(sum(r["count"].values()) for r in fonts.values())
     print(f"{seen} PDFs, {len(fonts)} fonts, {known} of {total} characters have their advance -> {out} ({time.time() - t0:.0f}s)")
+    for name, r in fonts.items():
+        if " " not in r["adv"] and r["space"] and sum(r["space"].values()) >= MIN_SPACES:
+            best = max(r["space"], key=r["space"].get)
+            print(f"   no declared space: {name} steps its space {best} ({r['space'][best]} of {sum(r['space'].values())} observed)")
     for name, r in sorted(fonts.items(), key=lambda kv: -sum(kv[1]["count"].values()))[:45]:
         chars = sum(r["count"].values())
         have = sum(n for c, n in r["count"].items() if c in r["adv"])

@@ -12,8 +12,10 @@ thousandths of an em, as Word's own PDFs give it. The output is checked in
 in the commit what changed.
 
 A family whose open twin shares its advances is left out (Arial, Times New Roman, Courier New, Calibri's four
-styles). So are characters from U+2500 up and any character a font sets fewer than three times. The script says
-how many families and entries it wrote.
+styles). So are characters from U+2500 up and any character a font sets fewer than three times. The space is
+the one character taken from what the lines step by where the export declares no width for it (Cambria's
+subsets on macOS): the collector reports those steps as observed. The script says how many families and
+entries it wrote, and which spaces it read off the lines.
 
 The table carries `#[rustfmt::skip]`: the formatter would spread each family over one line per field and
 every advance over its own line (887 lines become 6,510), and a generated file must come out of the generator
@@ -28,6 +30,7 @@ from pathlib import Path
 
 MIN_COUNT = 2
 MIN_FONT_CHARS = 150
+MIN_SPACES = 20  # observed spaces before one a font does not declare is written
 LAST_CODEPOINT = 0x2500  # Latin, Greek, Cyrillic, Hebrew, Arabic, the punctuation and the symbols before box drawing
 # The families whose open twin shares every advance: Liberation for Arial, Times New Roman and Courier New,
 # Carlito for Calibri's four styles (Calibri Light is a family of its own in a document).
@@ -58,6 +61,18 @@ def squash(s: str) -> str:
     return "".join(ch for ch in s.lower() if ch not in " -")
 
 
+def observed_space(rec: dict) -> int | None:
+    """The space's advance where the export declares none: the step most lines take (a justified line takes
+    a wider one), averaged with the value next to it where that carries nearly as many lines."""
+    seen = {int(v): n for v, n in (rec.get("space") or {}).items()}
+    total = sum(seen.values())
+    if total < MIN_SPACES:
+        return None
+    best = max(seen, key=lambda v: (seen[v], -v))
+    near = [v for v in seen if abs(v - best) == 1 and seen[v] >= 0.75 * seen[best]]
+    return round(sum(v * seen[v] for v in [best, *near]) / sum(seen[v] for v in [best, *near]))
+
+
 def main() -> None:
     data = json.loads(Path(sys.argv[1]).read_text())
     families: dict[tuple[str, str, bool, bool], dict[int, int]] = {}
@@ -78,6 +93,9 @@ def main() -> None:
             adv = rec["adv"].get(str(code))
             if adv is not None:
                 widths.setdefault(code, adv)
+        if "32" not in rec["adv"] and (space := observed_space(rec)) is not None:
+            widths.setdefault(32, space)
+            print(f"   {name}: the space is not declared; its lines step {space}")
     order.sort(key=lambda k: (squash(k[0] + k[1]), k[2], k[3]))
     out = [
         "// SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC",

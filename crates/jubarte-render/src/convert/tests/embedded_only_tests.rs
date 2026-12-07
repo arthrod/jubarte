@@ -877,3 +877,30 @@ fn a_family_is_measured_in_its_own_advances() {
         "\"m m\" in Verdana is 1.182 of its width in Arial; got {verdana:.3}"
     );
 }
+
+#[test]
+fn a_space_the_export_declares_no_width_for_is_the_familys_own() {
+    // #362. Word's macOS export declares no width for Cambria's space and
+    // draws it as no glyph, so the table had none, and the slot stepped its
+    // program's 250 where Word's lines step 219: panel member 13 wrapped one
+    // line more on two pages and lost 13 points. The space is read off
+    // Word's lines.
+    let run = || {
+        let fonts = Fonts::new();
+        let cambria = fonts.get(FaceRef::Catalogue(FaceId::CambriaRegular));
+        let serif = Face::bundled(FaceId::SerifRegular);
+        (
+            cambria.width_pt("a a", 100.0) - cambria.width_pt("aa", 100.0),
+            serif.width_pt("a a", 100.0) - serif.width_pt("aa", 100.0),
+        )
+    };
+    let (cambria, serif) = embedded_fonts_only(run);
+    assert!(
+        (serif - 25.0).abs() < 0.05,
+        "Liberation Serif's space is 0.250 em; got {serif:.2}"
+    );
+    assert!(
+        (cambria - 21.9).abs() < 0.05,
+        "Cambria's space is 0.219 em in Word's PDFs; got {cambria:.2}"
+    );
+}
