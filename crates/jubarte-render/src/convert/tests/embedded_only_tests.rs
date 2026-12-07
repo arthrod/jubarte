@@ -714,3 +714,106 @@ fn a_family_with_an_embedded_copy_gets_no_stand_in() {
     assert!(own, "the embedded Palatino is the one painted");
     assert!(embedded_step, "and the report says so");
 }
+
+/// A document whose body is one table cell of 5000 twips holding `cell`,
+/// in `family` at `half_points`, single spaced, no space after, with
+/// `numbering` as its `word/numbering.xml`.
+fn cell_docx(cell: &str, family: &str, half_points: u16, numbering: &str) -> Vec<u8> {
+    package(&[
+        (
+            "[Content_Types].xml",
+            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#,
+        ),
+        (
+            "_rels/.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#,
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#,
+        ),
+        (
+            "word/document.xml",
+            &format!(
+                r#"<w:document xmlns:w="{W}"><w:body><w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>{cell}</w:tc></w:tr></w:tbl></w:body></w:document>"#
+            ),
+        ),
+        (
+            "word/styles.xml",
+            &format!(
+                r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:eastAsia="{family}" w:cs="{family}"/><w:sz w:val="{half_points}"/><w:szCs w:val="{half_points}"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>"#
+            ),
+        ),
+        ("word/numbering.xml", numbering),
+    ])
+}
+
+const NO_NUMBERING: &str =
+    r#"<w:numbering xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#;
+
+#[test]
+fn a_bulleted_first_line_of_a_cell_seats_its_text_like_the_body_does() {
+    // #359, clean__bf47cf269f: three cells of Wingdings-bulleted Calibri 10
+    // lists. Wingdings' part above the baseline (0.899 em) is shorter than
+    // Calibri's (0.952 em), and Word seats the line on the text's: in its
+    // PDF a bulleted first line steps to its wrapped line by Calibri's
+    // 12.21. The cell seated the line on its first run's, the bullet's, and
+    // stepped 12.74; the same list on the page body stepped 12.21.
+    let numbering = format!(
+        r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="Ø"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings" w:hint="default"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+    );
+    let text = "At Greenhead and Henshaw we believe that high quality PE lessons are vital to help develop pupils fundamental skills and build their confidence as well as teachers confidence to deliver PE within a safe environment and apply them within a range of sports and activities.";
+    let cell = format!(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
+    );
+    let docx = cell_docx(&cell, "Calibri", 20, &numbering);
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert!(
+        ys.len() >= 3,
+        "a bulleted paragraph of three lines in the cell: {ys:?}"
+    );
+    let (first, second) = (ys[0] - ys[1], ys[1] - ys[2]);
+    assert!(
+        (first - 12.21).abs() < 0.02 && (second - 12.21).abs() < 0.02,
+        "a Wingdings-bulleted line of Calibri 10 pt in a cell is 12.21 pt; got {first} then {second} (ys {ys:?})"
+    );
+}
+
+#[test]
+fn the_runs_order_on_a_cell_line_does_not_move_its_baseline() {
+    // #359: a cell line was seated on its first largest run's ascent. Times
+    // New Roman's is 0.891 em and Calibri's 0.952 em, so "Times then Calibri"
+    // sat its text 0.61 pt higher than "Calibri then Times". Word seats a
+    // line on the tallest ascent among its runs, as the body does.
+    let line = |first: &str, second: &str| {
+        let run = |family: &str, words: &str| {
+            let fonts = if family.is_empty() {
+                String::new()
+            } else {
+                format!(r#"<w:rFonts w:ascii="{family}" w:hAnsi="{family}"/>"#)
+            };
+            format!(r#"<w:r><w:rPr>{fonts}<w:sz w:val="20"/></w:rPr><w:t>{words}</w:t></w:r>"#)
+        };
+        let first = run(first, "First words here");
+        let second = run(second, " and the next ones");
+        format!(
+            r#"<w:p>{first}{second}</w:p><w:p><w:r><w:sz w:val="20"/><w:t>Second line</w:t></w:r></w:p>"#
+        )
+    };
+    let times = "Times New Roman";
+    let calibri = "Calibri";
+    let baselines = |cell: &str| {
+        let docx = cell_docx(cell, calibri, 20, NO_NUMBERING);
+        embedded_fonts_only(|| first_page_baselines(&docx))
+    };
+    let times_first = baselines(&line(times, ""));
+    let calibri_first = baselines(&line("", times));
+    assert_eq!(times_first.len(), 2, "{times_first:?}");
+    assert_eq!(calibri_first.len(), 2, "{calibri_first:?}");
+    for (a, b) in times_first.iter().zip(&calibri_first) {
+        assert!(
+            (a - b).abs() < 0.01,
+            "the same two runs on a cell line sit on one baseline whichever comes first; got {times_first:?} and {calibri_first:?}"
+        );
+    }
+}

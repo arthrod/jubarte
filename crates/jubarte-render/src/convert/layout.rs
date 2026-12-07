@@ -8129,8 +8129,7 @@ impl<'a> Layout<'a> {
                                 };
                             let ty = y_line
                                 - cell_baseline_drop(
-                                    face,
-                                    size,
+                                    cell_line_ascent(self.fonts, &line, face.ascent_pt(size)),
                                     &line,
                                     line_box,
                                     para.style.line_exact.is_some(),
