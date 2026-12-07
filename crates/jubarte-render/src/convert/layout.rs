@@ -1070,6 +1070,11 @@ impl<'a> Layout<'a> {
             .chain(marker)
             .filter(|r| r.pic.is_none() && (!r.text.trim().is_empty() || r.strut))
             .collect();
+        // An emoji run sizes no line where a text run does (#363): Word's
+        // line stays the text's, whatever the emoji font's tables say. A
+        // line of emoji alone keeps the emoji's.
+        let text: Vec<&TextRun> = inked.iter().copied().filter(|r| !run_is_emoji(r)).collect();
+        let inked = if text.is_empty() { inked } else { text };
         // A break alone on its line sizes it (00accd5b's second, 13.5pt
         // break); a whitespace-only line is sized next to its mark: the
         // last run (000ed6bb's 12pt tab then 10pt tabs is a 10pt line).

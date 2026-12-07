@@ -904,3 +904,50 @@ fn a_space_the_export_declares_no_width_for_is_the_familys_own() {
         "Cambria's space is 0.219 em in Word's PDFs; got {cambria:.2}"
     );
 }
+
+/// A paragraph of three lines split by `w:br`, its second ending in a run
+/// in Segoe UI Emoji: as the cells of clean__689964b1d8 are, where the run
+/// is a "🔗". The package's programs have no "🔗", and the body then sizes
+/// the line in the fallback face, as it would without the emoji; so the
+/// test's run is a "♥", which Segoe UI Emoji and the package's stand-in
+/// both have: the face that sizes the line is the family's own, as it is
+/// on a machine that has the font, in the body and in a cell.
+fn emoji_lines_paragraph() -> String {
+    format!(
+        r#"<w:p><w:r><w:t>New special containers</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>Nine products are special containers.</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe UI Emoji" w:hAnsi="Segoe UI Emoji" w:cs="Segoe UI Emoji"/></w:rPr><w:t>♥</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>DND list additions</w:t></w:r></w:p>"#
+    )
+}
+
+#[test]
+fn an_emoji_run_sizes_no_cell_line() {
+    // #363, clean__689964b1d8: a cell paragraph of Aptos 12, its lines split
+    // by w:br, some ending in a "🔗" run in Segoe UI Emoji. Word's PDF steps
+    // every line by Aptos's single line, 14.64, and seats an emoji line
+    // where it seats the others, although the SegoeUIEmoji program it embeds
+    // says 2210 / -514 / 0: 12.95 above the baseline and a 15.96 line. With
+    // #359 the cell seated the emoji line on the emoji's part above the
+    // baseline and stepped 16.33 to it.
+    let docx = cell_docx(&emoji_lines_paragraph(), "Aptos", 24, NO_NUMBERING);
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(ys.len(), 3, "three lines in the cell: {ys:?}");
+    let (first, second) = (ys[0] - ys[1], ys[1] - ys[2]);
+    assert!(
+        (first - 14.65).abs() < 0.02 && (second - 14.65).abs() < 0.02,
+        "a line of Aptos 12 pt that ends in an emoji in Segoe UI Emoji steps 14.65 in a cell, as a plain line; got {first} then {second} (ys {ys:?})"
+    );
+}
+
+#[test]
+fn an_emoji_run_sizes_no_line_of_the_body() {
+    // #363: the same paragraph on the page body. Since #356 gave "Segoe UI
+    // Emoji" Segoe UI's tables, the body's tallest-face rule made the emoji
+    // line taller than Word's too.
+    let docx = normal_style_docx(&emoji_lines_paragraph(), "Aptos", 24);
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(ys.len(), 3, "three lines on the body: {ys:?}");
+    let (first, second) = (ys[0] - ys[1], ys[1] - ys[2]);
+    assert!(
+        (first - 14.65).abs() < 0.02 && (second - 14.65).abs() < 0.02,
+        "a line of Aptos 12 pt that ends in an emoji in Segoe UI Emoji steps 14.65 on the body, as a plain line; got {first} then {second} (ys {ys:?})"
+    );
+}

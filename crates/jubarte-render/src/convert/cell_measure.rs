@@ -25,6 +25,38 @@ pub(super) fn cell_run_face(fonts: &Fonts, run: &TextRun) -> FaceRef {
     )
 }
 
+/// A run that paints in an emoji family (Segoe UI Emoji, Apple Color
+/// Emoji) and carries an emoji: it sizes no line and seats none, in a cell
+/// as on the body. Word's line stays the text's: `clean__689964b1d8` steps
+/// a line of Aptos 12 that ends in a "🔗" in Segoe UI Emoji by 14.64, a
+/// plain Aptos line, although the SegoeUIEmoji program its PDF embeds says
+/// 2210 / -514 / 0 (#363).
+pub(super) fn run_is_emoji(run: &TextRun) -> bool {
+    paint_family(&run.style, &run.text)
+        .to_ascii_lowercase()
+        .contains("emoji")
+        && run.text.chars().any(is_emoji_char)
+}
+
+/// The characters Unicode gives an emoji presentation: the pictographs of
+/// the fourth plane, the symbols and the dingbats, and the few among the
+/// technical signs and the geometric shapes.
+fn is_emoji_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{1F000}'..='\u{1FAFF}'
+            | '\u{2600}'..='\u{27BF}'
+            | '\u{2B00}'..='\u{2BFF}'
+            | '\u{231A}' | '\u{231B}'
+            | '\u{23E9}'..='\u{23F3}'
+            | '\u{23F8}'..='\u{23FA}'
+            | '\u{25AA}' | '\u{25AB}' | '\u{25B6}' | '\u{25C0}'
+            | '\u{25FB}'..='\u{25FE}'
+            | '\u{00A9}' | '\u{00AE}' | '\u{2122}' | '\u{3030}' | '\u{303D}' | '\u{3297}' | '\u{3299}'
+            | '\u{20E3}' | '\u{FE0F}'
+    )
+}
+
 /// Among the runs of one size, the one whose face has the tallest line,
 /// then the tallest part above the baseline: Word sizes a cell line by its
 /// tallest face, whichever run comes first (#359: a Times New Roman run
@@ -44,14 +76,14 @@ fn cell_run_sizes_higher(fonts: &Fonts, a: &TextRun, b: &TextRun) -> bool {
         || ((line(b) - line(a)).abs() <= 0.001 && ascent(b) > ascent(a) + 0.001)
 }
 
-/// The tallest part above the baseline among a cell line's inked runs, and
-/// never less than `floor`: Word seats a line on it as the body does
-/// (`Layout::line_face_metrics`), whichever run comes first. #359: a
-/// Wingdings bullet (0.899 em) before Calibri 10 text (0.952 em) seated the
-/// text 0.53 pt high.
+/// The tallest part above the baseline among a cell line's inked runs, an
+/// emoji run aside ([`run_is_emoji`]), and never less than `floor`: Word
+/// seats a line on it as the body does (`Layout::line_face_metrics`),
+/// whichever run comes first. #359: a Wingdings bullet (0.899 em) before
+/// Calibri 10 text (0.952 em) seated the text 0.53 pt high.
 pub(super) fn cell_line_ascent(fonts: &Fonts, line: &[TextRun], floor: f32) -> f32 {
     line.iter()
-        .filter(|r| !r.text.trim().is_empty())
+        .filter(|r| !r.text.trim().is_empty() && !run_is_emoji(r))
         .map(|r| {
             fonts
                 .get(cell_run_face(fonts, r))
@@ -67,7 +99,9 @@ fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
         runs.iter()
             .filter(|r| {
                 if inked {
-                    !r.text.trim().is_empty()
+                    // An emoji run sizes no line where a text run does
+                    // (#363); a line of emoji alone keeps the emoji's.
+                    !r.text.trim().is_empty() && !run_is_emoji(r)
                 } else {
                     !r.text.is_empty()
                 }
@@ -107,12 +141,18 @@ pub(super) fn cell_line_metrics(
     para: &CellPara,
     line: &[TextRun],
 ) -> (f32, FaceRef, f32) {
-    let inked: Vec<TextRun> = line
+    let text = |r: &TextRun| !r.text.trim().is_empty();
+    // An emoji run sizes no line where a text run does (#363); a line of
+    // emoji alone keeps the emoji's.
+    let plain: Vec<TextRun> = line
         .iter()
-        .filter(|r| !r.text.trim().is_empty())
+        .filter(|r| text(r) && !run_is_emoji(r))
         .cloned()
         .collect();
-    let runs = if line.iter().any(|r| !r.text.trim().is_empty()) {
+    let inked: Vec<TextRun> = line.iter().filter(|r| text(r)).cloned().collect();
+    let runs = if !plain.is_empty() {
+        &plain[..]
+    } else if !inked.is_empty() {
         &inked[..]
     } else {
         &para.runs
@@ -217,10 +257,12 @@ fn cell_font_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle) -> (f3
     // its own part below the baseline (003416d6's TNR 12 numbers beside
     // Verdana 8 items step 12.9pt in Word, not TNR's 13.8).
     let marker = runs.first().filter(|r| r.list_marker);
-    let text = runs
-        .iter()
-        .filter(|r| !r.list_marker && !r.text.trim().is_empty())
-        .reduce(|a, b| if b.style.size > a.style.size { b } else { a });
+    let text_run = |emoji: bool| {
+        runs.iter()
+            .filter(|r| !r.list_marker && !r.text.trim().is_empty() && (emoji || !run_is_emoji(r)))
+            .reduce(|a, b| if b.style.size > a.style.size { b } else { a })
+    };
+    let text = text_run(false).or_else(|| text_run(true));
     if let (Some(m), Some(t)) = (marker, text) {
         let face_of =
             |r: &TextRun| fonts.get(fonts.resolve(&r.style.family, r.style.bold, r.style.italic));
