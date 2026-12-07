@@ -42,6 +42,7 @@ mod fields;
 mod font;
 mod font_doctor;
 mod font_table;
+mod font_widths;
 mod hf_lines;
 mod layout;
 mod layout_driver;
