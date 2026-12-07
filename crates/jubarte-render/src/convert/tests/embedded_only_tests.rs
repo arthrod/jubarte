@@ -374,6 +374,125 @@ fn a_slot_filled_from_the_hosts_open_substitute_measures_the_slots_familys_line(
         "a file of the family's own keeps its tables (Liberation Sans's here): 11.50; got {line}"
     );
 }
+
+#[test]
+fn the_carlito_slots_keep_calibris_split_of_its_line() {
+    // #354. Carlito's hhea is 1536 / -512 / 452 where Calibri's (and Calibri
+    // Light's) is 1950 / -550 / 0: one line of 2500 units, split another
+    // way. Word keeps 3.22 of a Calibri 12 line below the baseline.
+    for id in [
+        FaceId::CarlitoRegular,
+        FaceId::CarlitoBold,
+        FaceId::CarlitoItalic,
+        FaceId::CarlitoBoldItalic,
+        FaceId::CalibriLightRegular,
+        FaceId::CalibriLightItalic,
+    ] {
+        let face = Face::bundled(id);
+        let (line, below, above) = (
+            face.single_line_pt(12.0),
+            face.line_descent_pt(12.0),
+            face.ascent_pt(12.0),
+        );
+        assert!(
+            (line - 14.65).abs() < 0.006
+                && (below - 3.22).abs() < 0.006
+                && (above - 11.43).abs() < 0.006,
+            "{id:?} at 12 pt: line 14.65, 3.22 of it below the baseline, first line 11.43 down; got {line}, {below}, {above}"
+        );
+    }
+}
+
+#[test]
+fn the_aptos_slots_keep_aptos_split_of_its_line() {
+    // Aptos 2.01 sets USE_TYPO_METRICS: 1923 / -577 / 0, and its first line's
+    // ascent is the line less its descent. Aptos Display's hhea is the same
+    // (24 Word PDFs of the convert set embed it: #358), so its slots take
+    // Aptos's tables too, where they kept Carlito's split (3.00 / 11.42).
+    for id in [
+        FaceId::AptosRegular,
+        FaceId::AptosBold,
+        FaceId::AptosItalic,
+        FaceId::AptosBoldItalic,
+        FaceId::AptosDisplayRegular,
+        FaceId::AptosDisplayBold,
+        FaceId::AptosDisplayItalic,
+        FaceId::AptosDisplayBoldItalic,
+    ] {
+        let face = Face::bundled(id);
+        let (line, below, above) = (
+            face.single_line_pt(12.0),
+            face.line_descent_pt(12.0),
+            face.ascent_pt(12.0),
+        );
+        assert!(
+            (line - 14.65).abs() < 0.006
+                && (below - 3.38).abs() < 0.006
+                && (above - 11.27).abs() < 0.006,
+            "{id:?} at 12 pt: line 14.65, 3.38 of it below the baseline, first line 11.27 down; got {line}, {below}, {above}"
+        );
+    }
+}
+
+#[test]
+fn a_symbol_bulleted_line_of_aptos_display_keeps_aptos_part_below_the_baseline() {
+    // #358: as for Calibri (#354). The wrapped line under a Symbol bullet
+    // is 14.64 pt below it in Aptos 12 (577 of 2500 units below the
+    // baseline); with Carlito's split it stood 14.42 under. A bullet line
+    // is Symbol's part above the baseline (2059 units) over Aptos's below
+    // (577): 15.45.
+    let docx = symbol_bulleted_docx(
+        '\u{F0B7}',
+        "Aptos Display",
+        24,
+        [
+            "City amends its Animal Regulation and Control bylaw so that cats are kept under certain conditions",
+            "City receives an award",
+            "Free kits",
+        ],
+    );
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(
+        ys.len(),
+        4,
+        "a bullet line, its wrapped line, two bullets: {ys:?}"
+    );
+    let (wrapped, next) = (ys[0] - ys[1], ys[1] - ys[2]);
+    assert!(
+        (wrapped - 14.64).abs() < 0.02 && (next - 15.45).abs() < 0.02,
+        "the wrapped line is 14.64 under its bullet and the next bullet 15.28 under that; got {wrapped} and {next} (ys {ys:?})"
+    );
+}
+
+#[test]
+fn a_symbol_bulleted_line_of_calibri_keeps_calibris_part_below_the_baseline() {
+    // #354, panel member 38's first page: a bullet line stands 15.28 over
+    // the bullet before it and its wrapped line 14.64 under it in Word (the
+    // native binary lays the same; Word's grid rounds the first to 15.36).
+    // With Carlito's split the wrapped line stood 14.42 under.
+    let docx = symbol_bulleted_docx(
+        '\u{F0B7}',
+        "Calibri",
+        24,
+        [
+            "City amends its Animal Regulation and Control bylaw so that cats are kept under certain conditions",
+            "City receives an award",
+            "Free kits",
+        ],
+    );
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(
+        ys.len(),
+        4,
+        "a bullet line, its wrapped line, two bullets: {ys:?}"
+    );
+    let (wrapped, next) = (ys[0] - ys[1], ys[1] - ys[2]);
+    assert!(
+        (wrapped - 14.64).abs() < 0.02 && (next - 15.28).abs() < 0.02,
+        "the wrapped line is 14.64 under its bullet and the next bullet 15.45 under that; got {wrapped} and {next} (ys {ys:?})"
+    );
+}
+
 #[test]
 fn a_family_on_anothers_slot_keeps_its_own_line() {
     // #348, #356. These families have no slot of their own: Palatino lands
@@ -594,80 +713,4 @@ fn a_family_with_an_embedded_copy_gets_no_stand_in() {
     let (own, embedded_step, _fonts) = embedded_fonts_only(run);
     assert!(own, "the embedded Palatino is the one painted");
     assert!(embedded_step, "and the report says so");
-}
-
-
-#[test]
-fn the_carlito_slots_keep_calibris_split_of_its_line() {
-    // #354. Carlito's hhea is 1536 / -512 / 452 where Calibri's (and Calibri
-    // Light's) is 1950 / -550 / 0: one line of 2500 units, split another
-    // way. Word keeps 3.22 of a Calibri 12 line below the baseline.
-    for id in [
-        FaceId::CarlitoRegular,
-        FaceId::CarlitoBold,
-        FaceId::CarlitoItalic,
-        FaceId::CarlitoBoldItalic,
-        FaceId::CalibriLightRegular,
-        FaceId::CalibriLightItalic,
-    ] {
-        let face = Face::bundled(id);
-        let (line, below, above) = (
-            face.single_line_pt(12.0),
-            face.line_descent_pt(12.0),
-            face.ascent_pt(12.0),
-        );
-        assert!(
-            (line - 14.65).abs() < 0.006
-                && (below - 3.22).abs() < 0.006
-                && (above - 11.42).abs() < 0.006,
-            "{id:?} at 12 pt: line 14.65, 3.22 of it below the baseline, first line 11.42 down; got {line}, {below}, {above}"
-        );
-    }
-}
-
-#[test]
-fn the_aptos_slots_keep_aptos_split_of_its_line() {
-    // Aptos 2.01 sets USE_TYPO_METRICS: 1923 / -577 / 0, and its first line's
-    // ascent is the line less its descent.
-    let face = Face::bundled(FaceId::AptosRegular);
-    let (line, below, above) = (
-        face.single_line_pt(12.0),
-        face.line_descent_pt(12.0),
-        face.ascent_pt(12.0),
-    );
-    assert!(
-        (line - 14.65).abs() < 0.006
-            && (below - 3.38).abs() < 0.006
-            && (above - 11.27).abs() < 0.006,
-        "Aptos at 12 pt: line 14.65, 3.38 of it below the baseline, first line 11.27 down; got {line}, {below}, {above}"
-    );
-}
-
-#[test]
-fn a_symbol_bulleted_line_of_calibri_keeps_calibris_part_below_the_baseline() {
-    // #354, panel member 38's first page: a bullet line stands 15.28 over
-    // the bullet before it and its wrapped line 14.64 under it in Word (the
-    // native binary lays the same; Word's grid rounds the first to 15.36).
-    // With Carlito's split the wrapped line stood 14.42 under.
-    let docx = symbol_bulleted_docx(
-        '\u{F0B7}',
-        "Calibri",
-        24,
-        [
-            "City amends its Animal Regulation and Control bylaw so that cats are kept under certain conditions",
-            "City receives an award",
-            "Free kits",
-        ],
-    );
-    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
-    assert_eq!(
-        ys.len(),
-        4,
-        "a bullet line, its wrapped line, two bullets: {ys:?}"
-    );
-    let (wrapped, next) = (ys[0] - ys[1], ys[1] - ys[2]);
-    assert!(
-        (wrapped - 14.64).abs() < 0.02 && (next - 15.28).abs() < 0.02,
-        "the wrapped line is 14.64 under its bullet and the next bullet 15.28 under that; got {wrapped} and {next} (ys {ys:?})"
-    );
 }

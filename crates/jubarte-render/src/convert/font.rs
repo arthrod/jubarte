@@ -1040,13 +1040,20 @@ impl FaceId {
             | Self::CalibriLightRegular
             | Self::CalibriLightItalic => Some(CALIBRI),
             // Aptos sets USE_TYPO_METRICS: its first line's ascent is the
-            // line less its descent.
-            Self::AptosRegular | Self::AptosBold | Self::AptosItalic | Self::AptosBoldItalic => {
-                Some(FamilyLine {
-                    typo_metrics: true,
-                    ..line(1923, -577, 0, -577, 2068, 563)
-                })
-            }
+            // line less its descent. Aptos Display's hhea is Aptos's (24 Word
+            // PDFs of the convert set embed it, #358); its OS/2 tables are
+            // taken to be Aptos's.
+            Self::AptosRegular
+            | Self::AptosBold
+            | Self::AptosItalic
+            | Self::AptosBoldItalic
+            | Self::AptosDisplayRegular
+            | Self::AptosDisplayBold
+            | Self::AptosDisplayItalic
+            | Self::AptosDisplayBoldItalic => Some(FamilyLine {
+                typo_metrics: true,
+                ..line(1923, -577, 0, -577, 2068, 563)
+            }),
             Self::VerdanaRegular
             | Self::VerdanaBold
             | Self::VerdanaItalic
@@ -1218,7 +1225,8 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
 #[derive(Clone, Copy)]
 struct FamilyLine {
     upem: u16,
-    /// hhea ascender, descender and lineGap.
+    /// hhea ascender, descender and lineGap; the typographic ones where
+    /// `typo_metrics` is set, as [`Face::from_bytes`] reads them.
     ascent: i16,
     descent: i16,
     line_gap: i16,
