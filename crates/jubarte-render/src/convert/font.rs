@@ -1006,18 +1006,19 @@ impl FaceId {
     }
 
     /// The family's line where the slot's embedded program is another
-    /// family's with a different one (#346, #348). `None` where the program
-    /// is the family's own or its metric twin (Carlito, Liberation), where
-    /// the family's line is its stand-in's (Aptos and Calibri Light, both
-    /// 1.2207 em on Carlito), and for a family not measured yet.
+    /// family's with a different one (#346, #348), or the same line split
+    /// another way about the baseline (#354). `None` where the program is
+    /// the family's own or its twin with the same tables (Liberation for
+    /// Arial, Times New Roman and Courier New), and for a family not
+    /// measured yet.
     fn family_line(self) -> Option<FamilyLine> {
         // The files Word used, their tables read as they stand: Symbol
-        // 5.00i, Verdana 5.02, Cambria 6.90, Book Antiqua 2.35 and Consolas
-        // 5.32 from Word's own DFonts, Georgia 5.00x-4 from macOS. All in
-        // 2048 units. Each slot embeds a Liberation program for them
-        // (Liberation Mono for Consolas), 1.1499 em where Symbol's line is
-        // 1.2251, Verdana's 1.2153, Cambria's 1.1724, Book Antiqua's 1.2056,
-        // Consolas's 1.1709 and Georgia's 1.1362.
+        // 5.00i, Verdana 5.02, Cambria 6.90, Book Antiqua 2.35, Consolas
+        // 5.32, Calibri 6.20 and Aptos 2.01 from Word's own DFonts, Georgia
+        // 5.00x-4 from macOS. All in 2048 units. Each slot embeds a
+        // Liberation program (Liberation Mono for Consolas), 1.1499 em where
+        // Symbol's line is 1.2251, Verdana's 1.2153, Cambria's 1.1724, Book
+        // Antiqua's 1.2056, Consolas's 1.1709 and Georgia's 1.1362.
         const VERDANA: FamilyLine = line(2059, -430, 0, -423, 2059, 430);
         const CAMBRIA: FamilyLine = line(1946, -455, 0, -455, 1946, 455);
         const CONSOLAS: FamilyLine = line(1521, -527, 350, -527, 1884, 514);
@@ -1025,8 +1026,27 @@ impl FaceId {
         // Book Antiqua's Windows box is taller than its line; the styles
         // differ in that box and in their typographic descender.
         const BOOK_ANTIQUA: FamilyLine = line(1891, -578, 0, -578, 1967, 578);
+        // Calibri's line is Carlito's (2500 units) split another way:
+        // hhea 1950 / -550 / 0 against 1536 / -512 / 452. A line that mixes
+        // faces keeps the text's part below the baseline, so a bullet's
+        // wrapped line stood 14.42 under it at 12 pt where Word keeps 14.64.
+        const CALIBRI: FamilyLine = line(1950, -550, 0, -512, 1950, 550);
         match self {
             Self::Symbol => Some(line(2059, -450, 0, -442, 2059, 450)),
+            Self::CarlitoRegular
+            | Self::CarlitoBold
+            | Self::CarlitoItalic
+            | Self::CarlitoBoldItalic
+            | Self::CalibriLightRegular
+            | Self::CalibriLightItalic => Some(CALIBRI),
+            // Aptos sets USE_TYPO_METRICS: its first line's ascent is the
+            // line less its descent.
+            Self::AptosRegular | Self::AptosBold | Self::AptosItalic | Self::AptosBoldItalic => {
+                Some(FamilyLine {
+                    typo_metrics: true,
+                    ..line(1923, -577, 0, -577, 2068, 563)
+                })
+            }
             Self::VerdanaRegular
             | Self::VerdanaBold
             | Self::VerdanaItalic
@@ -1091,6 +1111,7 @@ const fn scaled(
         run_descent,
         win_ascent,
         win_descent,
+        typo_metrics: false,
     }
 }
 
@@ -1192,8 +1213,8 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
 
 /// The vertical tables of the family a slot's embedded program stands in
 /// for, read from the file Word used: the line Word gives that family,
-/// which the stand-in's own tables do not have (#346). In the family's
-/// units (`upem`).
+/// which the stand-in's own tables do not have (#346), and the way it is
+/// split about the baseline (#354). In the family's units (`upem`).
 #[derive(Clone, Copy)]
 struct FamilyLine {
     upem: u16,
@@ -1207,6 +1228,9 @@ struct FamilyLine {
     /// OS/2 Windows ascent and descent, for the first line's paint ascent.
     win_ascent: u16,
     win_descent: u16,
+    /// OS/2 USE_TYPO_METRICS: the first line's ascent is the line less its
+    /// descent, the Windows box aside.
+    typo_metrics: bool,
 }
 
 /// Parsed metrics + cmap for one bundled, system-overlaid or embedded face.
@@ -1304,8 +1328,8 @@ impl<'a> Face<'a> {
     }
 
     /// Measure as the slot's family does, in this program's units: the
-    /// arithmetic [`Self::from_bytes`] runs on a face that does not set
-    /// USE_TYPO_METRICS. The glyphs and their advances stay the program's.
+    /// arithmetic [`Self::from_bytes`] runs on the family's file. The glyphs
+    /// and their advances stay the program's.
     fn measure_family_line(&mut self, family: &FamilyLine) {
         let scale = self.upem / f32::from(family.upem);
         let descent = f32::from(family.descent).abs();
@@ -1315,7 +1339,7 @@ impl<'a> Face<'a> {
         self.line_descent = descent * scale;
         let win_ascent = f32::from(family.win_ascent) * scale;
         let win_total = win_ascent + f32::from(family.win_descent) * scale;
-        self.paint_ascent = if win_total > self.line_height {
+        self.paint_ascent = if family.typo_metrics || win_total > self.line_height {
             self.line_height - self.line_descent
         } else {
             win_ascent + (self.line_height - win_total)
