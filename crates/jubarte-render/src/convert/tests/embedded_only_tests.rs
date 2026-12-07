@@ -102,17 +102,47 @@ fn an_empty_paragraph_is_its_own_fonts_line_with_the_embedded_faces_alone() {
     );
 }
 
+/// Three text lines with a bare `<w:p/>` between the second and the third.
+const BARE_PARAGRAPH_BODY: &str = "<w:p><w:r><w:t>First line</w:t></w:r></w:p><w:p><w:r><w:t>Second line</w:t></w:r></w:p><w:p/><w:p><w:r><w:t>Fourth line</w:t></w:r></w:p>";
+
+/// The text pitch, and what the bare paragraph adds to it: measured from
+/// three text lines around one (Times New Roman 10 pt gives (11.50, 11.50)).
+fn text_pitch_and_empty_line(docx: &[u8]) -> (f32, f32) {
+    let ys = embedded_fonts_only(|| first_page_baselines(docx));
+    assert_eq!(ys.len(), 3, "three text lines: {ys:?}");
+    let pitch = ys[0] - ys[1];
+    (pitch, (ys[1] - ys[2]) - pitch)
+}
+
 #[test]
-fn an_empty_paragraph_with_a_small_mark_keeps_that_marks_line() {
-    // The mark's size is the line's, small or not: a 6 pt mark is a 6.90 pt
-    // line (2355/2048 em at 6 pt), not Calibri's 11 pt one.
-    let body = "<w:p><w:r><w:t>Above</w:t></w:r></w:p><w:p><w:pPr><w:rPr><w:sz w:val=\"12\"/><w:szCs w:val=\"12\"/></w:rPr></w:pPr></w:p><w:p><w:r><w:t>Below</w:t></w:r></w:p>";
-    let docx = normal_style_docx(body, "Times New Roman", 20);
-    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
-    assert_eq!(ys.len(), 2, "two text lines: {ys:?}");
-    let gap = ys[0] - ys[1];
+fn a_bare_paragraph_takes_its_styles_line_small_or_not() {
+    // The mark sets no size; the Normal style's does. Arial 8 pt is a 9.20 pt
+    // line (2355/2048 em) and a bare paragraph in it is one too: 18.40 pt from
+    // one text line to the next, not the 13.20 of Calibri's 11 pt line.
+    let docx = normal_style_docx(BARE_PARAGRAPH_BODY, "Arial", 16);
+    let (pitch, empty) = text_pitch_and_empty_line(&docx);
     assert!(
-        (gap - 18.40).abs() < 0.02,
-        "an 11.50 pt text line and a 6.90 pt empty one are 18.40 pt; got {gap} (ys {ys:?})"
+        (pitch - 9.20).abs() < 0.02 && (empty - 9.20).abs() < 0.02,
+        "an Arial 8 pt text line and an empty one are 9.20 pt each; got pitch {pitch}, empty line {empty}"
     );
+}
+
+#[test]
+fn a_bare_paragraph_takes_its_slots_line_whatever_program_the_slot_holds() {
+    // Cambria, Verdana and Aptos have slots of their own whose embedded
+    // program is another family's (Liberation Serif, Liberation Sans,
+    // Carlito). An empty paragraph keeps the line its text lines keep, so it
+    // keeps its place against them: Word gives a bare Inter paragraph the
+    // Cambria it draws the text in (#345: 12.72 on panel member 14's first
+    // page). It measures as one text line of its family, never as the 11 pt
+    // Calibri line, which opened panel member 21's first page 11pt from
+    // Word's where the mark's line is 1.3pt.
+    for (family, line) in [("Cambria", 12.65), ("Verdana", 12.65), ("Aptos", 13.43)] {
+        let docx = normal_style_docx(BARE_PARAGRAPH_BODY, family, 22);
+        let (pitch, empty) = text_pitch_and_empty_line(&docx);
+        assert!(
+            (pitch - line).abs() < 0.02 && (empty - pitch).abs() < 0.02,
+            "{family} 11 pt: an empty line is a text line's {line}; got pitch {pitch}, empty line {empty}"
+        );
+    }
 }

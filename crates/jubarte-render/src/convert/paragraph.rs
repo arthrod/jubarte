@@ -537,12 +537,7 @@ pub(super) fn paragraph_block(
     // Word paints empty TitlePage/DocumentTitle with the style's rPr
     // (Arial 18 / exact 20 / after 24). Factory Calibri 11 stretched
     // DocumentTitle→date to 88pt and dropped the cover's 18pt spaces.
-    // Do not stamp Normal 11 (file_146 Inter→Cambria): that swapped a
-    // 15.4pt Calibri em-box for 12.65 and collapsed 7pp→6.
     pstyle.empty_toc_field = para_is_empty_toc_field(dom, para);
-    // An installed style face is safe to stamp: fixtures_500 014babb2
-    // empty Normal (Times New Roman 12, double) lines are 27.6pt in Word,
-    // not a factory Calibri 11 line (26.85).
     // The mark's own pPr/rPr sizes an empty line (fixtures_500 000b1b49:
     // TNR 10 marks under a Calibri 11 Normal are 17.25pt lines at 1.5).
     let mark_rpr = dom
@@ -617,11 +612,19 @@ pub(super) fn paragraph_block(
         }
     }
     // An empty paragraph's line is its mark's line box, whatever the mark's
-    // size and family (#345, panel member 9: a bare <w:p/> in Times New
-    // Roman 10 pt is an 11.51 pt line in Word). The strut is the mark's
-    // effective run properties in every build: gating it on the machine
-    // having the font measured the same document at Calibri's 11 pt line in
-    // the npm package, which embeds its faces and reads none.
+    // size and family (#345). Word measures a bare <w:p/> as one line of
+    // the mark's font: Times New Roman 10 at 11.51 (panel member 9), Times
+    // New Roman 12 double at 27.60 (fixtures_500 014babb2), and a family it
+    // does not have as the substitute it draws the text in (a bare Inter
+    // paragraph on panel member 14's first page is 12.72: 31.68 over the
+    // next text line, 3pt on each side of a 12.96 one). Panel member 21's
+    // first line then opens 1.3pt from Word's; an 11pt Calibri line put it
+    // 11pt low. The strut is the mark's effective run properties in every
+    // build: gating it on the machine having the font measured the same
+    // document at Calibri's 11 pt line in the npm package, which embeds
+    // its faces and reads none. Where the package stands another family's
+    // program in for the mark's, the line is the stand-in's as the text's
+    // lines are (#346).
     if runs.is_empty() && floats_only && boxes_float {
         let mut mark = rstyle.clone();
         if let Some(rpr) = mark_rpr {
