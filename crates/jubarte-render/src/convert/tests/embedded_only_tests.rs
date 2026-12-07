@@ -373,6 +373,30 @@ fn a_slot_filled_from_the_hosts_open_substitute_measures_the_slots_familys_line(
         (line - 11.50).abs() < 0.005,
         "a file of the family's own keeps its tables (Liberation Sans's here): 11.50; got {line}"
     );
+    // The substitute's program measures the family's advances too (#362):
+    // "m m" is 1.182 of its width in Arial in Verdana, whose slot it fills.
+    let arial = Face::bundled(FaceId::SansRegular).width_pt("m m", 100.0);
+    let face =
+        font::host_program_with(FaceId::VerdanaRegular, &substitute).expect("Liberation Sans");
+    let ratio = face.width_pt("m m", 100.0) / arial;
+    assert!(
+        (ratio - 1.182).abs() < 0.01,
+        "\"m m\" in a Verdana slot filled from the open substitute is 1.182 of its width in Arial; got {ratio:.3}"
+    );
+    let own = |family: &str| {
+        if family == "Verdana" {
+            vec![((false, false), sans.clone())]
+        } else {
+            Vec::new()
+        }
+    };
+    let face =
+        font::host_program_with(FaceId::VerdanaRegular, &own).expect("the family's own file");
+    let ratio = face.width_pt("m m", 100.0) / arial;
+    assert!(
+        (ratio - 1.0).abs() < 0.01,
+        "a file of the family's own keeps its widths (Liberation Sans's here): 1.000; got {ratio:.3}"
+    );
 }
 
 #[test]
@@ -816,4 +840,67 @@ fn the_runs_order_on_a_cell_line_does_not_move_its_baseline() {
             "the same two runs on a cell line sit on one baseline whichever comes first; got {times_first:?} and {calibri_first:?}"
         );
     }
+}
+
+#[test]
+fn a_family_is_measured_in_its_own_advances() {
+    // #362. Word measures a run with the font it names. The package paints
+    // Arial Narrow with Arial's program, 1.35 times as wide in prose, and
+    // the Verdana slot with Arial's program too, where Verdana is the
+    // wider. Word's own PDFs give Arial Narrow's "m" as 0.683 em and its
+    // space as 0.228, Verdana's as 0.973 and 0.352 (Arial's: 0.833, 0.278),
+    // so "m m" is 0.820 of Arial's in Arial Narrow and 1.182 of it in
+    // Verdana.
+    use super::font_table::parse_font_table_xml;
+    let run = || {
+        let table = parse_font_table_xml(
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+        );
+        let mut fonts = Fonts::new();
+        font::add_stand_in_faces(&mut fonts, &table, ["Arial Narrow"]);
+        let narrow = fonts
+            .get(fonts.classify_in("Arial Narrow", false, false, &table).0)
+            .width_pt("m m", 100.0);
+        let verdana = fonts
+            .get(FaceRef::Catalogue(FaceId::VerdanaRegular))
+            .width_pt("m m", 100.0);
+        let arial = Face::bundled(FaceId::SansRegular).width_pt("m m", 100.0);
+        (narrow / arial, verdana / arial, fonts)
+    };
+    let (narrow, verdana, _fonts) = embedded_fonts_only(run);
+    assert!(
+        (narrow - 0.820).abs() < 0.01,
+        "\"m m\" in Arial Narrow is 0.820 of its width in Arial; got {narrow:.3}"
+    );
+    assert!(
+        (verdana - 1.182).abs() < 0.01,
+        "\"m m\" in Verdana is 1.182 of its width in Arial; got {verdana:.3}"
+    );
+}
+
+#[test]
+fn a_space_the_export_declares_no_width_for_is_the_familys_own() {
+    // #362. Word's macOS export declares no width for Cambria's space and
+    // draws it as no glyph, so the table had none, and the slot stepped its
+    // program's 250 where Word's lines step 219: panel member 13 wrapped one
+    // line more on two pages and lost 13 points. The space is read off
+    // Word's lines.
+    let run = || {
+        let fonts = Fonts::new();
+        let cambria = fonts.get(FaceRef::Catalogue(FaceId::CambriaRegular));
+        let serif = Face::bundled(FaceId::SerifRegular);
+        (
+            cambria.width_pt("a a", 100.0) - cambria.width_pt("aa", 100.0),
+            serif.width_pt("a a", 100.0) - serif.width_pt("aa", 100.0),
+        )
+    };
+    let (cambria, serif) = embedded_fonts_only(run);
+    assert!(
+        (serif - 25.0).abs() < 0.05,
+        "Liberation Serif's space is 0.250 em; got {serif:.2}"
+    );
+    assert!(
+        (cambria - 21.9).abs() < 0.05,
+        "Cambria's space is 0.219 em in Word's PDFs; got {cambria:.2}"
+    );
 }
