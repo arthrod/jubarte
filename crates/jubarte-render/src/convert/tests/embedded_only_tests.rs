@@ -333,3 +333,38 @@ fn text_in_a_stand_in_family_keeps_its_familys_pitch() {
         );
     }
 }
+
+#[test]
+fn a_slot_filled_from_the_hosts_open_substitute_measures_the_slots_familys_line() {
+    // A slim build embeds no program and reads the machine's: where the
+    // machine has only the open substitute (Liberation Sans for Symbol),
+    // that program fills the slot, and it measures Symbol's line as the
+    // embedded one does. The family's own file keeps its own tables.
+    let sans = Face::bundled(FaceId::SansRegular).bytes().to_vec();
+    let substitute = |family: &str| {
+        if family == "Liberation Sans" {
+            vec![((false, false), sans.clone())]
+        } else {
+            Vec::new()
+        }
+    };
+    let face = font::host_program_with(FaceId::Symbol, &substitute).expect("Liberation Sans");
+    let line = face.single_line_pt(10.0);
+    assert!(
+        (line - 12.25).abs() < 0.005,
+        "Symbol's line at 10 pt is 12.25; got {line}"
+    );
+    let own = |family: &str| {
+        if family == "Symbol" {
+            vec![((false, false), sans.clone())]
+        } else {
+            Vec::new()
+        }
+    };
+    let face = font::host_program_with(FaceId::Symbol, &own).expect("the family's own file");
+    let line = face.single_line_pt(10.0);
+    assert!(
+        (line - 11.50).abs() < 0.005,
+        "a file of the family's own keeps its tables (Liberation Sans's here): 11.50; got {line}"
+    );
+}

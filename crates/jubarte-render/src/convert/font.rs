@@ -1898,7 +1898,9 @@ fn host_program(id: FaceId) -> Option<Face<'static>> {
 
 /// [`host_program`] over `faces`, a family's installed faces by style.
 /// The style is exact: a face of another style would paint upright where
-/// the document asks italic, and nothing would fake the slant.
+/// the document asks italic, and nothing would fake the slant. The open
+/// substitute is another family's program where the slot has a family line:
+/// it measures that line, as the embedded stand-in does.
 pub(crate) fn host_program_with(
     id: FaceId,
     faces: &impl Fn(&str) -> Vec<((bool, bool), Vec<u8>)>,
@@ -1906,11 +1908,20 @@ pub(crate) fn host_program_with(
     let style = (id.is_bold_style(), id.is_italic_style());
     [id.logical_family(), open_substitute(id)]
         .into_iter()
-        .find_map(|family| {
+        .enumerate()
+        .find_map(|(source, family)| {
             faces(family)
                 .into_iter()
                 .find(|((bold, italic), _)| (*bold, *italic) == style)
                 .and_then(|((_, _), bytes)| program_face(id, bytes))
+                .map(|mut face| {
+                    if source == 1
+                        && let Some(family) = id.family_line()
+                    {
+                        face.measure_family_line(&family);
+                    }
+                    face
+                })
         })
 }
 
