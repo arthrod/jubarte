@@ -94,17 +94,75 @@ fn sheet() -> StyleSheet {
 }
 
 fn laid(long_seven: bool) -> Vec<Page> {
-    let pkg = package(&footnotes(long_seven));
-    let (mut blocks, page) = parsed_with(&pkg, "", &body());
+    laid_with(&body(), &footnotes(long_seven))
+}
+
+/// The pages of a body with its notes part.
+fn laid_with(body: &str, footnotes_xml: &str) -> Vec<Page> {
+    let pkg = package(footnotes_xml);
+    let (mut blocks, page) = parsed_with(&pkg, "", body);
     let display = number_footnote_refs(&mut blocks);
-    let (notes, separator) = load_footnotes(&pkg, "word/document.xml", &sheet());
+    let parts = load_footnote_parts(&pkg, "word/document.xml", &sheet());
     let catalog = FootnoteCatalog {
-        notes,
+        notes: parts.notes,
         display,
-        separator,
+        separator: parts.separator,
+        continuation: parts.continuation,
     };
     let (pages, _) = layout_with_facts(&fonts(), &page, &HfChrome::default(), &blocks, 15, catalog);
     pages
+}
+
+/// A body of `fill` filler lines and a last line whose runs carry the
+/// given footnote references, in order.
+fn body_refs(fill: usize, refs: &[&str]) -> String {
+    let mut s = String::new();
+    for i in 0..fill {
+        s.push_str(&para(&format!("Fill{i}")));
+    }
+    let mut runs = String::new();
+    for (i, id) in refs.iter().enumerate() {
+        if i > 0 {
+            runs.push_str(&format!(
+                r#"<w:r><w:t xml:space="preserve">{}</w:t></w:r>"#,
+                i + 1
+            ));
+        }
+        runs.push_str(&format!(r#"<w:r><w:footnoteReference w:id="{id}"/></w:r>"#));
+    }
+    s.push_str(&format!(
+        r#"<w:p><w:pPr>{LINE}</w:pPr><w:r><w:t xml:space="preserve">RefLine</w:t></w:r>{runs}</w:p>"#
+    ));
+    s.push_str(&sect());
+    s
+}
+
+/// The notes part: one note per entry, with its text.
+fn notes_part(entries: &[(&str, &str)]) -> String {
+    let mut s = format!(r#"<w:footnotes xmlns:w="{uri}">"#, uri = W::URI);
+    for (id, text) in entries {
+        s.push_str(&format!(
+            r#"<w:footnote w:id="{id}"><w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p></w:footnote>"#
+        ));
+    }
+    s.push_str("</w:footnotes>");
+    s
+}
+
+/// The rules a page draws: their widths.
+fn rules(page: &Page) -> Vec<f32> {
+    page.ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::FillRect { w, .. } => Some(*w),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The page's text, glyph by glyph joined.
+fn all_text(pages: &[Page]) -> String {
+    pages.iter().map(text).collect::<String>()
 }
 
 /// A page's text, glyph by glyph joined.
@@ -166,6 +224,118 @@ fn a_note_that_does_not_fit_under_its_reference_opens_the_next_page() {
     assert!(
         y_of(&pages[1], "NoteSeven") > y_of(&pages[1], "NoteEight"),
         "the carried note is laid first"
+    );
+}
+
+/// A carried note on the last page opens a new page: it never lies over
+/// the body it was carried from (Word, #370).
+#[test]
+fn a_carried_note_on_the_last_page_opens_a_page_and_overlaps_nothing() {
+    // 21 filler lines and the referencing line fill two pages; the
+    // referencing line is the last line of the second, with no room
+    // under it for the note.
+    let pages = laid_with(
+        &body_refs(21, &["1"]),
+        &notes_part(&[("1", "NoteLast text over the body")]),
+    );
+    assert_eq!(pages.len(), 3, "the carried note opens the third page");
+    assert!(
+        text(&pages[1]).contains("RefLine"),
+        "the referencing line stays on the last page: {}",
+        text(&pages[1])
+    );
+    assert!(
+        !text(&pages[1]).contains("NoteLast"),
+        "the note is not painted over the body: {}",
+        text(&pages[1])
+    );
+    assert!(
+        text(&pages[2]).contains("NoteLast"),
+        "the note opens the page after the last one: {}",
+        text(&pages[2])
+    );
+}
+
+/// Each note is decided on its own: a note that fits under its
+/// reference stays there, and a note that starts but does not fit is
+/// split, its head on this page and its tail on the next (Word, #370).
+#[test]
+fn two_notes_on_one_line_are_decided_one_by_one() {
+    let long = format!("NoteTwo {} TAILWORD", "alpha bravo charlie ".repeat(12));
+    let pages = laid_with(
+        &body_refs(7, &["1", "2"]),
+        &notes_part(&[("1", "NoteOne"), ("2", &long)]),
+    );
+    assert_eq!(pages.len(), 2, "the tail of the second note opens a page");
+    assert!(
+        text(&pages[0]).contains("RefLine"),
+        "the referencing line stays: {}",
+        text(&pages[0])
+    );
+    assert!(
+        text(&pages[0]).contains("NoteOne"),
+        "the note that fits keeps its place: {}",
+        text(&pages[0])
+    );
+    assert!(
+        !text(&pages[0]).contains("TAILWORD"),
+        "the note that does not fit is split, not carried whole: {}",
+        text(&pages[0])
+    );
+    assert!(
+        text(&pages[0]).contains("NoteTwo"),
+        "the head of the note that starts here stays: {}",
+        text(&pages[0])
+    );
+    assert!(
+        text(&pages[1]).contains("TAILWORD"),
+        "the tail of the note opens the next page's area: {}",
+        text(&pages[1])
+    );
+    assert!(
+        !text(&pages[1]).contains("NoteOne"),
+        "the note that fit does not travel: {}",
+        text(&pages[1])
+    );
+}
+
+/// A note taller than the page's note area continues over as many pages
+/// as it needs: every character of it reaches the PDF (Word, #370).
+#[test]
+fn a_note_taller_than_the_note_area_spans_pages_and_loses_no_text() {
+    let long = format!("NoteBig {}ENDWORD", "filler ".repeat(300));
+    let pages = laid_with(&body_refs(1, &["1"]), &notes_part(&[("1", &long)]));
+    assert!(pages.len() >= 3, "the note spans pages: {}", pages.len());
+    let all = all_text(&pages);
+    assert!(all.contains("NoteBig"), "the head of the note is laid");
+    assert!(all.contains("ENDWORD"), "the tail of the note is laid");
+    assert_eq!(
+        all.matches("filler").count(),
+        300,
+        "every word of the note reaches the PDF"
+    );
+}
+
+/// The continuation separator is a rule as wide as the column, where
+/// the ordinary separator is 144pt (Word, #370).
+#[test]
+fn the_continuation_separator_is_as_wide_as_the_column() {
+    let long = format!("NoteTwo {} TAILWORD", "alpha bravo charlie ".repeat(12));
+    let pages = laid_with(
+        &body_refs(7, &["1", "2"]),
+        &notes_part(&[("1", "NoteOne"), ("2", &long)]),
+    );
+    assert_eq!(pages.len(), 2);
+    let first = rules(&pages[0]);
+    assert!(
+        first.iter().any(|w| (w - 144.0).abs() < 0.01),
+        "the ordinary separator keeps its 144pt rule: {first:?}"
+    );
+    let second = rules(&pages[1]);
+    // The column: the page is 300pt wide with a 20pt margin each side.
+    assert!(
+        second.iter().any(|w| (w - 260.0).abs() < 0.01),
+        "the continuation separator is as wide as the column: {second:?}"
     );
 }
 

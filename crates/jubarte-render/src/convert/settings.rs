@@ -323,6 +323,7 @@ pub(super) fn split_fixed_advances(
             && run.endnote_id.is_none()
             && !run.note_ref
             && !run.note_rule
+            && !run.note_cont
             && !run.ends_line
             && !run.list_marker
             && run.checkbox.is_none()
