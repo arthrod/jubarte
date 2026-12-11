@@ -926,6 +926,10 @@ pub(super) struct TextRun {
     /// `w:separator` in a separator note: Word's 144pt rule over the
     /// notes, on a line of its own (Strict01 p13).
     pub(super) note_rule: bool,
+    /// `w:continuationSeparator` in a continuation note: Word's rule as
+    /// wide as the column, over a note that continues on this page
+    /// (#370).
+    pub(super) note_cont: bool,
     /// Footer/header paragraph `w:spacing/@w:after` carried on the
     /// `HF_LINE_BREAK` after that para (plan.md Step 10 G).
     pub(super) para_gap: f32,
@@ -1002,6 +1006,7 @@ impl TextRun {
             note_ref: false,
             endnote_id: None,
             note_rule: false,
+            note_cont: false,
             para_gap: 0.0,
             hf_para: None,
             ends_line: false,
@@ -1090,6 +1095,50 @@ pub(super) struct FootnoteCatalog {
     /// page's notes; Word's default (a line of the default font with no
     /// spacing) when the part has none (probe s8).
     pub(super) separator: Vec<FootnotePara>,
+    /// The `w:type="continuationSeparator"` note's paragraphs, laid out
+    /// over a note that continues on this page; Word's default (a rule as
+    /// wide as the column) when the part has none (#370).
+    pub(super) continuation: Vec<FootnotePara>,
+}
+
+/// The footnotes part: its notes by id, the separator note's paragraphs and
+/// the continuation separator note's.
+pub(super) struct FootnoteParts {
+    pub(super) notes: HashMap<String, Vec<FootnotePara>>,
+    pub(super) separator: Vec<FootnotePara>,
+    pub(super) continuation: Vec<FootnotePara>,
+}
+
+/// One line of a note: the runs to paint, the paragraph's spacing around
+/// it and the vertical parts that place it (Word, #370).
+#[derive(Clone)]
+pub(super) struct NoteLine {
+    /// The paragraph's space before, on the paragraph's first line.
+    pub(super) before: f32,
+    /// The paragraph's space after, on the paragraph's last line.
+    pub(super) after: f32,
+    pub(super) line_box: f32,
+}
+
+/// A note's part in a page's footnote area: its lines `from..to` of the
+/// note's own lines. Word splits a note that starts on a page but does
+/// not fit there: its head stays and its tail continues under the next
+/// page's continuation separator (#370).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NotePart {
+    pub(super) id: String,
+    pub(super) from: usize,
+    pub(super) to: usize,
+}
+
+impl NotePart {
+    pub(super) fn whole(id: impl Into<String>, to: usize) -> Self {
+        Self {
+            id: id.into(),
+            from: 0,
+            to,
+        }
+    }
 }
 
 /// Word's note separator rule is 2in (144pt) wide. Its height is the

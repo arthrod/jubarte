@@ -236,7 +236,12 @@ pub(super) struct Layout<'a> {
     /// Live `NUMWORDS` count (body tokens, excluding NUMWORDS results).
     pub(super) word_count: u32,
     pub(super) footnotes: FootnoteCatalog,
-    pub(super) page_fn_ids: Vec<String>,
+    /// The notes in this page's footnote area, in the order they are
+    /// painted: the carried ones first, then the ones this page claims.
+    pub(super) page_notes: Vec<NotePart>,
+    /// Notes (or note tails) that did not fit under their reference:
+    /// they open the footnote area of the next page (Word, #369/#370).
+    pub(super) carried_notes: Vec<NotePart>,
     /// Next `w:lnNumType` line number to assign.
     pub(super) ln_i: u32,
 }
@@ -373,7 +378,8 @@ impl<'a> Layout<'a> {
             bookmark_texts: HashMap::new(),
             word_count: 0,
             footnotes: FootnoteCatalog::default(),
-            page_fn_ids: Vec::new(),
+            page_notes: Vec::new(),
+            carried_notes: Vec::new(),
             ln_i: page.ln_start.max(1),
         };
         lay.push_body_top_under_header_floats();
@@ -707,6 +713,9 @@ impl<'a> Layout<'a> {
         self.patch_chap_page();
         self.section_page = self.section_page.saturating_add(1);
         self.pages.push(self.fresh_page());
+        // A note that did not fit under its reference opens the footnote
+        // area of the page that follows (Word, #369).
+        self.open_carried_footnotes();
         // A floating table belongs to the page it was painted on.
         self.side_float = None;
         self.tb_band = None;
@@ -854,6 +863,9 @@ impl<'a> Layout<'a> {
             self.apply_mirror_margins();
             self.section_first_page = next.is_some();
             self.pages.push(self.fresh_page());
+            // A note that did not fit under its reference opens the
+            // footnote area of the page that follows (Word, #369).
+            self.open_carried_footnotes();
             // A floating table belongs to the page it was painted on.
             self.side_float = None;
             self.tb_band = None;
@@ -970,9 +982,15 @@ impl<'a> Layout<'a> {
             } else {
                 0.0
             };
-            let after = self.after_over_notes(style, last);
-            if y - line_fit_need(natural, ascent, style, line_box) - foot - after < self.body_floor
-            {
+            let need = line_fit_need(natural, ascent, style, line_box);
+            // The carried measure is the placement's own: the line's box
+            // against the floor (Word, #370).
+            let after = if self.note_is_carried(line, y - line_box.max(ascent + 2.0) - foot) {
+                0.0
+            } else {
+                self.after_over_notes(style, last)
+            };
+            if y - need - foot - after < self.body_floor {
                 break;
             }
             y -= line_box;
@@ -1041,7 +1059,8 @@ impl<'a> Layout<'a> {
         // group after the logo): it carries no words, and counting it
         // stacked the group under the picture.
         let text = line.iter().any(|r| {
-            r.pic.is_none() && (r.list_marker || r.note_rule || !r.text.trim().is_empty())
+            r.pic.is_none()
+                && (r.list_marker || r.note_rule || r.note_cont || !r.text.trim().is_empty())
         });
         let only = h > 0.0 && !text;
         PicLine {
@@ -1434,16 +1453,33 @@ impl<'a> Layout<'a> {
     }
 
     fn footnote_block_h(&self) -> f32 {
-        if self.page_fn_ids.is_empty() {
+        if self.page_notes.is_empty() {
             return 0.0;
         }
         let width = self.content_width();
-        self.separator_h(width)
+        self.area_separator_h(width)
             + self
-                .page_fn_ids
+                .page_notes
                 .iter()
-                .map(|id| self.note_height(id, width))
+                .map(|p| self.part_h(p, width))
                 .sum::<f32>()
+    }
+
+    /// The separator that tops this page's note area: the continuation
+    /// separator over a note that continues here, the ordinary one
+    /// otherwise (Word, #370).
+    fn area_separator_h(&self, width: f32) -> f32 {
+        if self.area_continues() {
+            self.continuation_h(width)
+        } else {
+            self.separator_h(width)
+        }
+    }
+
+    /// The page's note area opens with a note that continues from the
+    /// page before: Word draws the continuation separator over it.
+    fn area_continues(&self) -> bool {
+        self.page_notes.first().is_some_and(|p| p.from > 0)
     }
 
     /// The separator note's paragraphs over a page's notes: their own
@@ -1455,15 +1491,26 @@ impl<'a> Layout<'a> {
         self.paras_height(&self.footnotes.separator, width)
     }
 
+    /// The continuation separator note's paragraphs over a note that
+    /// continues on this page (Word, #370).
+    fn continuation_h(&self, width: f32) -> f32 {
+        if self.footnotes.continuation.is_empty() {
+            return self.fonts.get(FaceId::CarlitoRegular).single_line_pt(11.0);
+        }
+        self.paras_height(&self.footnotes.continuation, width)
+    }
+
     /// Over a footnote area a paragraph's last line brings its space
-    /// after along: Word 16 probes 2026-10-03 (636ef078e7's package, g
+    /// after along — unless its note is carried to the next page, which
+    /// leaves the space after at the page's bottom (Word, #369):
+    /// Word 16 probes 2026-10-03 (636ef078e7's package, g
     /// vs n1) end a half-point body with 5pt after at L0125 over a note,
     /// one paragraph short of the line that fits alone, and at L0130 at
     /// the plain margin, whose after crosses it freely. 636ef078e7 p3:
     /// the last line fits by 1.8pt, its 8pt after does not, and widow
     /// control takes the line before it along.
     fn after_over_notes(&self, style: &ParaStyle, last: bool) -> f32 {
-        if last && !self.page_fn_ids.is_empty() {
+        if last && !self.page_notes.is_empty() {
             style.after
         } else {
             0.0
@@ -1518,56 +1565,257 @@ impl<'a> Layout<'a> {
             let Some(id) = run.footnote_id.as_deref() else {
                 continue;
             };
-            if self.page_fn_ids.iter().any(|s| s == id) {
+            if self.note_is_placed(id) {
                 continue;
             }
             extra += self.note_height(id, width);
         }
-        if extra > 0.0 && self.page_fn_ids.is_empty() {
+        if extra > 0.0 && self.page_notes.is_empty() {
             extra += self.separator_h(width);
         }
         extra
     }
 
-    pub(super) fn claim_line_footnotes(&mut self, line: &[TextRun]) {
+    /// The note is already on this page or carried to the next one.
+    fn note_is_placed(&self, id: &str) -> bool {
+        self.page_notes.iter().any(|p| p.id == id) || self.carried_notes.iter().any(|p| p.id == id)
+    }
+
+    /// The notes of `line` are placed on this page or carried to the
+    /// next one, each note on its own (Word, #370): a note that fits
+    /// under its reference stays, a note that starts but does not fit is
+    /// split (its head here, its tail under the next page's continuation
+    /// separator), a note that cannot start is carried whole, and the
+    /// notes after it with it. `bottom` is the line's own bottom, in
+    /// the page's measure from the foot. It says whether a note was
+    /// carried whole.
+    pub(super) fn place_line_notes(&mut self, line: &[TextRun], bottom: f32) -> bool {
+        let width = self.content_width();
+        let mut room = bottom - self.chrome_floor() - self.footnote_block_h();
+        let mut carried = false;
+        // A note of this page was already carried: every note after it
+        // waits for the next page too, so the notes keep the order of
+        // the document (Word, #370).
+        let mut carry_rest = !self.carried_notes.is_empty();
         for run in line {
             let Some(id) = run.footnote_id.clone() else {
                 continue;
             };
-            if !self.page_fn_ids.iter().any(|s| s == &id) {
-                self.page_fn_ids.push(id);
+            if self.note_is_placed(&id) {
+                continue;
             }
+            let lines = self.note_lines(&id, width);
+            if carry_rest {
+                // A note before it was carried: this one cannot start
+                // here either (Word, #370).
+                self.carried_notes.push(NotePart::whole(id, lines.len()));
+                carried = true;
+                continue;
+            }
+            let sep = if self.page_notes.is_empty() {
+                self.separator_h(width)
+            } else {
+                0.0
+            };
+            let full = self.note_height(&id, width);
+            if sep + full <= room {
+                // The note fits under its reference: it stays here.
+                self.page_notes.push(NotePart::whole(id, lines.len()));
+                room -= sep + full;
+                continue;
+            }
+            // The note does not fit whole under its reference.
+            let head = self.lines_that_fit(&lines, 0, room - sep);
+            if head > 0 {
+                // The note starts here: its head stays and its tail
+                // continues on the next page, under that page's
+                // continuation separator (Word, #370). The notes after
+                // it wait for that page too: they would be laid before
+                // its tail otherwise.
+                let h = self.range_h(&lines, 0, head);
+                self.page_notes.push(NotePart {
+                    id: id.clone(),
+                    from: 0,
+                    to: head,
+                });
+                room -= sep + h;
+                self.carried_notes.push(NotePart {
+                    id,
+                    from: head,
+                    to: lines.len(),
+                });
+                carry_rest = true;
+            } else {
+                // The note cannot start here: it is carried whole to the
+                // next page (Word, #370).
+                self.carried_notes.push(NotePart::whole(id, lines.len()));
+                carried = true;
+                carry_rest = true;
+            }
+            // A split note keeps its head on this page, so it is not a
+            // carried note: the note area is here, and the paragraph's
+            // space after is laid over it.
+        }
+        self.refresh_body_floor();
+        carried
+    }
+
+    /// The note of `line` does not fit under it: Word carries it over to
+    /// the next page's footnote area and keeps the line where it is
+    /// (#369). `bottom` is the line's own bottom, in the page's measure
+    /// from the foot. It agrees with `place_line_notes`: a note that is
+    /// already on this page or carried is not carried again, and a note
+    /// of a page that already carried one waits for the next page too
+    /// (Word, #370).
+    fn note_is_carried(&self, line: &[TextRun], bottom: f32) -> bool {
+        let width = self.content_width();
+        let mut room = bottom - self.chrome_floor() - self.footnote_block_h();
+        for run in line {
+            let Some(id) = run.footnote_id.as_deref() else {
+                continue;
+            };
+            if self.note_is_placed(id) {
+                continue;
+            }
+            if !self.carried_notes.is_empty() {
+                // A note of this page was carried: this one waits for
+                // the next page too (Word, #370).
+                return true;
+            }
+            let sep = if self.page_notes.is_empty() {
+                self.separator_h(width)
+            } else {
+                0.0
+            };
+            let lines = self.note_lines(id, width);
+            let full = self.note_height(id, width);
+            if sep + full <= room {
+                room -= sep + full;
+                continue;
+            }
+            // The note does not fit whole: it is split when its head
+            // fits here, and carried whole when it cannot start here
+            // (Word, #370).
+            if sep + self.range_h(&lines, 0, 1) > room {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A carried note opens the footnote area of the page that follows:
+    /// it is laid first there, and the notes that page claims for
+    /// itself follow it (Word, #369). A carried note taller than that
+    /// page's note area is split again, and continues over the pages
+    /// after it (Word, #370).
+    pub(super) fn open_carried_footnotes(&mut self) {
+        if self.carried_notes.is_empty() {
+            return;
+        }
+        let carried = std::mem::take(&mut self.carried_notes);
+        let width = self.content_width();
+        let sep_h = if carried.first().is_some_and(|p| p.from > 0) {
+            self.continuation_h(width)
+        } else {
+            self.separator_h(width)
+        };
+        // The room a fresh page's note area has under its body.
+        let room = self.page.height - self.body_top - self.chrome_floor() - sep_h;
+        let mut used = 0.0;
+        // A part that could not be laid whole on this page: the parts
+        // after it wait for the next page too, so the notes keep the
+        // order of the document (Word, #370).
+        let mut spilled = false;
+        for part in carried {
+            if spilled {
+                self.carried_notes.push(part);
+                continue;
+            }
+            let h = self.part_h(&part, width);
+            if used + h <= room {
+                used += h;
+                self.page_notes.push(part);
+                continue;
+            }
+            // The note does not fit whole on this page: its head opens
+            // the area and its tail continues on the next page.
+            let lines = self.note_lines(&part.id, width);
+            let head = self.lines_that_fit(&lines, part.from, room - used);
+            if head <= part.from {
+                if used > 0.0 {
+                    // A part before it is already on this page: this one
+                    // waits for the next page, where it follows that
+                    // part (Word, #370).
+                    spilled = true;
+                    self.carried_notes.push(part);
+                    continue;
+                }
+                // Not even one of its lines fits: the note keeps its
+                // place and this page takes it whole. It is the
+                // progress guarantee of an empty area: the note is
+                // here or nowhere.
+                used += h;
+                self.page_notes.push(part);
+                continue;
+            }
+            used += self.range_h(&lines, part.from, head);
+            self.page_notes.push(NotePart {
+                id: part.id.clone(),
+                from: part.from,
+                to: head,
+            });
+            self.carried_notes.push(NotePart {
+                id: part.id,
+                from: head,
+                to: part.to,
+            });
+            spilled = true;
         }
         self.refresh_body_floor();
     }
 
     pub(super) fn paint_page_footnotes(&mut self) {
-        if self.page_fn_ids.is_empty() {
+        if self.page_notes.is_empty() {
             return;
         }
-        let ids = std::mem::take(&mut self.page_fn_ids);
+        let continues = self.area_continues();
         let text_width = self.content_width();
-        let notes_h: f32 = ids.iter().map(|id| self.note_height(id, text_width)).sum();
-        let sep_h = self.separator_h(text_width);
+        let sep_h = self.area_separator_h(text_width);
+        let parts = std::mem::take(&mut self.page_notes);
+        let text_width = self.content_width();
+        let notes_h: f32 = parts.iter().map(|p| self.part_h(p, text_width)).sum();
         let floor = self.chrome_floor();
         // The separator paragraph tops the block; its `w:separator` run
         // paints the rule on its baseline (`paint_run`).
         let mut y = floor + notes_h + sep_h;
-        let separator = self.footnotes.separator.clone();
+        let separator = if continues {
+            self.footnotes.continuation.clone()
+        } else {
+            self.footnotes.separator.clone()
+        };
         if separator.is_empty() {
             y -= sep_h;
         } else {
             y = self.paint_note_paras(&separator, y, text_width);
         }
-        for id in &ids {
-            y = self.paint_one_footnote(id, y, text_width);
+        for part in &parts {
+            y = self.paint_note_part(part, y, text_width);
         }
         self.refresh_body_floor();
     }
 
-    pub(super) fn paint_one_footnote(&mut self, id: &str, y: f32, width: f32) -> f32 {
-        let Some(paras) = self.footnotes.notes.get(id).cloned() else {
-            return y;
+    /// Paints a note's part: its lines `from..to`, with the note's mark
+    /// on its first line (Word, #370).
+    pub(super) fn paint_note_part(&mut self, part: &NotePart, y: f32, width: f32) -> f32 {
+        let paras = self.note_paras(&part.id);
+        self.paint_note_paras_range(&paras, part.from, part.to, y, width)
+    }
+
+    /// The note's paragraphs with its mark numbered: Word prints the
+    /// note's number in the note's first line.
+    fn note_paras(&self, id: &str) -> Vec<FootnotePara> {
+        let Some(paras) = self.footnotes.notes.get(id) else {
+            return Vec::new();
         };
         let display = self
             .footnotes
@@ -1575,7 +1823,7 @@ impl<'a> Layout<'a> {
             .get(id)
             .cloned()
             .unwrap_or_else(|| "1".to_string());
-        let paras: Vec<FootnotePara> = paras
+        paras
             .iter()
             .map(|para| FootnotePara {
                 runs: para
@@ -1594,13 +1842,108 @@ impl<'a> Layout<'a> {
                     .collect(),
                 style: para.style.clone(),
             })
-            .collect();
-        self.paint_note_paras(&paras, y, width)
+            .collect()
+    }
+
+    /// A note's lines at `width`: the runs of each line with the
+    /// paragraph's spacing, so that a note which does not fit can be
+    /// split (Word, #370).
+    fn note_lines(&self, id: &str, width: f32) -> Vec<NoteLine> {
+        let mut out: Vec<NoteLine> = Vec::new();
+        for para in self.note_paras(id) {
+            let indent = para.style.indent_left;
+            let measure = (width - indent - para.style.indent_right).max(40.0);
+            let lines = wrap_runs(self.fonts, &para.runs, measure, measure, false);
+            let n = lines.len().max(1);
+            let size = para
+                .runs
+                .iter()
+                .map(|r| r.style.size)
+                .fold(10.0_f32, f32::max);
+            let fid = para
+                .runs
+                .first()
+                .map_or(FaceId::CarlitoRegular.into(), |r| {
+                    self.fonts
+                        .resolve(&r.style.family, r.style.bold, r.style.italic)
+                });
+            let line_box = para_line_box(self.fonts.get(fid), size, &para.style);
+            for i in 0..lines.len() {
+                out.push(NoteLine {
+                    before: if i == 0 { para.style.before } else { 0.0 },
+                    after: if i + 1 == n { para.style.after } else { 0.0 },
+                    line_box,
+                });
+            }
+            if lines.is_empty() {
+                // A note paragraph with no text still takes one line.
+                out.push(NoteLine {
+                    before: para.style.before,
+                    after: para.style.after,
+                    line_box,
+                });
+            }
+        }
+        out
+    }
+
+    /// The height of a note's part at `width`.
+    fn part_h(&self, part: &NotePart, width: f32) -> f32 {
+        let lines = self.note_lines(&part.id, width);
+        if part.from >= part.to || part.to > lines.len() {
+            return 0.0;
+        }
+        if part.from == 0 && part.to == lines.len() {
+            return self.note_height(&part.id, width);
+        }
+        self.range_h(&lines, part.from, part.to)
+    }
+
+    /// The height of a note's lines `from..to`.
+    fn range_h(&self, lines: &[NoteLine], from: usize, to: usize) -> f32 {
+        let mut h = 0.0;
+        for line in lines.iter().take(to).skip(from) {
+            h += line.before + line.line_box;
+        }
+        if let Some(line) = lines.get(to.wrapping_sub(1)) {
+            h += line.after;
+        }
+        h
+    }
+
+    /// How many of a note's lines from `from` fit in `room`: the head
+    /// of a note that starts here and does not fit whole (Word, #370).
+    fn lines_that_fit(&self, lines: &[NoteLine], from: usize, room: f32) -> usize {
+        let mut n = from;
+        for to in (from + 1)..=lines.len() {
+            if self.range_h(lines, from, to) > room {
+                break;
+            }
+            n = to;
+        }
+        n
     }
 
     /// Paints note paragraphs down from `y`, each under its space before
     /// (the first one's too, probe t1), and returns the cursor below.
-    fn paint_note_paras(&mut self, paras: &[FootnotePara], mut y: f32, width: f32) -> f32 {
+    fn paint_note_paras(&mut self, paras: &[FootnotePara], y: f32, width: f32) -> f32 {
+        self.paint_note_paras_range(paras, 0, usize::MAX, y, width)
+    }
+
+    /// The note's lines `from..to` of `paras`, painted down from `y`.
+    /// A range that starts inside a paragraph leaves that paragraph's
+    /// space before behind (it was spent with the lines before it); the
+    /// space after lands on the last line of the range when the
+    /// paragraph ends there (Word, #370).
+    fn paint_note_paras_range(
+        &mut self,
+        paras: &[FootnotePara],
+        from: usize,
+        to: usize,
+        mut y: f32,
+        width: f32,
+    ) -> f32 {
+        let mut index = 0usize;
         for para in paras {
             let runs = &para.runs;
             // A revised footnote marks its page as a body revision does
@@ -1608,11 +1951,21 @@ impl<'a> Layout<'a> {
             if para.style.fmt_rev || runs.iter().any(|r| r.rev) {
                 self.current().changed = true;
             }
-            y -= para.style.before;
             let indent = para.style.indent_left;
             let measure = (width - indent - para.style.indent_right).max(40.0);
             let lines = wrap_runs(self.fonts, runs, measure, measure, false);
-            for line in &lines {
+            let n = lines.len().max(1);
+            let first = index;
+            let last = index + n - 1;
+            index += n;
+            if first >= from && first < to {
+                y -= para.style.before;
+            }
+            for (i, line) in lines.iter().enumerate() {
+                let li = first + i;
+                if li < from || li >= to {
+                    continue;
+                }
                 let size = line.iter().map(|r| r.style.size).fold(10.0_f32, f32::max);
                 let fid = line.first().map_or(FaceId::CarlitoRegular.into(), |r| {
                     self.fonts
@@ -1625,7 +1978,9 @@ impl<'a> Layout<'a> {
                 self.paint_line_with_tabs(line, self.flow_left() + indent, y);
                 y -= (line_box - ascent).max(1.0);
             }
-            y -= para.style.after;
+            if last >= from && last < to {
+                y -= para.style.after;
+            }
         }
         y
     }
@@ -2452,13 +2807,18 @@ impl<'a> Layout<'a> {
             } else {
                 (text_box, drop0, natural, ascent)
             };
-            let fn_h = self.added_footnote_h(line);
-            if fn_h > 0.0 {
-                let new_floor = self.chrome_floor() + self.footnote_block_h() + fn_h;
-                if self.y - line_box.max(ascent + 2.0) < new_floor {
+            let mut carried = false;
+            if self.added_footnote_h(line) > 0.0 {
+                // The notes of the line are decided one by one (Word,
+                // #370): a note that fits under its reference stays, a
+                // note that starts but does not fit is split, and a note
+                // that cannot start is carried whole to the next page.
+                if self.y - line_box.max(ascent + 2.0) < self.body_floor {
+                    // The line does not fit here either: it moves with
+                    // its notes.
                     self.new_page();
                 }
-                self.claim_line_footnotes(line);
+                carried = self.place_line_notes(line, self.y - line_box.max(ascent + 2.0));
             }
             // Under a page-filling tail float no line shares the page the
             // last one lands on. A page that could hold the rest keeps only
@@ -2491,7 +2851,11 @@ impl<'a> Layout<'a> {
                 } else {
                     0.0
                 };
-                let after = self.after_over_notes(style, last);
+                let after = if carried {
+                    0.0
+                } else {
+                    self.after_over_notes(style, last)
+                };
                 let need = if pic.only {
                     line_box
                 } else {
@@ -4005,6 +4369,27 @@ impl<'a> Layout<'a> {
                 color: [0.0, 0.0, 0.0],
             });
             return x + FOOTNOTE_SEP_W;
+        }
+        // Word's continuation separator is a rule as wide as the column,
+        // over a note that continues on this page (Word, #370: 453.6pt
+        // in the #369 corpus document, where the ordinary separator is
+        // 144pt).
+        if run.note_cont {
+            let fid = self
+                .fonts
+                .resolve(&run.style.family, run.style.bold, run.style.italic);
+            let face = self.fonts.get(fid);
+            let size = run.style.layout_size();
+            let thick = ((face.strike_size_pt(size) / 0.24).round() * 0.24).max(0.24);
+            let w = self.content_width();
+            self.current().ops.push(Op::FillRect {
+                x,
+                y: y + face.strike_pos_pt(size) - thick,
+                w,
+                h: thick,
+                color: [0.0, 0.0, 0.0],
+            });
+            return x + w;
         }
         if run.text.is_empty() && !run.comments.is_empty() {
             self.place_run_comments(run, x, y, 0.0);
@@ -7884,7 +8269,7 @@ impl<'a> Layout<'a> {
                 }
             }
             if notes_h > 0.0 {
-                self.claim_line_footnotes(&row_notes);
+                self.place_line_notes(&row_notes, self.y - work[ri].1);
             }
             // A cantSplit row taller than a whole page still breaks, from a
             // fresh page: Word 16 probes cs_*_0930 move a 40-line row off

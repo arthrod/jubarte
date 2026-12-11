@@ -2319,9 +2319,10 @@ mod coverage_round_five_tests {
     }
 
     /// A table whose first row is cut at the page end, with the row
-    /// after it citing a footnote: the note raises the floor, and the
-    /// row's own rule decides whether the row splits above it or moves
-    /// to the next page whole.
+    /// after it citing a footnote: the note starts under its reference
+    /// and raises the floor there, and the row's own rule decides
+    /// whether a head of the row fits above that floor or the whole
+    /// row moves to the next page (#366).
     fn footnote_after_cut_fixture() -> Block {
         let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="200" w:lineRule="exact"/></w:pPr>"#;
         let cell = |paras: &str, sz: Option<u32>| -> String {
@@ -2331,7 +2332,10 @@ mod coverage_round_five_tests {
             format!(r#"<w:tc><w:tcPr>{borders}</w:tcPr>{paras}</w:tc>"#)
         };
         let one = |label: &str| format!(r#"<w:p>{line}<w:r><w:t>{label}</w:t></w:r></w:p>"#);
-        let tall: String = (0..24)
+        // The tall row: four of its lines stay on the page the table
+        // opens on and the eighteen others carry on to the next one,
+        // which leaves the row after it 96pt above the foot.
+        let tall: String = (0..22)
             .map(|i| format!(r#"<w:p>{line}<w:r><w:t>T{i}</w:t></w:r></w:p>"#))
             .collect();
         let noted: String = ["A", "B", "C", "D"].iter().map(|l| one(l)).collect();
@@ -2347,6 +2351,44 @@ mod coverage_round_five_tests {
             ),
             &sheet(),
         )
+    }
+
+    /// The notes part: the note the row after the cut cites. Its head
+    /// fits under the row's reference and raises the floor there; its
+    /// tail does not fit under it and carries on to the next page
+    /// (#369, #370).
+    fn footnotes_part() -> String {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="200" w:lineRule="exact"/></w:pPr>"#;
+        let para = |text: &str| format!(r#"<w:p>{line}<w:r><w:t>{text}</w:t></w:r></w:p>"#);
+        format!(
+            r#"<w:footnotes xmlns:w="{uri}"><w:footnote w:id="1">{0}{1}{2}</w:footnote></w:footnotes>"#,
+            para("Note head"),
+            para("Note middle"),
+            para("Note tail"),
+            uri = W::URI
+        )
+    }
+
+    /// A package with the notes part in it.
+    fn package_with_notes(footnotes_xml: &str) -> PartFs {
+        use std::io::{Cursor, Write};
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(
+            "[Content_Types].xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(
+            br#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>"#,
+        )
+        .unwrap();
+        zip.start_file(
+            "word/footnotes.xml",
+            zip::write::SimpleFileOptions::default(),
+        )
+        .unwrap();
+        zip.write_all(footnotes_xml.as_bytes()).unwrap();
+        PartFs::open(&zip.finish().unwrap().into_inner()).unwrap()
     }
 
     /// A row that cites a footnote after a cut: the rule the move
@@ -2370,30 +2412,56 @@ mod coverage_round_five_tests {
         assert_eq!(geom.bottom_above, vec![0.0, 0.5, 12.0]);
         // The row's first paragraph cites the note.
         rows[1][0].paras[0].runs[0].footnote_id = Some("1".into());
+        let pkg = package_with_notes(&footnotes_part());
+        let parts = load_footnote_parts(&pkg, "word/document.xml", &sheet());
         let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.footnotes = FootnoteCatalog {
+            notes: parts.notes,
+            display: HashMap::new(),
+            separator: parts.separator,
+            continuation: parts.continuation,
+        };
         // Word's page: 49pt of room left above the bottom margin.
         lay.y = lay.body_floor + 49.0;
         lay.at_page_top = false;
         lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
-        let page_of = |label: &str| -> usize {
-            lay.pages
-                .iter()
-                .position(|p| {
-                    p.ops
-                        .iter()
-                        .any(|op| matches!(op, Op::Text { text, .. } if text.as_str() == label))
-                })
-                .unwrap_or_else(|| panic!("{label} is not painted"))
+        // The page a text is painted on: the page's glyphs joined,
+        // as the note's text is painted one glyph at a time.
+        let page_of = |label: &str| -> Option<usize> {
+            lay.pages.iter().position(|p| {
+                p.ops
+                    .iter()
+                    .filter_map(|op| match op {
+                        Op::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>()
+                    .contains(label)
+            })
         };
-        // The note raises the floor under the row, and the row splits
-        // above it: its first paragraph stays on the page the cut left
-        // it on, and the rest carries on to the next.
+        // The row's own 0.5pt rule leaves room for a head of the row
+        // above the floor the note raised, so the row keeps the page the
+        // cut left it on. A rule read from the work slot the cut
+        // shifted it into would take the neighbour's 12pt one, leave no
+        // room for a head, and move the whole row to the next page.
         assert_eq!(
             page_of("A"),
-            1,
-            "the row's first paragraph stays on the page the cut left it on"
+            Some(1),
+            "the row keeps the page the cut left it on"
         );
-        assert_eq!(page_of("B"), 2, "the rest of the row carries on");
+        assert_eq!(
+            page_of("B"),
+            Some(1),
+            "the row is not moved whole to the next page"
+        );
+        // The note starts under the row's reference and raises the
+        // floor there: its head is laid under the reference, and the
+        // row stands above the note area it opened.
+        assert_eq!(
+            page_of("Note head"),
+            Some(1),
+            "the note starts under its reference"
+        );
     }
 }
 

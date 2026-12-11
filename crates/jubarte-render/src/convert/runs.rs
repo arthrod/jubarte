@@ -859,6 +859,13 @@ fn collect_runs_rec(
                 runs.push(run);
                 return;
             }
+            if ctx.dom.name_is(child, &W::name("continuationSeparator")) {
+                let mut run = TextRun::new(String::new(), style);
+                run.strut = true;
+                run.note_cont = true;
+                runs.push(run);
+                return;
+            }
         }
         if footnote_id.is_some() || note_ref || endnote_id.is_some() {
             style.vert = VertAlign::Super;
