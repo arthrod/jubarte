@@ -1206,14 +1206,26 @@ impl<'a> Layout<'a> {
             // fallback (paint_run): 019f3137's "●" in an absent Noto Sans
             // Symbols is Arial in Word, not the 12.25pt stand-in.
             if face_lacks_ink(face, &run.text) {
-                face = match script_glyph_fallback(self.fonts, &run.style, &run.text).first() {
-                    Some(cjk) => self.fonts.get(*cjk),
-                    None => self.fonts.get(if run.style.bold {
+                // Word sizes the line with the tallest face it paints the
+                // text in, not with the first of the fallback cascade: a
+                // Chinese paragraph in a Latin font steps 20.75 at 12pt
+                // (Microsoft JhengHei's 1.3 x hhea, which holds the
+                // characters MS Mincho lacks), not MS Mincho's 15.6
+                // (Word 16 probes, 2026-12-11).
+                let mut tallest: Option<&Face> = None;
+                for piece in ink_pieces(self.fonts, &run.style, &run.text) {
+                    let cand = self.fonts.get(piece.face);
+                    if tallest.is_none_or(|t| cand.single_line_pt(size) > t.single_line_pt(size)) {
+                        tallest = Some(cand);
+                    }
+                }
+                face = tallest.unwrap_or_else(|| {
+                    self.fonts.get(if run.style.bold {
                         FaceId::SansBold
                     } else {
                         FaceId::SansRegular
-                    }),
-                };
+                    })
+                });
             }
             let below = face.line_descent_pt(size);
             up = up.max(face.single_line_pt(size) - below);
