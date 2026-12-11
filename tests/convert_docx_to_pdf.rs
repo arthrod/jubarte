@@ -52934,3 +52934,49 @@ fn a_label_wider_than_its_hang_tabs_the_text_to_the_next_stop() {
         );
     }
 }
+
+/// The rule that closes a table row keeps its room on the page the row
+/// ends on: Word cuts the row before it (#390's panel: the row's text
+/// ends a point above the floor, the rule under it does not fit). The
+/// row's content fits, the rule that closes the row does not, so Word
+/// breaks the row and its last line goes over.
+#[test]
+fn a_table_row_that_ends_a_page_keeps_the_room_of_its_closing_rule() {
+    // A 12pt exact line and a 6pt table rule (sz=48) leave the row's
+    // content ending at 721pt, a point above the 720pt bottom margin:
+    // the content fits, the rule that closes the row does not.
+    let cell = "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"exact\"/></w:pPr><w:r><w:t>Q</w:t><w:br/><w:t>Z</w:t></w:r></w:p>";
+    let body = format!(
+        concat!(
+            "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"{after}\" w:line=\"240\" ",
+            "w:lineRule=\"exact\"/></w:pPr><w:r><w:t>F</w:t></w:r></w:p>",
+            "<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"dxa\"/>",
+            "<w:tblBorders>",
+            "<w:top w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>",
+            "<w:bottom w:val=\"single\" w:sz=\"48\" w:space=\"0\" w:color=\"auto\"/>",
+            "<w:insideH w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>",
+            "</w:tblBorders>",
+            "</w:tblPr><w:tblGrid><w:gridCol w:w=\"5000\"/></w:tblGrid>",
+            "<w:tr><w:tc>{cell}</w:tc></w:tr>",
+            "<w:tr><w:tc><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" ",
+            "w:line=\"240\" w:lineRule=\"exact\"/></w:pPr><w:r><w:t>X</w:t></w:r></w:p>",
+            "</w:tc></w:tr>",
+            "</w:tbl>"
+        ),
+        after = 12_100,
+        cell = cell
+    );
+    let footer = "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"exact\"/></w:pPr><w:r><w:t>Foot</w:t></w:r></w:p>";
+    let pdf = docx_to_pdf(&chrome_docx("footer", footer, 720, &body))
+        .expect("convert the row at the page foot");
+    assert_eq!(
+        page_of(&pdf, "Q"),
+        Some(0),
+        "the row's first line stays on page 1"
+    );
+    assert_eq!(
+        page_of(&pdf, "Z"),
+        Some(1),
+        "the row is cut: its last line goes to page 2"
+    );
+}
