@@ -8443,7 +8443,11 @@ impl<'a> Layout<'a> {
         // The cells hold what fits between the row's top rule and the
         // table's bottom rule, which the cut part closes with (Word 16
         // probes fs2 2026-10-02: a 3pt rule stops the part 3pt sooner).
-        let rules = row_top_rule(row, geom, ri) + split_bottom_rule(row, geom);
+        // The rules and the heights below are the ones of the row this
+        // entry came from, not of the work slot it sits in: an earlier
+        // cut shifts the slots.
+        let orig = Self::orig_row_index(work, ri);
+        let rules = row_top_rule(row, geom, orig) + split_bottom_rule(row, geom);
         let Some((mut head, mut tail, nested_broke)) =
             self.split_row_cells(row, room - rules, col_w)
         else {
@@ -8485,7 +8489,7 @@ impl<'a> Layout<'a> {
             .map(height)
             .fold(0.0_f32, f32::max)
             .max(min + pads)
-            + row_top_rule(row, geom, ri)
+            + row_top_rule(row, geom, orig)
             + if last_row {
                 split_bottom_rule(row, geom)
             } else {
@@ -8516,7 +8520,7 @@ impl<'a> Layout<'a> {
             .map(|c| {
                 (
                     c.rowspan,
-                    cell_content_height(self.fonts, c, col_w) + row_top_rule(row, geom, ri),
+                    cell_content_height(self.fonts, c, col_w) + row_top_rule(row, geom, orig),
                 )
             })
             .filter(|(span, _)| ri + span <= work.len())
@@ -10001,14 +10005,17 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// The row a work entry came from: a cut row becomes two entries, so
-    /// the entries before it that are not parsed rows count the cuts.
-    fn orig_row_index(work: &[(RowSrc<'_>, f32, bool, f32)], k: usize) -> usize {
-        let cuts = work[..k]
+    /// The row a work entry came from: a cut row leaves a head above
+    /// the break and a tail below it, and a tail cut again leaves a
+    /// second head, so a row cut L times stands for L heads and one
+    /// tail, of which the L heads are the extra slots the cuts took.
+    /// The original row is the work index less the heads before it.
+    pub(super) fn orig_row_index(work: &[(RowSrc<'_>, f32, bool, f32)], k: usize) -> usize {
+        let heads = work[..k]
             .iter()
-            .filter(|(src, ..)| !matches!(src, RowSrc::Orig(_)))
+            .filter(|(src, ..)| matches!(src, RowSrc::Head(_)))
             .count();
-        k - cuts.div_ceil(2)
+        k - heads
     }
 
     fn resolve_fields(&self, runs: &[TextRun], _page_no: usize) -> Vec<TextRun> {

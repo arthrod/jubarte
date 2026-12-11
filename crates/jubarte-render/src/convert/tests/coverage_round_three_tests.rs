@@ -1589,6 +1589,163 @@ mod coverage_round_five_tests {
         );
     }
 
+    /// A row cut at a page end leaves a head above the break and a tail
+    /// below it, and a tail cut again leaves a second head: a row cut
+    /// three times stands for three heads and one tail, of which three
+    /// are extra slots. The rows after it keep their own place, and the
+    /// original index is the work index less the heads before it.
+    #[test]
+    fn a_row_cut_three_times_keeps_the_rows_after_it_on_their_own_index() {
+        let rows: Vec<Vec<TableCell>> = vec![vec![], vec![], vec![], vec![]];
+        let work: Vec<(RowSrc<'_>, f32, bool, f32)> = vec![
+            (RowSrc::Orig(&rows[0][..]), 10.0, false, 0.0),
+            (RowSrc::Head(Vec::new()), 10.0, false, 0.0),
+            (RowSrc::Head(Vec::new()), 10.0, false, 0.0),
+            (RowSrc::Head(Vec::new()), 10.0, false, 0.0),
+            (RowSrc::Owned(Vec::new()), 10.0, false, 0.0),
+            (RowSrc::Orig(&rows[2][..]), 10.0, false, 0.0),
+            (RowSrc::Orig(&rows[3][..]), 10.0, false, 0.0),
+        ];
+        // The cut row (the table's second) is still the second row.
+        assert_eq!(Layout::orig_row_index(&work, 4), 1);
+        // The rows after the chain keep their own place.
+        assert_eq!(Layout::orig_row_index(&work, 5), 2);
+        assert_eq!(Layout::orig_row_index(&work, 6), 3);
+    }
+
+    /// A table whose merge starts in its second row, under a tall row:
+    /// the tall row is cut first, and the merge row is cut after it, so
+    /// the work slots no longer match the table's rows.
+    fn merge_after_cut_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="1200" w:lineRule="exact"/></w:pPr>"#;
+        let paras = |tag: &str, n: usize| -> String {
+            (0..n)
+                .map(|i| format!(r#"<w:p>{line}<w:r><w:t>{tag}{i}</w:t></w:r></w:p>"#))
+                .collect()
+        };
+        let cont = |tag: &str| -> String {
+            format!(
+                r#"<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p>{line}<w:r><w:t>{tag}</w:t></w:r></w:p></w:tc></w:tr>"#
+            )
+        };
+        let rows = format!(
+            r#"<w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>{}</w:tc><w:tc>{}</w:tc></w:tr>{}{}"#,
+            paras("R0", 10),
+            paras("S0", 10),
+            paras("M1", 10),
+            paras("P1", 10),
+            cont("P2"),
+            cont("P3"),
+        );
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/></w:tblGrid>{rows}</w:tbl>"#
+            ),
+            &sheet(),
+        )
+    }
+
+    /// A merge row cut after an earlier row of the same table was cut:
+    /// the rules the cut reads and the height the span's last row takes
+    /// are the ones of their own rows, not of the work slots they sit
+    /// in, which the earlier cut shifted.
+    #[test]
+    fn a_merge_cut_after_an_earlier_cut_reads_its_own_rows_rules_and_heights() {
+        let fonts = fonts();
+        let Block::Table {
+            cols,
+            rows,
+            mut geom,
+            ..
+        } = merge_after_cut_fixture()
+        else {
+            unreachable!()
+        };
+        // The rows tell themselves apart: the row above the merge
+        // restates a 6pt bottom border, the table's last row an exact
+        // 80pt height.
+        geom.bottom_above = vec![0.0, 6.0, 0.0, 0.0];
+        geom.row_min = vec![0.0, 0.0, 0.0, 80.0];
+        geom.row_exact = vec![false, false, false, true];
+        geom.rules = [0.0, 0.0, 0.0];
+        assert_eq!(
+            row_top_rule(&rows[1], &geom, 1),
+            6.0,
+            "the merge row carries its own 6pt rule"
+        );
+        let col_w = resolved_col_widths(&fonts, &cols, &rows, &geom, 252.0);
+        let heights = table_row_heights(&fonts, &rows, &col_w, &geom);
+        let mut work = vec![
+            (
+                RowSrc::Orig(&rows[0][..]),
+                heights[0],
+                false,
+                geom.row_min[0],
+            ),
+            (
+                RowSrc::Orig(&rows[1][..]),
+                heights[1],
+                false,
+                geom.row_min[1],
+            ),
+            (
+                RowSrc::Orig(&rows[2][..]),
+                heights[2],
+                false,
+                geom.row_min[2],
+            ),
+            (
+                RowSrc::Orig(&rows[3][..]),
+                heights[3],
+                false,
+                geom.row_min[3],
+            ),
+        ];
+        // The tall row above the merge is cut first: the work slots
+        // after it no longer match the table's rows.
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 100.0;
+        lay.split_work_row(&mut work, 0, &col_w, &geom);
+        assert_eq!(work.len(), 5, "the first row is cut in two");
+        // The merge row is cut in the second slot, the table's second
+        // row.
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 100.0;
+        lay.split_work_row(&mut work, 2, &col_w, &geom);
+        assert_eq!(work.len(), 6, "the merge row is cut in two");
+        assert!(matches!(work[2].0, RowSrc::Head(_)));
+        assert!(matches!(work[3].0, RowSrc::Owned(_)));
+        // The head closes under the rule of the row the merge starts
+        // in, not under the rule of the work slot it sits in.
+        let head_h: f32 = work[2]
+            .0
+            .cells()
+            .iter()
+            .map(|c| cell_content_height(&fonts, c, &col_w))
+            .fold(0.0_f32, f32::max);
+        assert_eq!(
+            work[2].1,
+            head_h + 6.0,
+            "the head closes under the merge row's own rule"
+        );
+        // The tail opens under the same rule.
+        let tail_h: f32 = work[3]
+            .0
+            .cells()
+            .iter()
+            .filter(|c| c.rowspan <= 1)
+            .map(|c| cell_content_height(&fonts, c, &col_w))
+            .fold(0.0_f32, f32::max);
+        assert_eq!(
+            work[3].1,
+            tail_h + 6.0,
+            "the tail opens under the merge row's own rule"
+        );
+        // The span's last row is the table's last row: it keeps its
+        // own exact height, read by its own index.
+        assert_eq!(work[5].1, 80.0, "the span's last row keeps its own height");
+    }
+
     #[test]
     fn merged_content_extends_only_the_last_row_when_the_span_outgrows_its_minimum() {
         let fonts = fonts();
