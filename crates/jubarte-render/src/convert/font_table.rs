@@ -201,7 +201,9 @@ pub(crate) fn deobfuscate_odttf(bytes: &[u8], font_key: &str) -> Vec<u8> {
 /// Times 14 at 16.08, the installed 5.01's 1.149 em line (Word 16
 /// variants a–f, 2026-10-03: the pitch survives every other change). A
 /// machine without the family paints the embedded copy: the catalogue's
-/// slot is then a metric twin under its own name, not the family.
+/// slot is then a metric twin under its own name, not the family. That
+/// copy keeps its own glyphs and advances and is measured on the slot's
+/// line (#403).
 pub(crate) fn load_embedded_fonts(pkg: &PartFs, table: &FontTable) -> super::font::EmbeddedFonts {
     let mut out = HashMap::new();
     let part = font_table_part(pkg);
