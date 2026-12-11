@@ -61,12 +61,16 @@ const LIBERATION_MONO_FONTS: &[&str] = &[
     "LiberationMono-BoldItalic.ttf",
 ];
 
+/// The face equations take when the machine has no Cambria Math (#387).
+const MATH_FONTS: &[&str] = &["JubarteMath-Regular.ttf"];
+
 fn all_bundled_fonts() -> Vec<&'static str> {
     CARLITO_FONTS
         .iter()
         .chain(LIBERATION_SANS_FONTS.iter())
         .chain(LIBERATION_SERIF_FONTS.iter())
         .chain(LIBERATION_MONO_FONTS.iter())
+        .chain(MATH_FONTS.iter())
         .copied()
         .collect()
 }
@@ -251,6 +255,77 @@ fn render_notices_cover_liberation_fonts_with_ofl() {
         assert!(
             row.contains(want),
             "the Liberation row does not name {want}: {row}"
+        );
+    }
+}
+
+#[test]
+fn the_math_face_is_a_renamed_truetype_stix_two_math_under_ofl() {
+    // The PDF writer embeds TrueType outlines only, and "STIX Two" is a
+    // Reserved Font Name, so the modified face must carry another name.
+    let bytes = read_bytes(&font_path("JubarteMath-Regular.ttf"));
+    assert!(
+        bytes.starts_with(&[0x00, 0x01, 0x00, 0x00]),
+        "JubarteMath-Regular.ttf must have TrueType outlines"
+    );
+    let face = ttf_parser::Face::parse(&bytes, 0).expect("JubarteMath parses");
+    assert!(
+        face.tables().math.is_some(),
+        "JubarteMath has no MATH table"
+    );
+    let family: Vec<String> = face
+        .names()
+        .into_iter()
+        .filter(|n| n.name_id == ttf_parser::name_id::FAMILY)
+        .filter_map(|n| n.to_string())
+        .collect();
+    // Every name but the copyright, trademark and licence ones (0, 7, 13,
+    // 14), which travel unchanged, drops the reserved name.
+    let kept: Vec<String> = face
+        .names()
+        .into_iter()
+        .filter(|n| ![0, 7, 13, 14].contains(&n.name_id))
+        .filter_map(|n| n.to_string())
+        .filter(|n| n.contains("STIX"))
+        .collect();
+    assert!(
+        kept.is_empty(),
+        "the modified face keeps the reserved name: {kept:?}"
+    );
+    // Vulgar fractions, and the parts the MATH table assembles a tall
+    // integral from, survive the cut.
+    for c in ['\u{2153}', '\u{2154}', '\u{222B}', '\u{2A0C}'] {
+        assert!(
+            face.glyph_index(c).is_some(),
+            "JubarteMath lacks U+{:04X}",
+            c as u32
+        );
+    }
+    for name in ["uni222B.up", "uni222C.up", "uni2233.up"] {
+        assert!(
+            face.glyph_index_by_name(name).is_some(),
+            "JubarteMath lacks the assembly glyph {name}"
+        );
+    }
+    assert!(family.iter().any(|f| f == "Jubarte Math"), "{family:?}");
+    let text = read("crates/jubarte-render/assets/fonts/LICENSE-JubarteMath")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for want in [
+        "SIL OPEN FONT LICENSE",
+        "Version 1.1",
+        "Reserved Font Name STIX Two",
+        "Modified Version",
+        "Tiro Typeworks",
+    ] {
+        assert!(text.contains(want), "LICENSE-JubarteMath lacks {want:?}");
+    }
+    let row = render_notice_row("`assets/fonts/JubarteMath-Regular.ttf`");
+    for want in ["OFL-1.1", "assets/fonts/LICENSE-JubarteMath", "STIX Two"] {
+        assert!(
+            row.contains(want),
+            "the Jubarte Math row does not name {want}: {row}"
         );
     }
 }

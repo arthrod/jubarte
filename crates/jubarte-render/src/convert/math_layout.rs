@@ -113,10 +113,18 @@ fn layout(
     if is(dom, node, "nary") {
         return nary(dom, node, font, size, display, next);
     }
-    if is(dom, node, "r") || dom.name_is(node, &W::r()) {
+    if is(dom, node, "phant") {
+        return phantom(dom, node, font, size, display, next);
+    }
+    if is_math_run(dom, node) {
         return math_run(dom, node, font, size);
     }
     row_children(dom, node, font, size, display, next)
+}
+
+/// Whether the node is a math run: an m:r, or a w:r inside a formula.
+fn is_math_run(dom: &Dom, node: NodeId) -> bool {
+    is(dom, node, "r") || dom.name_is(node, &W::r())
 }
 
 fn is(dom: &Dom, node: NodeId, local: &str) -> bool {
@@ -153,13 +161,170 @@ fn row_children(
     display: bool,
     depth: u32,
 ) -> MathBox {
-    let parts = dom
+    let mut pieces: Vec<RowPiece> = Vec::new();
+    for child in dom
         .elements(node, None)
         .into_iter()
         .filter(|&c| !is_property(dom, c))
-        .map(|c| layout(dom, c, font, size, display, depth))
-        .collect();
-    hstack(parts)
+    {
+        if is_math_run(dom, child) {
+            // A run is split at its operators, so an operator inside a
+            // run of several characters spaces itself as well.
+            let text = text_in(dom, child);
+            let upright = super::math_run_upright(dom, child) != Some(false);
+            let mapped: String = text.chars().map(super::math_italic).collect();
+            let covered = !upright && super::math_alphanumerics_cover(&text, &mapped);
+            for (class, part) in split_operators(&text) {
+                let part_mapped: String = part.chars().map(super::math_italic).collect();
+                pieces.push(RowPiece {
+                    kind: match class {
+                        Some(class) => PieceKind::Op(class),
+                        None => PieceKind::Text,
+                    },
+                    box_: text_run_mapped(font, &part, &part_mapped, covered, size),
+                });
+            }
+            continue;
+        }
+        let box_ = layout(dom, child, font, size, display, depth);
+        // A delimiter is a fence: an operator after it is unary.
+        let kind = if is(dom, child, "d") {
+            PieceKind::Fence
+        } else {
+            PieceKind::Text
+        };
+        pieces.push(RowPiece { kind, box_ });
+    }
+    stack_row(pieces, size)
+}
+
+/// The spacing class of an operator character. A binary operator sits
+/// between two operands; a relation opens an equation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OpClass {
+    Bin,
+    Rel,
+}
+
+/// What a row holds, in order.
+#[derive(Clone, Copy)]
+enum PieceKind {
+    /// An operand: a run's text, or a child that is not a fence.
+    Text,
+    /// An operator character.
+    Op(OpClass),
+    /// A delimiter: a fence group.
+    Fence,
+}
+
+/// One piece of a row, laid out.
+struct RowPiece {
+    kind: PieceKind,
+    box_: MathBox,
+}
+
+/// A binary operator takes 4/18 em on each side; a relation 5/18 em.
+/// Word's PDF of the math phantom panel puts the operator of
+/// "a + xyz + b" 2.97pt (about 4/18 em) after its operand.
+const BIN_SPACE_EM: f32 = 4.0 / 18.0;
+const REL_SPACE_EM: f32 = 5.0 / 18.0;
+
+/// The operator characters Word spaces around.
+fn op_class(c: char) -> Option<OpClass> {
+    match c {
+        '+' | '\u{2212}' | '-' | '\u{00B1}' | '\u{2213}' | '\u{00D7}' | '\u{00B7}' | '\u{00F7}'
+        | '\u{2217}' => Some(OpClass::Bin),
+        '=' | '\u{2260}' | '<' | '>' | '\u{2264}' | '\u{2265}' | '\u{2248}' | '\u{2261}'
+        | '\u{2192}' | '\u{2208}' | '\u{2209}' | '\u{2282}' | '\u{2286}' => Some(OpClass::Rel),
+        _ => None,
+    }
+}
+
+/// The space an operator takes on each side, in em.
+fn space_em(class: OpClass) -> f32 {
+    match class {
+        OpClass::Bin => BIN_SPACE_EM,
+        OpClass::Rel => REL_SPACE_EM,
+    }
+}
+
+/// A run's text, split at its operator characters: the text before an
+/// operator, and the operator itself.
+fn split_operators(text: &str) -> Vec<(Option<OpClass>, String)> {
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    for c in text.chars() {
+        match op_class(c) {
+            Some(class) => {
+                if !buf.is_empty() {
+                    out.push((None, std::mem::take(&mut buf)));
+                }
+                out.push((Some(class), c.to_string()));
+            }
+            None => buf.push(c),
+        }
+    }
+    if !buf.is_empty() {
+        out.push((None, buf));
+    }
+    out
+}
+
+/// An operand is text or a delimited group: Word spaces "(a)+b" as it
+/// spaces "a+b". An operator that opens a row, or follows another
+/// operator, is unary.
+fn is_operand(piece: &RowPiece) -> bool {
+    matches!(piece.kind, PieceKind::Text | PieceKind::Fence)
+}
+
+/// Whether the piece before an operator is an operand.
+fn prev_is_operand(pieces: &[RowPiece], i: usize) -> bool {
+    i > 0 && is_operand(&pieces[i - 1])
+}
+
+/// Whether the piece after an operator is an operand.
+fn next_is_operand(pieces: &[RowPiece], i: usize) -> bool {
+    i + 1 < pieces.len() && is_operand(&pieces[i + 1])
+}
+
+/// Lay a row out: its pieces side by side, with the space Word puts
+/// around an operator that sits between two operands.
+fn stack_row(pieces: Vec<RowPiece>, size: f32) -> MathBox {
+    let n = pieces.len();
+    let mut binary = vec![false; n];
+    for (i, piece) in pieces.iter().enumerate() {
+        binary[i] = matches!(piece.kind, PieceKind::Op(_))
+            && prev_is_operand(&pieces, i)
+            && next_is_operand(&pieces, i);
+    }
+    // The space before a piece: the operator's own space, and the space
+    // of the operator before it.
+    let mut gaps = vec![0.0_f32; n];
+    for i in 0..n {
+        if let PieceKind::Op(class) = pieces[i].kind
+            && binary[i]
+        {
+            gaps[i] += size * space_em(class);
+        }
+        if i > 0
+            && let PieceKind::Op(class) = pieces[i - 1].kind
+            && binary[i - 1]
+        {
+            gaps[i] += size * space_em(class);
+        }
+    }
+    let mut out = MathBox::default();
+    let mut x = 0.0;
+    for (i, piece) in pieces.into_iter().enumerate() {
+        x += gaps[i];
+        let w = piece.box_.width;
+        out.ascent = out.ascent.max(piece.box_.ascent);
+        out.descent = out.descent.max(piece.box_.descent);
+        append(&mut out, piece.box_, x, 0.0);
+        x += w;
+    }
+    out.width = x;
+    out
 }
 
 fn hstack(parts: Vec<MathBox>) -> MathBox {
@@ -699,6 +864,17 @@ fn text_run(font: &MathFont, text: &str, upright: bool, size: f32) -> MathBox {
     // The collector's rule: the whole run stays ASCII when the face
     // lacks any letter it would map to.
     let show_mapped = !upright && super::math_alphanumerics_cover(text, &mapped);
+    text_run_mapped(font, text, &mapped, show_mapped, size)
+}
+
+/// A run's text, with the mathematical italic letters the face covers.
+fn text_run_mapped(
+    font: &MathFont,
+    text: &str,
+    mapped: &str,
+    show_mapped: bool,
+    size: f32,
+) -> MathBox {
     let mut out = MathBox::default();
     let mut x = 0.0;
     for (shown, orig) in mapped.chars().zip(text.chars()) {
@@ -720,6 +896,51 @@ fn text_run(font: &MathFont, text: &str, upright: bool, size: f32) -> MathBox {
     out.width = x;
     fit(&mut out, font);
     out
+}
+
+/// A phantom: an invisible placeholder that keeps its space. Word
+/// paints nothing for a phantom whose m:show is off but keeps the
+/// width, and m:zeroWid, m:zeroAsc and m:zeroDesc zero those
+/// dimensions. m:transp changes nothing.
+fn phantom(
+    dom: &Dom,
+    node: NodeId,
+    font: &MathFont,
+    size: f32,
+    display: bool,
+    depth: u32,
+) -> MathBox {
+    let pr = child(dom, node, "phantPr");
+    let mut out = child(dom, node, "e")
+        .map(|n| layout(dom, n, font, size, display, depth))
+        .unwrap_or_default();
+    if show_off(dom, pr) {
+        out.glyphs.clear();
+        out.rules.clear();
+    }
+    if pr.is_some_and(|p| flag_on(dom, p, "zeroWid")) {
+        out.width = 0.0;
+    }
+    if pr.is_some_and(|p| flag_on(dom, p, "zeroAsc")) {
+        out.ascent = 0.0;
+    }
+    if pr.is_some_and(|p| flag_on(dom, p, "zeroDesc")) {
+        out.descent = 0.0;
+    }
+    out
+}
+
+/// Whether a phantom hides its content. An absent m:show shows it, and
+/// so does an m:show without a value: a present on/off element is on
+/// unless its value is 0, off or false.
+fn show_off(dom: &Dom, pr: Option<NodeId>) -> bool {
+    let Some(pr) = pr else {
+        return false;
+    };
+    if child(dom, pr, "show").is_none() {
+        return false;
+    }
+    !flag_on(dom, pr, "show")
 }
 
 /// A delimiter character. Absent element → `default`. Empty `m:val` → nothing.
@@ -1112,13 +1333,13 @@ mod tests {
         );
         assert!(a.y < x.y, "the lower limit is not below the operand: {b:?}");
         // And they do not overlap it: the limits clear its ink.
-        let (btop, bbot) = span(&font, bb);
+        let (_, bbot) = span(&font, bb);
         let (xtop, xbot) = span(&font, x);
         assert!(
             bbot > xtop,
             "the upper limit is not clear of the operand: {b:?}"
         );
-        let (atop, abot) = span(&font, a);
+        let (_, abot) = span(&font, a);
         assert!(
             abot < xbot,
             "the lower limit is not clear of the operand: {b:?}"
@@ -1411,6 +1632,200 @@ mod tests {
             "fallback denominator is not below the bar"
         );
     }
+    /// The advance of a glyph, in points.
+    fn advance(font: &MathFont, g: &MathGlyph) -> f32 {
+        font.scale(font.glyph(g.gid).advance, g.size)
+    }
+
+    /// The glyph of an operator character.
+    fn operator(b: &MathBox, c: char) -> &MathGlyph {
+        b.glyphs
+            .iter()
+            .find(|g| g.text.contains(c))
+            .unwrap_or_else(|| panic!("no {c:?} in {b:?}; layout returned an empty box"))
+    }
+
+    #[test]
+    fn math_layout_spaces_a_binary_operator_four_eighteenths_of_an_em() {
+        // Word's PDF of the math phantom panel: "a + xyz + b" at 12pt
+        // puts the operator 2.97pt after the operand, about 4/18 em.
+        let font = stix();
+        let b = lay(
+            &font,
+            false,
+            "<m:r><m:t>a</m:t></m:r><m:r><m:t>+</m:t></m:r><m:r><m:t>b</m:t></m:r>",
+        );
+        let (a, plus, bb) = (glyph(&b, 'a'), operator(&b, '+'), glyph(&b, 'b'));
+        let space = SIZE * 4.0 / 18.0;
+        assert!(
+            (plus.x - (a.x + advance(&font, a)) - space).abs() < 0.05,
+            "the operator is not 4/18 em after its operand: {b:?}"
+        );
+        assert!(
+            (bb.x - (plus.x + advance(&font, plus)) - space).abs() < 0.05,
+            "the operator is not 4/18 em before its operand: {b:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_spaces_an_operator_inside_a_run_of_several_characters() {
+        let font = stix();
+        let b = lay(&font, false, "<m:r><m:t>a+b</m:t></m:r>");
+        let (a, plus, bb) = (glyph(&b, 'a'), operator(&b, '+'), glyph(&b, 'b'));
+        let space = SIZE * 4.0 / 18.0;
+        assert!(
+            (plus.x - (a.x + advance(&font, a)) - space).abs() < 0.05,
+            "the operator is not 4/18 em after its operand: {b:?}"
+        );
+        assert!(
+            (bb.x - (plus.x + advance(&font, plus)) - space).abs() < 0.05,
+            "the operator is not 4/18 em before its operand: {b:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_leaves_an_operator_that_opens_a_row_unary() {
+        // An operator that opens a row, or follows another operator or a
+        // fence, is unary: it takes no space at all.
+        let font = stix();
+        let b = lay(
+            &font,
+            false,
+            "<m:r><m:t>-</m:t></m:r><m:r><m:t>x</m:t></m:r>",
+        );
+        let (minus, x) = (operator(&b, '-'), glyph(&b, 'x'));
+        assert!(
+            minus.x.abs() < 0.05,
+            "the leading operator does not sit at the row's edge: {b:?}"
+        );
+        assert!(
+            (x.x - (minus.x + advance(&font, minus))).abs() < 0.05,
+            "a unary operator takes no space: {b:?}"
+        );
+        // An operator after another operator is unary as well.
+        let two = lay(
+            &font,
+            false,
+            "<m:r><m:t>a</m:t></m:r><m:r><m:t>+</m:t></m:r><m:r><m:t>-</m:t></m:r>",
+        );
+        let (plus, minus) = (operator(&two, '+'), operator(&two, '-'));
+        assert!(
+            (minus.x - (plus.x + advance(&font, plus))).abs() < 0.05,
+            "an operator after an operator takes no space: {two:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_spaces_a_relation_five_eighteenths_of_an_em() {
+        let font = stix();
+        let b = lay(
+            &font,
+            false,
+            "<m:r><m:t>a</m:t></m:r><m:r><m:t>=</m:t></m:r><m:r><m:t>b</m:t></m:r>",
+        );
+        let (a, eq, bb) = (glyph(&b, 'a'), operator(&b, '='), glyph(&b, 'b'));
+        let space = SIZE * 5.0 / 18.0;
+        assert!(
+            (eq.x - (a.x + advance(&font, a)) - space).abs() < 0.05,
+            "the relation is not 5/18 em after its operand: {b:?}"
+        );
+        assert!(
+            (bb.x - (eq.x + advance(&font, eq)) - space).abs() < 0.05,
+            "the relation is not 5/18 em before its operand: {b:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_spaces_a_binary_operator_after_a_closing_fence() {
+        // A delimiter is an operand: Word spaces "(a)+b" as it spaces
+        // "a+b", 4/18 em on each side of the "+".
+        let font = stix();
+        let b = lay(
+            &font,
+            false,
+            "<m:d><m:e><m:r><m:t>a</m:t></m:r></m:e></m:d><m:r><m:t>+</m:t></m:r><m:r><m:t>b</m:t></m:r>",
+        );
+        let (plus, bb) = (operator(&b, '+'), glyph(&b, 'b'));
+        let space = SIZE * 4.0 / 18.0;
+        assert!(
+            (bb.x - (plus.x + advance(&font, plus)) - space).abs() < 0.05,
+            "the operator after a fence is not binary: {b:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_a_phantom_that_shows_nothing_keeps_its_space() {
+        // Word's PDF of the math phantom panel: "a +       + b" — a
+        // phantom with m:show m:val="0" paints nothing and keeps the
+        // width of its content.
+        let font = stix();
+        let body = "<m:e><m:r><m:t>xyz</m:t></m:r></m:e>";
+        let visible = lay(&font, false, &format!("<m:phant>{body}</m:phant>"));
+        let hidden = lay(
+            &font,
+            false,
+            &format!(r#"<m:phant><m:phantPr><m:show m:val="0"/></m:phantPr>{body}</m:phant>"#),
+        );
+        assert!(
+            visible.glyphs.iter().any(|g| g.text.contains(italic('x'))),
+            "the visible phantom paints its content: {visible:?}"
+        );
+        assert!(
+            hidden.glyphs.is_empty() && hidden.rules.is_empty(),
+            "the hidden phantom paints something: {hidden:?}"
+        );
+        assert!(
+            (hidden.width - visible.width).abs() < 0.05,
+            "the hidden phantom loses its width: {hidden:?}"
+        );
+        assert!(
+            (hidden.ascent - visible.ascent).abs() < 0.05,
+            "the hidden phantom loses its ascent: {hidden:?}"
+        );
+        assert!(
+            (hidden.descent - visible.descent).abs() < 0.05,
+            "the hidden phantom loses its descent: {hidden:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_a_phantom_zeroes_the_dimensions_it_is_asked_to() {
+        let font = stix();
+        let body = "<m:e><m:r><m:t>xyz</m:t></m:r></m:e>";
+        let b = lay(
+            &font,
+            false,
+            &format!(
+                r#"<m:phant><m:phantPr><m:zeroWid m:val="1"/><m:zeroAsc m:val="1"/><m:zeroDesc m:val="1"/></m:phantPr>{body}</m:phant>"#
+            ),
+        );
+        assert_eq!(b.width, 0.0, "zeroWid keeps a width: {b:?}");
+        assert_eq!(b.ascent, 0.0, "zeroAsc keeps an ascent: {b:?}");
+        assert_eq!(b.descent, 0.0, "zeroDesc keeps a descent: {b:?}");
+        // The content still shows: only the space is zeroed.
+        assert!(
+            b.glyphs.iter().any(|g| g.text.contains(italic('x'))),
+            "the phantom's content is gone: {b:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_a_transparent_phantom_lays_out_as_the_visible_one() {
+        let font = stix();
+        let body = "<m:e><m:r><m:t>xyz</m:t></m:r></m:e>";
+        let plain = lay(&font, false, &format!("<m:phant>{body}</m:phant>"));
+        let transp = lay(
+            &font,
+            false,
+            &format!(r#"<m:phant><m:phantPr><m:transp m:val="1"/></m:phantPr>{body}</m:phant>"#),
+        );
+        assert!(
+            (transp.width - plain.width).abs() < 0.05,
+            "m:transp changes the width: {transp:?}"
+        );
+        assert_eq!(transp.glyphs.len(), plain.glyphs.len(), "{transp:?}");
+    }
+
     #[test]
     fn math_layout_radical_rule_reaches_the_top_of_an_assembled_sign() {
         let font = stix();
