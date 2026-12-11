@@ -251,6 +251,8 @@ fn percent_table(pref: Vec<PrefWidth>) -> TableGeom {
         keep_at_margin: false,
         rtl: false,
         pct_margins: 0.0,
+        legacy_compat: true,
+        nested: false,
         pct_rules: 0.0,
         content_autofit: false,
         cell_spacing: 0.0,
