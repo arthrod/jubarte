@@ -9060,7 +9060,7 @@ impl<'a> Layout<'a> {
         // footer's floor, the rule under it does not fit).
         let orig = Self::orig_row_index(work, ri);
         let closing = split_bottom_rule(row, geom) - row_bottom_rule(row, geom, orig);
-        if rh + closing <= room + 0.5 || room < 1.0 || room < min {
+        if rh + closing <= room || room < 1.0 || room < min {
             return;
         }
         // Word breaks a centred or bottom-aligned row like any other
@@ -9139,10 +9139,22 @@ impl<'a> Layout<'a> {
         // The merged cell's content is not the tail row's own: it runs
         // on over the rows the merge continues over, which hold it
         // (table_row_heights gives the span's last row the rest).
+        // A cell with nothing carried over holds only its margins, as the
+        // head's does: measured as a cell it would hold a default empty
+        // paragraph, which makes the carried part taller than Word's and
+        // the row after it ride low (Word 16 probe ph404 2026-12-11: the
+        // empty cell's 24pt mark line is not counted on the new page
+        // either; the panel's split rows rode 2.7pt low, #404).
         let tail_h = tail
             .iter()
             .filter(|c| c.rowspan <= 1)
-            .map(height)
+            .map(|c| {
+                if c.paras.is_empty() && c.nested.is_empty() {
+                    c.pad_t + c.pad_b
+                } else {
+                    height(c)
+                }
+            })
             .fold(0.0_f32, f32::max)
             .max(min + pads)
             + row_top_rule(row, geom, orig)
