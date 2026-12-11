@@ -247,15 +247,22 @@ pub(super) fn agreed_column_widths(
         .iter()
         .all(|pref| matches!(pref, PrefWidth::Dxa(w) if *w > 0.0))
     {
-        return Some(
-            prefs
-                .iter()
-                .map(|pref| match *pref {
-                    PrefWidth::Dxa(w) => w,
-                    _ => 0.0,
-                })
-                .collect(),
-        );
+        let widths: Vec<f32> = prefs
+            .iter()
+            .map(|pref| match *pref {
+                PrefWidth::Dxa(w) => w,
+                _ => 0.0,
+            })
+            .collect();
+        // Widths that do not fit the room are not the ones Word draws:
+        // Word lays them out between the content's narrowest fit and the
+        // widths, sharing the room they leave (#409, a9e2f2c9c6's table,
+        // whose cells ask for more than the measure and keep the grid).
+        let room = avail + geom.pct_margins;
+        if widths.iter().sum::<f32>() > room + 0.5 {
+            return Some(agreed_in_room(fonts, rows, geom, &widths, room));
+        }
+        return Some(widths);
     }
     if !prefs
         .iter()
@@ -302,6 +309,29 @@ pub(super) fn agreed_column_widths(
             .zip(&shares)
             .any(|(max, share)| *max > *share + 0.5);
     if over { Some(shares) } else { Some(maxima) }
+}
+
+/// Word lays an autofit table whose every cell repeats a width out
+/// between the content's narrowest fit and those widths, sharing the
+/// room they leave when the widths do not fit it. The table of
+/// a9e2f2c9c6 (a landscape Letter, a 658.8pt grid and 692.75pt of cells)
+/// keeps its grid, its columns at 111.6, 155.8, 132.0, 124.3 and
+/// 135.4pt in Word, where the cells ask for more than the measure.
+fn agreed_in_room(
+    fonts: &Fonts,
+    rows: &[Vec<TableCell>],
+    geom: &TableGeom,
+    agreed: &[f32],
+    room: f32,
+) -> Vec<f32> {
+    let (mins, _) = content_autofit_extents(fonts, agreed.len(), rows, geom, false, None);
+    let maxs: Vec<f32> = agreed
+        .iter()
+        .zip(&mins)
+        .map(|(w, min)| w.max(*min))
+        .collect();
+    let gap = 2.0 * geom.cell_spacing;
+    share_room(&mins, &maxs, room, gap, true)
 }
 
 /// Word's autofit widens a column narrower than its longest word to it,

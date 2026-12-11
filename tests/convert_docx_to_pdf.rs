@@ -3994,6 +3994,186 @@ fn a_consistent_cell_width_replaces_the_autofit_grid() {
     );
 }
 
+/// The styles a9e2f2c9c6's table is drawn in: Calibri 11pt, the normal
+/// table's 108-twip cell margins and the Table Grid borders.
+const AUTOFIT_TABLE_STYLES: &str = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style><w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders></w:tblPr></w:style>"#;
+
+/// Word 16 lays a9e2f2c9c6's table out in compatibility mode 14.
+const AUTOFIT_TABLE_SETTINGS: &str = r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="14"/></w:compat>"#;
+
+/// The x of the vertical rules of a landscape Letter autofit table whose
+/// grid is `grid` and whose every cell repeats `tcw`, as the PDF draws
+/// them: one per column edge, the table's own rules and nothing else.
+fn autofit_table_rule_xs(grid: &[u32], tcw: &[u32], headers: &[&str; 5]) -> Vec<f32> {
+    let cell = |text: &str, w: u32, head: bool| {
+        let shade = if head {
+            r#"<w:shd w:val="clear" w:color="auto" w:fill="BFBFBF"/>"#
+        } else {
+            ""
+        };
+        let run = if text.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "<w:r><w:rPr><w:b/><w:sz w:val=\"22\"/><w:szCs w:val=\"22\"/></w:rPr>\
+                 <w:t xml:space=\"preserve\">{text}</w:t></w:r>"
+            )
+        };
+        format!(
+            "<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{shade}</w:tcPr>\
+             <w:p><w:pPr><w:jc w:val=\"center\"/><w:rPr><w:b/><w:sz w:val=\"22\"/>\
+             <w:szCs w:val=\"22\"/></w:rPr></w:pPr>{run}</w:p></w:tc>"
+        )
+    };
+    let mut rows = String::new();
+    for row in 0..8 {
+        let cells: String = tcw
+            .iter()
+            .enumerate()
+            .map(|(col, &w)| cell(if row == 0 { headers[col] } else { "" }, w, row == 0))
+            .collect();
+        rows.push_str(&format!("<w:tr>{cells}</w:tr>"));
+    }
+    let cols: String = grid
+        .iter()
+        .map(|w| format!("<w:gridCol w:w=\"{w}\"/>"))
+        .collect();
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblStyle w:val=\"TableGrid\"/>\
+         <w:tblW w:w=\"0\" w:type=\"auto\"/>\
+         <w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"1\" \
+         w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr>\
+         <w:tblGrid>{cols}</w:tblGrid>{rows}</w:tbl>\
+         <w:sectPr><w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
+    );
+    let pdf = docx_to_pdf(&docx_with_settings_and_styles(
+        &body,
+        AUTOFIT_TABLE_SETTINGS,
+        AUTOFIT_TABLE_STYLES,
+    ))
+    .expect("autofit table");
+    let mut xs = pdf_vertical_rule_xs(&pdf);
+    xs.sort_by(f32::total_cmp);
+    let mut rules: Vec<f32> = Vec::new();
+    for x in xs {
+        if rules.last().is_none_or(|last: &f32| (x - last).abs() > 0.3) {
+            rules.push(x);
+        }
+    }
+    rules
+}
+
+/// The header row of a9e2f2c9c6's table.
+const A9E2F2C9C6_HEADERS: [&str; 5] = [
+    "Date",
+    "Type of Program/Service Enhancement Implemented",
+    "Goal/Target/Reason  for Implementation",
+    "Goal/Target Achieved? ",
+    "Number of Clients Impacted",
+];
+
+/// a9e2f2c9c6's table: a 658.8pt grid of five columns.
+const A9E2F2C9C6_GRID: [u32; 5] = [2228, 3119, 2640, 2484, 2705];
+
+#[test]
+fn an_autofit_table_whose_cells_outrun_its_measure_keeps_its_grid() {
+    // Word 16 (live Word, 2026-12-11) on a9e2f2c9c6's panel: a landscape
+    // Letter autofit table - `tblW auto`, no `tblLayout` - whose cells
+    // ask for more than their grid (658.8pt) and more than the measure
+    // (648pt) keeps Word's grid. Its rules stand at 66.5, 178.1, 333.8,
+    // 465.8, 590.2 and 725.5pt, not at the cells' 119.9, 163.4, 135.0,
+    // 130.5 and 144.0pt.
+    let tcw = [2398u32, 3267, 2700, 2610, 2880];
+    let word = [66.48, 178.08, 333.84, 465.84, 590.16, 725.52];
+    let got = autofit_table_rule_xs(&A9E2F2C9C6_GRID, &tcw, &A9E2F2C9C6_HEADERS);
+    assert_eq!(
+        got.len(),
+        word.len(),
+        "six rules, one per column edge: {got:?}"
+    );
+    for (i, x) in got.iter().enumerate() {
+        assert!(
+            (x - word[i]).abs() < 0.5,
+            "the cells outrun the measure, so Word keeps the grid; rule {i} at {x}, Word {}",
+            word[i]
+        );
+    }
+}
+
+#[test]
+fn an_autofit_table_whose_cells_fit_its_measure_keeps_those_cells() {
+    // Word 16 (live Word, 2026-12-11): the same table with cells that fit
+    // the measure (623.4pt of 658.8pt) keeps the cells' widths, its rules
+    // at 66.5, 174.5, 321.6, 443.0, 560.4 and 690.0pt.
+    let tcw = [2158u32, 2940, 2430, 2349, 2592];
+    let word = [66.48, 174.48, 321.6, 443.04, 560.4, 690.0];
+    let got = autofit_table_rule_xs(&A9E2F2C9C6_GRID, &tcw, &A9E2F2C9C6_HEADERS);
+    assert_eq!(
+        got.len(),
+        word.len(),
+        "six rules, one per column edge: {got:?}"
+    );
+    for (i, x) in got.iter().enumerate() {
+        assert!(
+            (x - word[i]).abs() < 0.5,
+            "the cells fit the measure, so they lead; rule {i} at {x}, Word {}",
+            word[i]
+        );
+    }
+}
+
+#[test]
+fn an_autofit_table_whose_cells_match_its_grid_keeps_that_grid() {
+    // Word 16 (live Word, 2026-12-11): cells that match their grid keep
+    // it, its rules at 66.5, 178.1, 333.8, 465.8, 590.2 and 725.5pt.
+    let word = [66.48, 178.08, 333.84, 465.84, 590.16, 725.52];
+    let got = autofit_table_rule_xs(&A9E2F2C9C6_GRID, &A9E2F2C9C6_GRID, &A9E2F2C9C6_HEADERS);
+    assert_eq!(
+        got.len(),
+        word.len(),
+        "six rules, one per column edge: {got:?}"
+    );
+    for (i, x) in got.iter().enumerate() {
+        assert!(
+            (x - word[i]).abs() < 0.5,
+            "cells that match the grid keep it; rule {i} at {x}, Word {}",
+            word[i]
+        );
+    }
+}
+
+#[test]
+fn an_autofit_table_whose_cells_outrun_its_measure_follows_its_content() {
+    // Word 16 (live Word, 2026-12-11): other words in the same table move
+    // the rules with them - 114.5, 155.3, 127.7, 124.1 and 137.5pt wide -
+    // so what Word keeps is not the saved grid but the layout its own
+    // autofit makes of the content.
+    let headers = [
+        "Alpha",
+        "Beta Gamma Delta Epsilon",
+        "Zeta",
+        "Eta Theta",
+        "Iota Kappa Lambda",
+    ];
+    let tcw = [2398u32, 3267, 2700, 2610, 2880];
+    let word = [66.48, 180.96, 336.24, 463.92, 588.0, 725.52];
+    let got = autofit_table_rule_xs(&A9E2F2C9C6_GRID, &tcw, &headers);
+    assert_eq!(
+        got.len(),
+        word.len(),
+        "six rules, one per column edge: {got:?}"
+    );
+    for (i, x) in got.iter().enumerate() {
+        assert!(
+            (x - word[i]).abs() < 0.5,
+            "the layout follows the content; rule {i} at {x}, Word {}",
+            word[i]
+        );
+    }
+}
+
 #[test]
 fn contextual_spacing_drops_only_the_flagged_paragraphs_share_of_the_gap() {
     // Word 16 probe_cx (2026-10-01), two Normal paragraphs, compat 15:
