@@ -6167,6 +6167,82 @@ fn a_centred_text_frame_floats_on_the_next_empty_line() {
     assert!(x > 280.0 && x < 306.0, "centred on the text area; x={x}");
 }
 
+/// The page number of a footer frame with no `xAlign`: Word floats it at
+/// the left margin on the line of the paragraph it is anchored to.
+const LEFT_FRAME: &str = "<w:p><w:pPr>\
+    <w:framePr w:wrap=\"none\" w:vAnchor=\"text\" w:hAnchor=\"margin\" w:y=\"1\"/></w:pPr>\
+    <w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>\
+    <w:r><w:instrText xml:space=\"preserve\"> PAGE </w:instrText></w:r>\
+    <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r><w:r><w:t>1</w:t></w:r>\
+    <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+
+/// The paragraph the left frame is anchored to: its text starts 18pt past
+/// the margin (`w:ind w:firstLine="360"`).
+const LEFT_FRAME_ANCHOR: &str = "<w:p><w:pPr><w:ind w:firstLine=\"360\"/></w:pPr>\
+     <w:r><w:t>Footer text</w:t></w:r></w:p>";
+
+/// A footer part holding `inner`.
+fn left_frame_footer(inner: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+         {inner}</w:ftr>"
+    )
+}
+
+/// The body of a document whose default footer holds `inner`: `count`
+/// lines of `Body000`-style text and the section that names the footer.
+fn left_frame_body(count: usize) -> String {
+    let lines: String = (0..count)
+        .map(|i| format!("<w:p><w:r><w:t>Body{i:03}</w:t></w:r></w:p>"))
+        .collect();
+    format!(
+        "{lines}<w:sectPr><w:footerReference w:type=\"default\" r:id=\"rIdF1\"/>\
+           <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+             w:header=\"720\" w:footer=\"720\"/></w:sectPr>"
+    )
+}
+
+/// The page a text is painted on, in page order.
+fn pdf_text_page(pdf: &[u8], needle: &str) -> Option<usize> {
+    pdf_content_streams(pdf)
+        .iter()
+        .position(|stream| stream_glyph_text(stream).contains(needle))
+}
+
+#[test]
+fn a_left_text_frame_in_a_footer_floats_on_its_paragraphs_line() {
+    // #380: the footer's page number sits in a frame with no `xAlign`
+    // (hAnchor="margin", vAnchor="text", y="1"). Word floats it at the left
+    // margin, on the line of the paragraph it is anchored to, and that
+    // paragraph's text is not pushed aside (wrap="none"). We laid the frame
+    // out as a line of its own, one line above the footer's text.
+    let pdf = docx_to_pdf(&hf_docx(
+        &left_frame_body(1),
+        &[("rIdF1", "footer", "footer1.xml")],
+        &[(
+            "word/footer1.xml",
+            left_frame_footer(&format!("{LEFT_FRAME}{LEFT_FRAME_ANCHOR}")),
+        )],
+    ))
+    .expect("convert left framed footer");
+    let (xn, yn) = pdf_glyph_text_xy(&pdf, "1").expect("the page number paints");
+    let (xt, yt) = pdf_glyph_text_xy(&pdf, "Footer text").expect("the footer text paints");
+    assert!(
+        (xn - 72.0).abs() < 0.5,
+        "the number sits at the left margin; x={xn}"
+    );
+    assert!(
+        (xt - 90.0).abs() < 0.5,
+        "the text sits 18pt past it; x={xt}"
+    );
+    assert!(
+        (yn - yt).abs() < 0.5,
+        "the number and the text share one baseline; {yn} vs {yt}"
+    );
+}
+
 #[test]
 fn page_break_before_after_an_overflowing_empty_paragraph_skips_no_page() {
     // fixtures_500 00a46f85: an empty Calibri 12 paragraph (after 6pt)
@@ -19882,6 +19958,89 @@ fn a_right_framed_header_page_number_shares_the_next_line() {
     assert!(
         (ny - dy).abs() < 0.5 && (532.0..538.5).contains(&nx) && (dx - 72.0).abs() < 0.5,
         "number at the right margin on the Docket line; Docket ({dx}, {dy}), 1 ({nx}, {ny})"
+    );
+}
+
+#[test]
+fn a_left_framed_footer_page_number_shares_the_next_line() {
+    // #380: a footer frame with no xAlign (hAnchor="margin",
+    // vAnchor="text", y=1) floats at the left margin on the line of the
+    // paragraph it is anchored to. Word draws the page number and the
+    // footer's text on one baseline: the number at the margin, the text
+    // at the margin plus its first-line indent (18pt).
+    let footer = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+           <w:p><w:pPr><w:framePr w:wrap=\"none\" w:vAnchor=\"text\" w:hAnchor=\"margin\" w:y=\"1\"/></w:pPr>\
+             <w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\">PAGE  </w:instrText></w:r>\
+             <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>\
+           <w:p><w:pPr><w:ind w:firstLine=\"360\"/></w:pPr><w:r><w:t>Footer text</w:t></w:r></w:p></w:ftr>";
+    let body = "<w:p><w:r><w:t>Body</w:t></w:r></w:p>\
+         <w:sectPr><w:footerReference w:type=\"default\" r:id=\"rIdF1\"/>\
+           <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+             w:header=\"720\" w:footer=\"720\"/></w:sectPr>";
+    let pdf = docx_to_pdf(&hf_docx(
+        body,
+        &[("rIdF1", "footer", "footer1.xml")],
+        &[("word/footer1.xml", footer.to_string())],
+    ))
+    .expect("left framed footer number");
+    let (tx, ty) = pdf_glyph_text_xy(&pdf, "Footer text").expect("Footer text");
+    let (nx, ny) = pdf_glyph_text_xy(&pdf, "1").expect("page number");
+    assert!(
+        (ny - ty).abs() < 0.5 && (nx - 72.0).abs() < 0.5 && (tx - 90.0).abs() < 0.5,
+        "the number stands at the left margin on the footer's own line; \
+         number ({nx}, {ny}), text ({tx}, {ty})"
+    );
+}
+
+#[test]
+fn a_left_framed_footer_takes_no_height_in_the_part() {
+    // #380: the frame floats, so the footer's height is one line and the
+    // body keeps the line that reaches the bottom margin. The frame's own
+    // line is tall (96pt), so a footer that counted it would lift the
+    // body's floor over the bottom margin and push its last line to the
+    // next page.
+    let styles = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+        <w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+          <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:cs=\"Calibri\"/>\
+            <w:sz w:val=\"22\"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>\
+          <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/>\
+            <w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"exact\"/></w:pPr></w:style></w:styles>";
+    let footer = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+           <w:p><w:pPr><w:framePr w:wrap=\"none\" w:vAnchor=\"text\" w:hAnchor=\"margin\" w:y=\"1\"/>\
+             <w:spacing w:after=\"0\" w:line=\"1920\" w:lineRule=\"exact\"/></w:pPr>\
+             <w:r><w:fldChar w:fldCharType=\"begin\"/></w:r><w:r><w:instrText xml:space=\"preserve\">PAGE  </w:instrText></w:r>\
+             <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>\
+           <w:p><w:r><w:t>Footer text</w:t></w:r></w:p></w:ftr>";
+    let lines: String = (1..=50)
+        .map(|i| format!("<w:p><w:r><w:t>Body line {i}</w:t></w:r></w:p>"))
+        .collect();
+    let body = format!(
+        "{lines}<w:p><w:r><w:t>Last body line</w:t></w:r></w:p>\
+         <w:sectPr><w:footerReference w:type=\"default\" r:id=\"rIdF1\"/>\
+           <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+             w:header=\"720\" w:footer=\"720\"/></w:sectPr>"
+    );
+    let pdf = docx_to_pdf(&hf_docx(
+        &body,
+        &[
+            ("rIdF1", "footer", "footer1.xml"),
+            ("rIdSt", "styles", "styles.xml"),
+        ],
+        &[
+            ("word/footer1.xml", footer.to_string()),
+            ("word/styles.xml", styles.to_string()),
+        ],
+    ))
+    .expect("left framed footer height");
+    assert_eq!(
+        page_with_text(&pdf, "Last body line"),
+        Some(0),
+        "the body keeps the line that reaches the bottom margin; {} pages",
+        pdf_page_count(&pdf)
     );
 }
 

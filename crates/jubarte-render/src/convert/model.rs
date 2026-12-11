@@ -889,6 +889,19 @@ pub(super) struct CommentNote {
     pub(super) text: String,
 }
 
+/// A header/footer frame that floats at the left: where it stands and
+/// how far from that edge (#380).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FrameLeft {
+    /// The horizontal offset in points from the margin
+    /// (`hAnchor="margin"`) or the page's left edge (`hAnchor="page"`).
+    pub(super) x: f32,
+    /// The offset is from the page's edge, not the text margin.
+    pub(super) from_page: bool,
+    /// The vertical offset in points below the anchor's text (`w:y`).
+    pub(super) y: f32,
+}
+
 #[derive(Clone)]
 pub(super) struct TextRun {
     pub(super) text: String,
@@ -954,6 +967,10 @@ pub(super) struct TextRun {
     /// frame: centred on the line it floats on (redlines vs 002aa60c's
     /// deleted PAGE over the footer's empty paragraph).
     pub(super) frame_center: bool,
+    /// Header/footer run of a left-anchored frame (no `xAlign`, or
+    /// `xAlign="left"`): it floats at the left on the line of the
+    /// paragraph it is anchored to (#380).
+    pub(super) frame_left: Option<FrameLeft>,
     /// First run of a header/footer paragraph's wrapped continuation line:
     /// the paragraph's first-line indent does not apply to it.
     pub(super) hf_cont: bool,
@@ -1014,6 +1031,7 @@ impl TextRun {
             list_marker: false,
             frame_right: false,
             frame_center: false,
+            frame_left: None,
             hf_cont: false,
             hf_tab_wrap: false,
             hf_default_tab: 0.0,
