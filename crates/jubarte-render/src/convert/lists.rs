@@ -51,6 +51,10 @@ pub(super) struct Numbering {
     pub(super) pic_bytes: HashMap<u32, Vec<u8>>,
     /// `w:numPicBullet` `v:shape` width/height (pt), when given.
     pub(super) pic_extent: HashMap<u32, (f32, f32)>,
+    /// The package has no numbering part at all. Word still numbers the
+    /// paragraphs whose numPr names a numId, as a plain decimal list
+    /// (#385).
+    pub(super) no_numbering_part: bool,
     /// `(abstractNumId, ilvl)` → `lvlPicBulletId`.
     pub(super) lvl_pic: HashMap<(String, u32), u32>,
     /// `w:lvl/w:pStyle` keyed by (abstractNumId, ilvl): the style the
@@ -65,6 +69,15 @@ pub(super) struct Numbering {
 }
 
 impl Numbering {
+    /// A package with no numbering part at all: its paragraphs are still
+    /// numbered by Word, as a plain decimal list (#385).
+    pub(super) fn without_numbering_part() -> Numbering {
+        Numbering {
+            no_numbering_part: true,
+            ..Numbering::default()
+        }
+    }
+
     /// The style `(num_id, ilvl)`'s level is linked to, if any.
     pub(super) fn linked_style(&self, num_id: &str, ilvl: u32) -> Option<&str> {
         let abs = self.instances.get(num_id)?;
@@ -140,9 +153,48 @@ impl Numbering {
         Some(synth)
     }
 
+    /// A package with no numbering part at all still numbers the
+    /// paragraphs whose numPr names a numId: Word draws them as a plain
+    /// decimal list ("1." "2." ...) at the margin, with no indent of
+    /// its own, the label in the paragraph's own font and the text on the
+    /// first default tab stop (#385). The count runs per numId and level,
+    /// as a defined list's does.
+    fn default_list(&mut self, num_id: &str) -> Option<String> {
+        // numId 0 is Word's "no numbering", with or without a part.
+        if !self.no_numbering_part || num_id == "0" {
+            return None;
+        }
+        let abs = format!("default-{num_id}");
+        self.instances.insert(num_id.to_string(), abs.clone());
+        let levels = self.levels.entry(abs.clone()).or_default();
+        for ilvl in 0..=8 {
+            levels.entry(ilvl).or_insert_with(|| NumLevel {
+                fmt: NumFmt::Decimal,
+                text: format!("%{}.", ilvl + 1),
+                start: 1,
+                left: 0.0,
+                hanging: 0.0,
+                family: String::new(),
+                suff_nothing: false,
+                jc_right: false,
+                jc: None,
+                tab_stops: Vec::new(),
+                size: None,
+                underline: false,
+                bold: false,
+                italic: false,
+            });
+        }
+        Some(abs)
+    }
+
     pub(super) fn next_marker(&mut self, num_id: &str, ilvl: u32) -> String {
-        let Some(abs) = self.instances.get(num_id).cloned() else {
-            return String::new();
+        let abs = match self.instances.get(num_id).cloned() {
+            Some(abs) => abs,
+            None => match self.default_list(num_id) {
+                Some(abs) => abs,
+                None => return String::new(),
+            },
         };
         let resolved = self.resolve_ilvl(&abs, ilvl);
         let Some(lvl) = self.ensure_level(&abs, resolved) else {
@@ -358,7 +410,7 @@ pub(super) fn bullet_glyph(raw: &str) -> String {
 pub(super) fn load_numbering(pkg: &PartFs) -> Numbering {
     let numbering_part = main_rel_part(pkg, "numbering", "word/numbering.xml");
     let Some(xml) = pkg.part_string(&numbering_part) else {
-        return Numbering::default();
+        return Numbering::without_numbering_part();
     };
     parse_numbering_xml(&xml, |rid| resolve_media(pkg, &numbering_part, rid))
 }
