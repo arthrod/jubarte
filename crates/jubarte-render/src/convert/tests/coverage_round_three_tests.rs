@@ -820,6 +820,7 @@ fn layout_page_breaks_and_column_breaks_preserve_text_and_bookmark_labels() {
             Block::PageBreak {
                 next: None,
                 manual: true,
+                opens: false,
                 mark_after: None,
             }
         };
@@ -3398,6 +3399,7 @@ mod coverage_round_four_tests {
                 Block::PageBreak {
                     next: None,
                     manual: true,
+                    opens: false,
                     mark_after: None,
                 },
                 last,
@@ -3436,6 +3438,7 @@ mod coverage_round_four_tests {
                 Block::PageBreak {
                     next: None,
                     manual: true,
+                    opens: false,
                     mark_after: None,
                 },
                 paragraph("B", exact_style()),
@@ -5692,7 +5695,7 @@ mod coverage_deep_layout_tests {
                 let mut next = section();
                 next.page.page_num_start = restart;
                 next.header = vec![TextRun::new("H", Defaults::word().run)];
-                lay.hard_page_break(Some(&next), false);
+                lay.hard_page_break(Some(&next), false, false);
                 let blank = facing && restart.is_some_and(|n| n % 2 == 1);
                 assert_eq!(lay.pages.len(), if blank { 3 } else { 2 });
                 if blank {

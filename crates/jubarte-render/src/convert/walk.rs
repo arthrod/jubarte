@@ -60,6 +60,7 @@ pub(super) fn walk_container(
                 blocks.push(Block::PageBreak {
                     next: None,
                     manual: false,
+                    opens: false,
                     mark_after: None,
                 });
             }
@@ -130,11 +131,22 @@ pub(super) fn walk_container(
                 _ => None,
             };
             let media_after = drawings_follow_page_break(dom, child);
+            // The paragraph's own space before, which a break at its start
+            // carries to the new page (Word, #413).
+            let (para_before, para_before_auto) = match &block {
+                Block::Paragraph { style, .. } => (style.before, style.before_auto),
+                _ => (0.0, false),
+            };
             let (mut parts, seps, trailing) =
                 split_page_breaks(block, page_br, column_br, media_after);
             let (page_br, column_br) = (trailing == Some(false), trailing == Some(true));
-            let block = parts.pop().expect("split keeps the paragraph");
-            for (i, (part, column)) in parts.into_iter().zip(seps).enumerate() {
+            let mut block = parts.pop().expect("split keeps the paragraph");
+            // The piece after a break that opens the paragraph keeps the
+            // paragraph's space before; the ones after a break inside it
+            // keep none (the space before was spent at the paragraph's
+            // start).
+            let mut opens_page = false;
+            for (i, (mut part, column)) in parts.into_iter().zip(seps).enumerate() {
                 // Nothing before a paragraph's opening column or page break
                 // is no line: live Word ends the column at the paragraph
                 // above ("Alpha" then "<br column/>Col2": the next section
@@ -146,8 +158,25 @@ pub(super) fn walk_container(
                 // break (Word's page for that case is unprobed).
                 let bookmarked =
                     matches!(&part, Block::Paragraph { bookmarks, .. } if !bookmarks.is_empty());
+                // A break as the paragraph's first run opens the page with
+                // the paragraph: Word starts it on the new page, where its
+                // space before reaches the top, less the previous
+                // paragraph's space after (live Word 2026-12-11: a deleted
+                // Heading2 whose first run is the break opens 12.94pt under
+                // the margin, 12pt of space before less the 9pt of space
+                // after above it; #413).
+                let opens = i == 0 && !column && block_is_blank(&part) && !bookmarked;
                 if !(i == 0 && block_is_blank(&part) && (column || !bookmarked)) {
+                    if opens_page {
+                        if let Block::Paragraph { style, .. } = &mut part {
+                            style.before = para_before;
+                            style.before_auto = para_before_auto;
+                        }
+                        opens_page = false;
+                    }
                     blocks.push(part);
+                } else if opens {
+                    opens_page = true;
                 }
                 blocks.push(if column {
                     Block::ColumnBreak
@@ -155,9 +184,17 @@ pub(super) fn walk_container(
                     Block::PageBreak {
                         next: None,
                         manual: true,
+                        opens,
                         mark_after: None,
                     }
                 });
+            }
+            if opens_page {
+                // The last piece is the one after the opening break.
+                if let Block::Paragraph { style, .. } = &mut block {
+                    style.before = para_before;
+                    style.before_auto = para_before_auto;
+                }
             }
             // After a trailing column break the paragraph's mark opens the
             // next column as an empty line (live Word: "BBB" after a
@@ -244,6 +281,7 @@ pub(super) fn walk_container(
                 blocks.push(Block::PageBreak {
                     next,
                     manual: page_br,
+                    opens: false,
                     mark_after,
                 });
             } else if column_br {
@@ -314,6 +352,7 @@ pub(super) fn walk_container(
                 blocks.push(Block::PageBreak {
                     next: None,
                     manual: false,
+                    opens: false,
                     mark_after: None,
                 });
             }
@@ -326,6 +365,7 @@ pub(super) fn walk_container(
                 blocks.push(Block::PageBreak {
                     next,
                     manual: false,
+                    opens: false,
                     mark_after: None,
                 });
             }
