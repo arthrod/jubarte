@@ -6244,6 +6244,61 @@ fn a_left_text_frame_in_a_footer_floats_on_its_paragraphs_line() {
 }
 
 #[test]
+fn a_left_text_frame_in_a_footer_takes_no_height() {
+    // #380: the frame floats on the paragraph it is anchored to, so the
+    // footer's band is as tall as it is without the frame, and a body that
+    // fills the page down to the bottom margin keeps its last line on page
+    // one. We gave the frame a line of its own, the band grew by one line,
+    // the body's floor rose over the bottom margin and that line moved to
+    // the next page.
+    // The footer's band is three lines tall (its text and two empty
+    // paragraphs), so its height reaches the body's floor: the band starts
+    // at the footer distance (36pt) and the floor is the bottom margin
+    // (72pt) until the band is taller than that.
+    let tail = format!("{LEFT_FRAME_ANCHOR}<w:p/><w:p/>");
+    let convert = |inner: &str, count: usize| {
+        docx_to_pdf(&hf_docx(
+            &left_frame_body(count),
+            &[("rIdF1", "footer", "footer1.xml")],
+            &[("word/footer1.xml", left_frame_footer(inner))],
+        ))
+        .expect("convert footer")
+    };
+    let plain = convert(&tail, 60);
+    let framed = convert(&format!("{LEFT_FRAME}{tail}"), 60);
+    // The line that fills page one without the frame stays on page one with
+    // it, where it stood.
+    let last = (0..60)
+        .rev()
+        .find(|i| pdf_text_page(&plain, &format!("Body{i:03}")) == Some(0))
+        .expect("the plain body fills page one");
+    assert_eq!(
+        pdf_text_page(&framed, &format!("Body{last:03}")),
+        Some(0),
+        "the frame takes no height of the band: Body{last:03} left page one"
+    );
+    assert!(
+        (pdf_glyph_text_xy(&plain, &format!("Body{last:03}"))
+            .expect("the last line")
+            .1
+            - pdf_glyph_text_xy(&framed, &format!("Body{last:03}"))
+                .expect("the last line")
+                .1)
+            .abs()
+            < 0.2,
+        "the body keeps its place beside the floating frame"
+    );
+    // A body that fills the page down to the bottom margin keeps its last
+    // line on page one.
+    let exact = convert(&format!("{LEFT_FRAME}{tail}"), last + 1);
+    assert_eq!(
+        pdf_page_count(&exact),
+        1,
+        "the body's last line stays on page one"
+    );
+}
+
+#[test]
 fn page_break_before_after_an_overflowing_empty_paragraph_skips_no_page() {
     // fixtures_500 00a46f85: an empty Calibri 12 paragraph (after 6pt)
     // whose line fits at the page foot but whose after runs 5pt past it,
