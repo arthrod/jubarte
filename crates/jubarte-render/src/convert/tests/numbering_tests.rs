@@ -25,6 +25,8 @@ fn decimal_numbering() -> Numbering {
             underline: false,
             bold: false,
             italic: false,
+            caps: None,
+            small_caps: None,
         },
     );
     n.levels.insert("0".into(), lvls);
@@ -218,6 +220,8 @@ fn paren_nested_levels() {
             underline: false,
             bold: false,
             italic: false,
+            caps: None,
+            small_caps: None,
         },
     );
     lvls.insert(
@@ -237,6 +241,8 @@ fn paren_nested_levels() {
             underline: false,
             bold: false,
             italic: false,
+            caps: None,
+            small_caps: None,
         },
     );
     n.levels.insert("3".into(), lvls);
@@ -279,6 +285,8 @@ fn cardinal_text_and_decimal_zero_match_word() {
             underline: false,
             bold: false,
             italic: false,
+            caps: None,
+            small_caps: None,
         },
     );
     lvls.insert(
@@ -298,6 +306,8 @@ fn cardinal_text_and_decimal_zero_match_word() {
             underline: false,
             bold: false,
             italic: false,
+            caps: None,
+            small_caps: None,
         },
     );
     lvls.insert(
@@ -317,6 +327,8 @@ fn cardinal_text_and_decimal_zero_match_word() {
             underline: false,
             bold: false,
             italic: false,
+            caps: None,
+            small_caps: None,
         },
     );
     n.levels.insert("2".into(), lvls);
@@ -352,6 +364,8 @@ fn suff_nothing_omits_trailing_space() {
             underline: false,
             bold: false,
             italic: false,
+            caps: None,
+            small_caps: None,
         },
     );
     lvls.insert(
@@ -371,6 +385,8 @@ fn suff_nothing_omits_trailing_space() {
             underline: false,
             bold: false,
             italic: false,
+            caps: None,
+            small_caps: None,
         },
     );
     n.levels.insert("2".into(), lvls);
@@ -405,6 +421,8 @@ fn default_suff_with_num_tab_appends_tab() {
             underline: false,
             bold: false,
             italic: false,
+            caps: None,
+            small_caps: None,
         },
     );
     n.levels.insert("0".into(), lvls);

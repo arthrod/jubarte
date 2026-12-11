@@ -17060,6 +17060,109 @@ fn sd_2517_article_section_markers_match_word() {
     );
 }
 
+/// A list whose level draws "Schedule %1" (numId 1), with the level's own
+/// `w:rPr` (`level_rpr`).
+fn schedule_numbering(level_rpr: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:numbering xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+           <w:abstractNum w:abstractNumId=\"0\"><w:multiLevelType w:val=\"singleLevel\"/>\
+             <w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/>\
+               <w:lvlText w:val=\"Schedule %1\"/><w:lvlJc w:val=\"left\"/>{level_rpr}</w:lvl>\
+           </w:abstractNum>\
+           <w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>\
+         </w:numbering>"
+    )
+}
+
+/// A paragraph style whose `w:rPr` sets `w:caps` (`caps`), over Calibri.
+fn caps_style_xml(caps: bool) -> String {
+    let caps = if caps { "<w:caps/>" } else { "" };
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+           <w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/>\
+             <w:sz w:val=\"22\"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr/></w:pPrDefault></w:docDefaults>\
+           <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+             <w:name w:val=\"Normal\"/></w:style>\
+           <w:style w:type=\"paragraph\" w:customStyle=\"1\" w:styleId=\"ScheduleHeading\">\
+             <w:name w:val=\"Schedule Heading\"/><w:basedOn w:val=\"Normal\"/>\
+             <w:rPr><w:b/>{caps}</w:rPr></w:style>\
+         </w:styles>"
+    )
+}
+
+/// A paragraph in the ScheduleHeading style, numbered by numId 1.
+const SCHEDULE_HEADING_BODY: &str = "<w:p><w:pPr>\
+       <w:pStyle w:val=\"ScheduleHeading\"/>\
+       <w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr>\
+       <w:r><w:t>Body</w:t></w:r></w:p><w:sectPr/>";
+
+#[test]
+fn list_label_takes_caps_from_its_paragraph_style() {
+    // #395: Word draws a numbered paragraph's label in the capitals its
+    // style asks for: SHScheduleHeading (rPr caps) numbers "Schedule %1"
+    // and Word prints "SCHEDULE 1". We printed "Schedule 1".
+    let pdf = docx_to_pdf(&numbering_docx_with_styles(
+        SCHEDULE_HEADING_BODY,
+        Some(&schedule_numbering("")),
+        Some(&caps_style_xml(true)),
+    ))
+    .expect("convert caps list label");
+    let painted = pdf_winansi_text(&pdf);
+    assert!(
+        painted.contains("SCHEDULE 1"),
+        "Word draws the caps label in capitals; painted={painted}"
+    );
+    assert!(
+        !painted.contains("Schedule 1"),
+        "the label must not keep its typed case; painted={painted}"
+    );
+}
+
+#[test]
+fn list_level_caps_off_keeps_the_label_in_its_typed_case() {
+    // #395: a level's own w:rPr wins over the mark's, so a level with
+    // <w:caps w:val="0"/> keeps the label as typed ("Schedule 1") even
+    // under a caps paragraph style.
+    let pdf = docx_to_pdf(&numbering_docx_with_styles(
+        SCHEDULE_HEADING_BODY,
+        Some(&schedule_numbering("<w:rPr><w:caps w:val=\"0\"/></w:rPr>")),
+        Some(&caps_style_xml(true)),
+    ))
+    .expect("convert uncapped list label");
+    let painted = pdf_winansi_text(&pdf);
+    assert!(
+        painted.contains("Schedule 1"),
+        "the level turns caps off for its label; painted={painted}"
+    );
+    assert!(
+        !painted.contains("SCHEDULE 1"),
+        "the level's w:caps w:val=\"0\" must win over the style; painted={painted}"
+    );
+}
+
+#[test]
+fn list_level_caps_on_capitalises_the_label_under_a_plain_style() {
+    // #395: a level's own w:rPr/w:caps turns the capitals on for its
+    // label even when the paragraph style has none.
+    let pdf = docx_to_pdf(&numbering_docx_with_styles(
+        SCHEDULE_HEADING_BODY,
+        Some(&schedule_numbering("<w:rPr><w:caps/></w:rPr>")),
+        Some(&caps_style_xml(false)),
+    ))
+    .expect("convert level-capped list label");
+    let painted = pdf_winansi_text(&pdf);
+    assert!(
+        painted.contains("SCHEDULE 1"),
+        "the level caps its own label; painted={painted}"
+    );
+    assert!(
+        painted.contains("Body"),
+        "the level's caps reach the label alone, not the body; painted={painted}"
+    );
+}
+
 #[test]
 fn official_image_out_of_folder_overlays_deepl_textbox() {
     // Banner PNG is logo-only (2500×190). Word Quartz paints the sibling
