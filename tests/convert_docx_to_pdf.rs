@@ -54070,3 +54070,153 @@ fn a_page_break_between_two_plain_paragraphs_keeps_the_next_one_at_the_page_top(
          broken={y} plain={y_alone}"
     );
 }
+
+// ---------------------------------------------------------------------------
+// PR #415: a page-relative anchor laid out in a table cell.
+//
+// Word measures such an anchor from the cell that holds it (its
+// wp:anchor/@layoutInCell, on by default): the vertical frame is the
+// cell's content top and the horizontal frames are the cell's box and
+// text area, and the object is pulled in so that it fits the cell. We
+// measured the frames from the page, so the a702c82e3c redline's header
+// banner stood at the page's top instead of in its cell.
+//
+// The probes: Word 16, the header of a702c82e3c (compatibilityMode 14,
+// header distance 720 = 36pt) with the anchor in the second cell of a
+// centred table (grid 2136 / 6720), measured with PyMuPDF.
+// ---------------------------------------------------------------------------
+
+/// The header of the a702c82e3c redline, as a miniature: a centred
+/// table whose first cell holds the anniversary logo (vertically merged
+/// over both rows) and whose second cell holds the anchored banner
+/// (positionH column 1804035 EMU, positionV page 25400 EMU, extent
+/// 2908300 x 482600 EMU, wrapTight).
+fn p415_header_xml(layout_in_cell: &str) -> String {
+    let logo = r#"<w:p><w:pPr><w:pStyle w:val="Header"/></w:pPr><w:r><w:rPr><w:noProof/></w:rPr><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="1215056" cy="1283080"/><wp:effectExtent l="0" t="0" r="4445" b="12700"/><wp:docPr id="4" name="Picture 4"/><wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" noChangeAspect="1"/></wp:cNvGraphicFramePr><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="logo.png"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId1"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1216059" cy="1284139"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#;
+    let banner = format!(
+        r#"<w:p><w:pPr><w:pStyle w:val="Header"/><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:noProof/></w:rPr><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" relativeHeight="251657728" behindDoc="0" locked="0" layoutInCell="{layout_in_cell}" allowOverlap="1"><wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>1804035</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>25400</wp:posOffset></wp:positionV><wp:extent cx="2908300" cy="482600"/><wp:effectExtent l="0" t="0" r="6350" b="0"/><wp:wrapTight wrapText="bothSides"><wp:wrapPolygon edited="0"><wp:start x="0" y="0"/><wp:lineTo x="0" y="20463"/><wp:lineTo x="21506" y="20463"/><wp:lineTo x="21506" y="0"/><wp:lineTo x="0" y="0"/></wp:wrapPolygon></wp:wrapTight><wp:docPr id="2" name="Picture 1" descr="banner2"/><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="0" name="Picture 1" descr="banner2"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rId2"/><a:srcRect/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr bwMode="auto"><a:xfrm><a:off x="0" y="0"/><a:ext cx="2908300" cy="482600"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln><a:noFill/></a:ln></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>"#
+    );
+    let irb = r#"<w:p><w:pPr><w:pStyle w:val="Header"/><w:jc w:val="right"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial Rounded MT Bold" w:hAnsi="Arial Rounded MT Bold"/><w:color w:val="000080"/><w:sz w:val="32"/><w:szCs w:val="32"/></w:rPr><w:t>Institutional Review Board</w:t></w:r></w:p>"#;
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
+<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:jc w:val="center"/><w:tblLook w:val="0000" w:firstRow="0" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="0"/></w:tblPr><w:tblGrid><w:gridCol w:w="2136"/><w:gridCol w:w="6720"/></w:tblGrid>
+<w:tr><w:trPr><w:cantSplit/><w:jc w:val="center"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2136" w:type="dxa"/><w:vMerge w:val="restart"/><w:vAlign w:val="center"/></w:tcPr>{logo}</w:tc><w:tc><w:tcPr><w:tcW w:w="6720" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>{banner}</w:tc></w:tr>
+<w:tr><w:trPr><w:cantSplit/><w:jc w:val="center"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="2136" w:type="dxa"/><w:vMerge/></w:tcPr><w:p><w:pPr><w:pStyle w:val="Header"/></w:pPr></w:p></w:tc><w:tc><w:tcPr><w:tcW w:w="6720" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>{irb}</w:tc></w:tr>
+</w:tbl></w:hdr>"#
+    )
+}
+
+/// The document that carries p415_header_xml as its header.
+fn p415_header_docx(layout_in_cell: &str) -> Vec<u8> {
+    let body = r#"<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr><w:headerReference w:type="default" r:id="rIdH1"/><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720"/></w:sectPr>"#;
+    let types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Default Extension="png" ContentType="image/png"/>
+<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>
+<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>
+</Types>"#;
+    let pkg_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>
+</Relationships>"#;
+    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rIdH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+<Relationship Id="rIdSt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>
+</Relationships>"#;
+    let header_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/>
+<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/banner.png"/>
+</Relationships>"#;
+    let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+<w:style w:type="paragraph" w:styleId="Header"><w:name w:val="header"/><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="center" w:pos="4680"/><w:tab w:val="right" w:pos="9360"/></w:tabs><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:style>
+</w:styles>"#;
+    let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default();
+    zip.start_file("[Content_Types].xml", opts).unwrap();
+    zip.write_all(types.as_bytes()).unwrap();
+    zip.start_file("_rels/.rels", opts).unwrap();
+    zip.write_all(pkg_rels.as_bytes()).unwrap();
+    zip.start_file("word/document.xml", opts).unwrap();
+    zip.write_all(
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    zip.start_file("word/_rels/document.xml.rels", opts)
+        .unwrap();
+    zip.write_all(doc_rels.as_bytes()).unwrap();
+    zip.start_file("word/header1.xml", opts).unwrap();
+    zip.write_all(p415_header_xml(layout_in_cell).as_bytes())
+        .unwrap();
+    zip.start_file("word/_rels/header1.xml.rels", opts).unwrap();
+    zip.write_all(header_rels.as_bytes()).unwrap();
+    zip.start_file("word/styles.xml", opts).unwrap();
+    zip.write_all(styles.as_bytes()).unwrap();
+    zip.start_file("word/media/logo.png", opts).unwrap();
+    zip.write_all(TINY_PNG).unwrap();
+    zip.start_file("word/media/banner.png", opts).unwrap();
+    zip.write_all(TINY_PNG).unwrap();
+    zip.finish().unwrap().into_inner()
+}
+
+/// The banner's own box (the 229 x 38pt one), not the logo's.
+fn p415_banner_box(pdf: &[u8]) -> (f32, f32, f32, f32) {
+    let boxes = pdf_image_boxes(pdf);
+    match boxes.iter().find(|b| (b.2 - 229.0).abs() < 1.0) {
+        Some(b) => *b,
+        None => panic!("the banner paints; boxes={boxes:?}"),
+    }
+}
+
+#[test]
+fn a_page_anchored_picture_in_a_header_table_cell_sits_where_word_puts_it() {
+    // PR #415: the a702c82e3c redline's header banner is a wp:anchor with
+    // positionV relativeFrom="page" 2pt inside a header table cell. Word
+    // draws it 2pt below the cell's top (38) and pulls it in so that it
+    // fits the cell (its right edge at the cell's 527.4 less the 0.5pt
+    // effect extent); we drew it 2pt below the page's top (2) and at the
+    // page column's 142.05 (214.05).
+    //
+    // Word 16 probe (the header of a702c82e3c, measured with PyMuPDF):
+    // the banner at (297.9, 38.0) .. (526.9, 76.0).
+    let pdf = docx_to_pdf(&p415_header_docx("1")).expect("convert the header table");
+    let (x, y, w, h) = p415_banner_box(&pdf);
+    assert!(
+        (x - 297.9).abs() < 0.5 && (y - (792.0 - 76.0)).abs() < 0.5,
+        "the banner stands in its cell, 2pt below the cell's top: at ({x}, {y})"
+    );
+    assert!(
+        (w - 229.0).abs() < 0.5 && (h - 38.0).abs() < 0.5,
+        "the banner keeps its extent: {w} x {h}"
+    );
+}
+
+#[test]
+fn a_anchor_outside_its_cell_keeps_the_page_position() {
+    // PR #415's guard: layoutInCell="0" says the object is not laid out
+    // in the cell, so its frames stay the page's: the banner hangs 2pt
+    // below the page's top at the page column's 142.05 (Word 16 probe:
+    // (214.05, 2.0) .. (443.05, 40.0)).
+    let pdf = docx_to_pdf(&p415_header_docx("0")).expect("convert the header table");
+    let (x, y, w, h) = p415_banner_box(&pdf);
+    assert!(
+        (x - 214.05).abs() < 0.5 && (y - (792.0 - 40.0)).abs() < 0.5,
+        "the banner stays on the page: at ({x}, {y})"
+    );
+    assert!(
+        (w - 229.0).abs() < 0.5 && (h - 38.0).abs() < 0.5,
+        "the banner keeps its extent: {w} x {h}"
+    );
+}

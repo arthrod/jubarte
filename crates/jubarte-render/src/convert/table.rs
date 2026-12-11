@@ -1074,6 +1074,7 @@ pub(super) fn table_float(dom: &Dom, table: NodeId) -> Option<ImageSlot> {
         dist_t: dist("topFromText"),
         dist_b: dist("bottomFromText"),
         effect_b: 0.0,
+        effect_r: 0.0,
         h_rel: match horz {
             "page" => RelFrame::Page,
             "margin" => RelFrame::Margin,
