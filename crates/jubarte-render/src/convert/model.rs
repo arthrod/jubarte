@@ -293,9 +293,6 @@ pub(super) struct ParaStyle {
     /// Numbering `w:lvlJc=right` — marker sits in the hanging gutter
     /// with its right edge on the body start.
     pub(super) list_jc_right: bool,
-    /// Empty `TOC` field (no cached `w:t`). Mini 504 collapse-to-zero
-    /// ITT-neg; Word still uses a compact 9pt box, not a full line.
-    pub(super) empty_toc_field: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -793,7 +790,6 @@ impl Defaults {
                 chap_num: None,
                 fill: None,
                 list_jc_right: false,
-                empty_toc_field: false,
             },
             page: PageSetup {
                 width: 612.0,

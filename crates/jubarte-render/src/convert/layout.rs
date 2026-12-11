@@ -2913,15 +2913,6 @@ impl<'a> Layout<'a> {
                 indent
             };
             let (natural, ascent) = self.line_face_metrics(line, marker.filter(|_| line_i == 0));
-            if style.empty_toc_field && line.iter().all(|r| r.text.trim().is_empty()) {
-                // Mini 504 collapse-to-zero ITT-neg. Do not use ascent
-                // leftover (that re-inflates to ~ascent+1). Word Tip y≈93
-                // vs KEEP 99.3; 4.2pt overshot to 88.1. 9pt lands ~93.
-                let box_h = 9.0;
-                self.ensure(box_h);
-                self.y -= box_h;
-                continue;
-            }
             let grid = para_grid_pitch(style, self.page.grid_pitch);
             let text_box = if grid > 0.5 {
                 grid_line_box(natural, style, grid)
