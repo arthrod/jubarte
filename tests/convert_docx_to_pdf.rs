@@ -14250,11 +14250,15 @@ fn official_comments_lots_title_sits_below_header_ink() {
 }
 
 #[test]
-fn empty_toc_field_uses_compact_line_box_not_full_spacer() {
+fn empty_toc_field_takes_the_line_of_an_empty_paragraph() {
     // comments-lots p2: empty `TOC \o "1-3"` between Heading1 and Tip.
-    // Mini 504 collapsed it to 0 (Tip packed) and ITT-neg 16 drops.
-    // Word gap Heading→Tip ~44pt vs KEEP full blank ~52.5 (Tip 99.3 vs
-    // 93.0). Different impl: compact 9pt line, not 0 and not ~12.65.
+    // Word lays that paragraph out as an ordinary empty paragraph: the
+    // paragraph mark's own line (Word 16 probes t1/t2/m1/m2/n1/n2,
+    // 2026-12-11 — the field paragraph's line and an empty <w:p/>'s land
+    // on the same baseline in every one of them, plain or inside w:ins,
+    // with or without a deleted mark after it, auto or exact line rule).
+    // The compact 9pt line Mini 504 measured put every such line 5.6pt
+    // too high (#411).
     // 12pt is one-char Tj — U vs V.
     let sz = "<w:rPr><w:sz w:val=\"24\"/></w:rPr>";
     let head = format!("<w:p><w:r>{sz}<w:t>U</w:t></w:r></w:p>");
@@ -14296,8 +14300,100 @@ fn empty_toc_field_uses_compact_line_box_not_full_spacer() {
         "mini 504 collapse-to-zero ITT-neg; empty TOC still eats a box; packed={g_packed} toc={g_toc}"
     );
     assert!(
-        g_toc < g_empty - 2.0,
-        "empty TOC compact 9pt line, not a full empty p; toc={g_toc} empty_p={g_empty}"
+        (g_toc - g_empty).abs() < 0.5,
+        "Word gives an empty TOC field paragraph the line of an empty \
+         paragraph (Word 2026-12-11 probes t1/t2); toc={g_toc} empty_p={g_empty}"
+    );
+}
+
+/// Word's own layout of the #411 shape, measured on 2026-12-11 with the
+/// bench's word_pdf.py (probe t1, a Heading1, then a paragraph holding
+/// only an empty TOC field, then a body paragraph): the heading's
+/// baseline 109.44 from the page top, the field paragraph's own line
+/// 126.24, the body's 151.68 (640.32 in PDF coordinates). The same
+/// document with an ordinary empty paragraph (probe t2) lands on the
+/// same numbers: Word lays an empty field paragraph out as an empty
+/// paragraph.
+const TOC_FIELD_STYLES: &str = "<w:styles \
+  xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+  <w:docDefaults><w:rPrDefault><w:rPr>\
+  <w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/><w:sz w:val=\"22\"/>\
+  </w:rPr></w:rPrDefault><w:pPrDefault><w:pPr>\
+  <w:spacing w:after=\"200\" w:line=\"276\" w:lineRule=\"auto\"/>\
+  </w:pPr></w:pPrDefault></w:docDefaults>\
+  <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+  <w:name w:val=\"Normal\"/><w:qFormat/>\
+  <w:pPr><w:spacing w:after=\"200\" w:line=\"276\" w:lineRule=\"auto\"/></w:pPr>\
+  <w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\"/><w:sz w:val=\"22\"/></w:rPr>\
+  </w:style>\
+  <w:style w:type=\"paragraph\" w:styleId=\"Heading1\">\
+  <w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+  <w:qFormat/><w:pPr><w:keepNext/><w:keepLines/>\
+  <w:spacing w:before=\"480\" w:after=\"0\"/><w:outlineLvl w:val=\"0\"/></w:pPr>\
+  <w:rPr><w:b/><w:sz w:val=\"28\"/><w:szCs w:val=\"28\"/></w:rPr></w:style>\
+  </w:styles>";
+
+/// The page the Word probe was measured on: Letter, one-inch margins, the
+/// same doc grid the comments-lots document carries.
+const TOC_FIELD_SECT: &str = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+  <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+  w:header=\"720\" w:footer=\"720\"/><w:cols w:space=\"720\"/>\
+  <w:docGrid w:linePitch=\"360\"/></w:sectPr>";
+
+/// A Heading1, the paragraph middle holds, and a body paragraph: the
+/// shape of #411.
+fn heading_middle_body_docx(middle: &str) -> Vec<u8> {
+    let body = format!(
+        "<w:p><w:pPr><w:pStyle w:val=\"Heading1\"/></w:pPr>\
+         <w:r><w:t>H</w:t></w:r></w:p>\
+         {middle}\
+         <w:p><w:r><w:t>B</w:t></w:r></w:p>\
+         {TOC_FIELD_SECT}"
+    );
+    docx_with_styles(&body, TOC_FIELD_STYLES)
+}
+
+/// The baseline of the one-letter body paragraph, in PDF coordinates.
+fn body_baseline(pdf: &[u8]) -> f32 {
+    pdf_glyph_text_xy(pdf, "B")
+        .map(|(_, y)| y)
+        .expect("body paragraph")
+}
+
+#[test]
+fn empty_toc_field_after_a_heading_keeps_the_line_word_gives_it() {
+    // #411: Word lays a paragraph that holds only an empty TOC field out
+    // as an ordinary empty paragraph — the paragraph mark's own line
+    // (Word 16 probe 2026-12-11, t1: the heading's baseline 109.44 from
+    // the page top, the field paragraph's line 126.24, the body's 151.68).
+    // The compact 9pt line the field paragraph used to take put the body
+    // 6.4pt too high.
+    let toc = "<w:p>\
+      <w:r><w:fldChar w:fldCharType=\"begin\"/></w:r>\
+      <w:r><w:instrText xml:space=\"preserve\">TOC \\o \"1-3\" \\h \\z \\u</w:instrText></w:r>\
+      <w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>\
+      <w:r><w:fldChar w:fldCharType=\"end\"/></w:r></w:p>";
+    let pdf = docx_to_pdf(&heading_middle_body_docx(toc)).expect("convert empty TOC field");
+    let y = body_baseline(&pdf);
+    // Word's body baseline, 151.68 from the page top, is 640.32 here.
+    assert!(
+        (y - 640.32).abs() <= 0.5,
+        "an empty TOC field paragraph takes the mark's own line, as Word does \
+         (body baseline 640.32, Word 2026-12-11 probe t1); got {y}"
+    );
+}
+
+#[test]
+fn heading_followed_by_an_empty_paragraph_keeps_its_line() {
+    // The guard for the same shape: an ordinary empty paragraph's line is
+    // Word's too (probe t2: the body's baseline 151.68 from the page top,
+    // 640.32 here) and must not move.
+    let pdf = docx_to_pdf(&heading_middle_body_docx("<w:p/>")).expect("convert empty paragraph");
+    let y = body_baseline(&pdf);
+    assert!(
+        (y - 640.32).abs() <= 0.5,
+        "an ordinary empty paragraph keeps Word's line (body baseline 640.32, \
+         Word 2026-12-11 probe t2); got {y}"
     );
 }
 

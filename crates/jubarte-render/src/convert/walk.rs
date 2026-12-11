@@ -1039,22 +1039,6 @@ pub(super) fn is_toc_style(style: &ParaStyle) -> bool {
     id.starts_with("sumrio") || id.starts_with("sumario") || id.starts_with("toc")
 }
 
-pub(super) fn para_is_empty_toc_field(dom: &Dom, para: NodeId) -> bool {
-    let mut saw_toc = false;
-    for n in dom.descendants(para, Some(&W::instr_text())) {
-        if element_text(dom, n).to_ascii_uppercase().contains("TOC") {
-            saw_toc = true;
-            break;
-        }
-    }
-    if !saw_toc {
-        return false;
-    }
-    !dom.descendants(para, Some(&W::t()))
-        .into_iter()
-        .any(|n| !element_text(dom, n).trim().is_empty())
-}
-
 /// Whether the table at `i` joins the one straight before it. Word joins
 /// only flow tables of one layout type and one table style: a fixed table
 /// after an autofit one keeps its own place (probe_adj j6, j9;
