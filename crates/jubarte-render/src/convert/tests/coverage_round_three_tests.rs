@@ -1065,7 +1065,7 @@ mod coverage_round_five_tests {
     }
 
     #[test]
-    fn nary_without_character_and_nary_outside_math_keep_their_operand_styles() {
+    fn nary_without_character_and_nary_outside_math_draw_one_math_box() {
         let _face = MathAlphanumerics::only([]);
         for inside in [false, true] {
             for character in ["", r#"<m:naryPr><m:chr m:val="∫"/></m:naryPr>"#] {
@@ -1084,6 +1084,25 @@ mod coverage_round_five_tests {
                 assert!(collected[0].math.is_some(), "inside={inside}");
             }
         }
+    }
+
+    #[test]
+    fn a_math_box_inside_a_revision_keeps_its_character_style() {
+        let _face = MathAlphanumerics::only([]);
+        // The box path paints one run for the whole equation. It must
+        // carry the same per-run data the per-run path carries, or the
+        // same equation looks different inside a revision.
+        let collected = runs(
+            "<w:ins><m:oMath><m:r><w:rPr><w:rStyle w:val=\"Emphasis\"/></w:rPr>\
+             <m:t>x</m:t></m:r></m:oMath></w:ins>",
+        );
+        assert_eq!(collected.len(), 1, "the equation is one box");
+        assert!(collected[0].math.is_some(), "the equation is one box");
+        assert!(
+            collected[0].char_style.as_deref() == Some("Emphasis"),
+            "the box keeps the character style: {:?}",
+            collected[0].char_style
+        );
     }
 
     #[test]

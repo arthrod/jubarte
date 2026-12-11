@@ -32,6 +32,8 @@ pub(crate) struct MathConstants {
     pub radical_kern_before_degree: f32,
     pub radical_kern_after_degree: f32,
     pub radical_degree_bottom_raise_percent: f32,
+    /// The height a display operator reaches, in font units.
+    pub display_operator_min_height: f32,
 }
 
 /// One glyph's design-space box. `y` grows up from the baseline.
@@ -178,6 +180,62 @@ impl MathFont {
             })
     }
 
+    /// The MATH vertical variants of `base`: the glyphs the face drew
+    /// for it at growing sizes, with their advance measurements in font
+    /// units. Empty for a face with no MATH table.
+    pub(crate) fn vertical_variants(&self, base: u16) -> Vec<(u16, f32)> {
+        if !self.has_math {
+            return Vec::new();
+        }
+        self.with_face(|face| {
+            face.tables()
+                .math
+                .and_then(|m| m.variants)
+                .and_then(|v| v.vertical_constructions.get(ttf_parser::GlyphId(base)))
+                .map(|con| {
+                    con.variants
+                        .into_iter()
+                        .map(|v| (v.variant_glyph.0, f32::from(v.advance_measurement)))
+                        .collect()
+                })
+        })
+        .flatten()
+        .unwrap_or_default()
+    }
+
+    /// The height a display n-ary operator reaches, in font units.
+    ///
+    /// Word draws the operator with the font's MATH variant that first
+    /// reaches this height. The font's own `DisplayOperatorMinHeight`
+    /// (2500 units in Cambria Math) is below the integral's second
+    /// variant (2769 units), which Word does not draw: Word draws the
+    /// one at 4406 units. The height that picks it is the operator's
+    /// own text size, a display operator being
+    /// `DISPLAY_OPERATOR_FACTOR` times as tall as the inline one.
+    pub(crate) fn display_operator_target(&self, base: u16) -> f32 {
+        let own = self.glyph(base);
+        let own = own.height() + own.depth();
+        self.c
+            .display_operator_min_height
+            .max(own * super::math_layout::DISPLAY_OPERATOR_FACTOR)
+    }
+
+    /// The variant Word draws for a display operator: the first one that
+    /// reaches `target` font units.
+    pub(crate) fn display_variant(&self, base: u16, target: f32) -> Option<u16> {
+        let variants = self.vertical_variants(base);
+        if variants.is_empty() {
+            return None;
+        }
+        // The first variant that reaches the target, else the tallest the
+        // face offers.
+        variants
+            .iter()
+            .find(|(_, advance)| *advance >= target)
+            .or_else(|| variants.last())
+            .map(|(gid, _)| *gid)
+    }
+
     /// A vertical form of `base` at least `target` font units tall
     /// (height + depth). Variants first, then an assembly, then the
     /// tallest variant, then `base` itself.
@@ -256,6 +314,7 @@ fn fallback_constants(upem: f32) -> MathConstants {
         radical_kern_before_degree: u(0.05),
         radical_kern_after_degree: u(-0.10),
         radical_degree_bottom_raise_percent: 0.60,
+        display_operator_min_height: u(1.2207),
     }
 }
 
@@ -282,6 +341,7 @@ fn read_constants(k: &ttf_parser::math::Constants<'_>) -> MathConstants {
         radical_kern_after_degree: v(k.radical_kern_after_degree()),
         radical_degree_bottom_raise_percent: f32::from(k.radical_degree_bottom_raise_percent())
             / 100.0,
+        display_operator_min_height: f32::from(k.display_operator_min_height()),
     }
 }
 

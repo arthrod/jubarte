@@ -1510,7 +1510,31 @@ fn emit_math_box_line(
     let mut run = TextRun::new(text, style);
     run.rev = mark != RevMark::None;
     run.math = Some(laid);
+    // The box path carries the same per-run data as the per-run path: an
+    // equation inside a revision looks the same as one outside it.
+    run.char_style = box_char_style(ctx, node);
+    if ctx.field_result {
+        run.pageref.clone_from(&ctx.pageref);
+        run.ref_name.clone_from(&ctx.ref_name);
+        run.styleref.clone_from(&ctx.styleref);
+    }
+    run.style.tint = open_tint(ctx);
+    run.style.tint_id = ctx.open.first().cloned();
+    let pending_ids = std::mem::take(&mut ctx.pending);
+    if !pending_ids.is_empty() {
+        run.comments = notes_for(ctx, &pending_ids);
+    }
     runs.push(run);
+}
+
+/// The character style of a box: the first w:rStyle inside it. The
+/// per-run path takes the same style, so an equation keeps it whether it
+/// is inside a revision or not.
+fn box_char_style(ctx: &RunCollect<'_>, node: NodeId) -> Option<std::rc::Rc<str>> {
+    ctx.dom
+        .descendants(node, Some(&W::name("rStyle")))
+        .into_iter()
+        .find_map(|n| ctx.dom.attribute(n, &W::val()).map(std::rc::Rc::from))
 }
 
 /// An `m:r`'s math style: `None` when `m:nor` makes it ordinary text,
