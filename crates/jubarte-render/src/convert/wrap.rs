@@ -852,7 +852,9 @@ fn wrap_runs_split(
     for run in runs {
         let mut parts = run.text.split('\n');
         if let Some(first) = parts.next()
-            && (!first.is_empty() || run.strut)
+            // A field placeholder (an uncached STYLEREF) has no text of
+            // its own, but the page fills it in (patch_stylerefs).
+            && (!first.is_empty() || run.strut || run.styleref.is_some())
         {
             segments
                 .last_mut()
@@ -966,7 +968,9 @@ pub(super) fn wrap_runs_segment(
             open = false;
             continue;
         }
-        if run.strut && run.text.is_empty() {
+        // A field placeholder (an uncached STYLEREF) has no text of its
+        // own, but the page fills it in (patch_stylerefs).
+        if run.text.is_empty() && (run.strut || run.styleref.is_some()) {
             units.push((vec![(run, "", 0.0)], false));
             open = false;
             continue;
