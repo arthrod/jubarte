@@ -1584,15 +1584,152 @@ mod coverage_round_five_tests {
             2,
             "the tail keeps the merge over the row below"
         );
-        // The row the merge continues over holds the rest of the merged
-        // cell and stays whole with it: the merge's box spans it.
+        // A row that only continues a merge is cut like any other row
+        // (#378): the merge no longer keeps it whole. This one fits the
+        // room left, so it is not cut at all.
         let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
         lay.y = lay.body_floor + 49.0;
         lay.split_work_row(&mut work, 2, &col_w, &geom);
+        assert_eq!(work.len(), 3, "a row that fits the room left is not cut");
+    }
+
+    /// Word's cut continuation row (#378): column 1 is a vertical merge
+    /// over three rows, and the row that only continues it is cut at the
+    /// page end like any other row. Its first paragraph's lines stay on
+    /// the page where the row starts and the rest continue on the next
+    /// page, the merged region closes at the page foot and continues on
+    /// the next page over the rows that are left in the merge, and the
+    /// merged cell's own text is painted once.
+    fn continued_merge_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+        let runs = |tag: &str, n: usize| -> String {
+            (0..n)
+                .map(|i| {
+                    format!(
+                        "<w:t>{tag}{}</w:t>{}",
+                        i + 1,
+                        if i + 1 < n { "<w:br/>" } else { "" }
+                    )
+                })
+                .collect()
+        };
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar><w:tblBorders><w:top w:val="single" w:sz="4"/><w:left w:val="single" w:sz="4"/><w:bottom w:val="single" w:sz="4"/><w:right w:val="single" w:sz="4"/><w:insideH w:val="single" w:sz="4"/><w:insideV w:val="single" w:sz="4"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/><w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/></w:tcPr><w:p>{line}<w:r><w:t>LESSON DELIVERY</w:t></w:r></w:p></w:tc><w:tc><w:p>{line}<w:r><w:t>Components</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p>{line}<w:r>{}</w:r></w:p><w:p>{line}<w:r>{}</w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p>{line}<w:r><w:t>Evidence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+                runs("A", 4),
+                runs("B", 2),
+            ),
+            &sheet(),
+        )
+    }
+
+    fn page_text(page: &Page) -> String {
+        page.ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::Text { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .concat()
+    }
+
+    /// The merged cell's own fill: the wide, tall box of the merged
+    /// column's shading, not the band a line of it paints.
+    fn merged_fill(page: &Page) -> Vec<(f32, f32, f32, f32)> {
+        page.ops
+            .iter()
+            .filter_map(|op| match op {
+                Op::FillRect { x, y, w, h, .. } if *w > 60.0 && *h > 30.0 => Some((*x, *y, *w, *h)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_row_that_continues_a_vertical_merge_breaks_across_pages_like_any_row() {
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = continued_merge_fixture()
+        else {
+            unreachable!()
+        };
+        // The row that continues the merge starts about 40pt above the
+        // bottom margin.
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 62.0;
+        lay.at_page_top = false;
+        lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
+        assert_eq!(lay.pages.len(), 2, "the row breaks at the page end");
+        let head = page_text(&lay.pages[0]);
+        let tail = page_text(&lay.pages[1]);
+        assert!(head.contains("A1"), "{head}");
+        assert!(head.contains("A2"), "{head}");
+        assert!(!head.contains("A3"), "{head}");
+        assert!(tail.contains("A3"), "{tail}");
+        assert!(tail.contains("A4"), "{tail}");
+        assert!(tail.contains("B1"), "{tail}");
+        assert!(tail.contains("Evidence"), "{tail}");
+        // The merged cell's own text is painted once, where the merge
+        // starts: the continuation on the next page carries no text.
+        let all: String = lay.pages.iter().map(page_text).collect();
+        assert_eq!(all.matches("LESSON DELIVERY").count(), 1, "{all}");
+        // The merged region closes at the page foot ... The cell's own
+        // shading and its line's are both painted; the region's box is
+        // the one that reaches the foot.
+        let first = merged_fill(&lay.pages[0]);
+        let region = first.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        assert!(
+            (region.1 - lay.body_floor).abs() < 0.5,
+            "the merged region closes at the page foot: {first:?}",
+        );
+        // ... and continues on the next page over the rows left in it.
         assert_eq!(
-            work.len(),
-            3,
-            "a row that only continues a merge stays whole"
+            merged_fill(&lay.pages[1]).len(),
+            1,
+            "the merged region continues on the next page"
+        );
+    }
+
+    #[test]
+    fn a_cut_continuation_row_carries_the_merged_column_on_its_tail() {
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = continued_merge_fixture()
+        else {
+            unreachable!()
+        };
+        let col_w = resolved_col_widths(&fonts, &cols, &rows, &geom, 252.0);
+        let heights = table_row_heights(&fonts, &rows, &col_w, &geom);
+        let mut work = vec![
+            (RowSrc::Orig(&rows[0]), heights[0], false, 0.0),
+            (RowSrc::Orig(&rows[1]), heights[1], false, 0.0),
+            (RowSrc::Orig(&rows[2]), heights[2], false, 0.0),
+        ];
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 62.0;
+        lay.split_work_row(&mut work, 1, &col_w, &geom);
+        assert_eq!(work.len(), 4, "the row that continues the merge is cut");
+        assert!(matches!(work[1].0, RowSrc::Head(_)));
+        assert!(matches!(work[2].0, RowSrc::Owned(_)));
+        // The tail carries the merged column as an empty cell over the
+        // rows that are left in the merge.
+        let tail = work[2].0.cells();
+        assert_eq!(tail.len(), 2, "the tail carries the merged column");
+        assert_eq!(tail[0].col, 0);
+        assert_eq!(tail[0].rowspan, 2, "the merge continues over the row below");
+        assert!(
+            tail[0].paras.is_empty(),
+            "the merged cell's text is not painted twice"
+        );
+        // The merged cell's own span grows with the cut: both parts of
+        // the cut row are in the merge.
+        assert_eq!(
+            work[0].0.cells()[0].rowspan,
+            4,
+            "the merge spans both parts of the cut row"
         );
     }
 
