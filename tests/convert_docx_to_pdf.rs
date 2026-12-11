@@ -54948,3 +54948,306 @@ fn a_header_change_bar_runs_through_a_trailing_empty_paragraphs_space_after() {
         "the bar ends below the empty line's box: {y}"
     );
 }
+
+/// Word 16 probe sb24 (PyMuPDF, 2026-12-11): a revised paragraph with a
+/// 24pt space before, under a plain paragraph with a 10pt space after,
+/// draws its change bar from 694.56 - the plain paragraph's line box
+/// bottom (704.56) less its own 10pt space after - down to 655.2, the
+/// revised paragraph's line box (680.56 to 665.12) less its own 10pt
+/// space after. Ours started at the text (680.56): the bar skipped the
+/// space before (issue #424).
+#[test]
+fn a_revised_paragraphs_change_bar_runs_through_its_space_before() {
+    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (x, y, w, h) = bars[0];
+    assert!(
+        (x - 36.0).abs() < 0.1,
+        "the bar stands left of the margin: {x}"
+    );
+    assert!(
+        (w - 0.72).abs() < 0.02,
+        "the bar keeps Word's 0.72pt width: {w}"
+    );
+    assert!(
+        (y - 655.2).abs() < 0.5,
+        "the bar ends 10pt below the revised line's box: {y}"
+    );
+    assert!(
+        (y + h - 694.56).abs() < 0.5,
+        "the bar starts where the plain paragraph's own space after ends: {}",
+        y + h
+    );
+}
+
+/// Word 16 probe sb12 (PyMuPDF, 2026-12-11): the same pair with a 12pt
+/// space before draws the bar from 694.56 down to 667.2. The space
+/// before is 12pt, the plain paragraph's own space after 10pt: the bar
+/// covers the 2pt the space before is in excess of it, and no more.
+#[test]
+fn a_change_bar_covers_the_space_before_past_the_paragraph_above() {
+    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="240"/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (y - 667.2).abs() < 0.5,
+        "the bar ends 10pt below the revised line's box: {y}"
+    );
+    assert!(
+        (y + h - 694.56).abs() < 0.5,
+        "the bar starts where the plain paragraph's own space after ends: {}",
+        y + h
+    );
+}
+
+/// The guard: a revised paragraph with no space before keeps its bar at
+/// its text (Word 16 probe sb0, PyMuPDF, 2026-12-11: 669.12 to 694.56).
+#[test]
+fn a_revised_paragraph_without_a_space_before_keeps_its_bar_at_its_text() {
+    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:ins w:id="1" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (y - 669.12).abs() < 0.5,
+        "the bar ends 10pt below the revised line's box: {y}"
+    );
+    assert!(
+        (y + h - 694.56).abs() < 0.5,
+        "the bar starts at the revised line's box: {}",
+        y + h
+    );
+}
+
+/// Word 16 probe sb2rev (PyMuPDF, 2026-12-11): two revised paragraphs,
+/// the second with a 24pt space before, draw one bar from 655.2 to 720.
+/// Ours drew two: the first paragraph's bar ended at its own space after
+/// and the second's began at its text, leaving the space between them
+/// bare.
+#[test]
+fn two_revised_paragraphs_draw_one_change_bar() {
+    let body = r#"<w:p><w:ins w:id="1" w:author="A"><w:r><w:t>First</w:t></w:r></w:ins></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>Second</w:t></w:r></w:ins></w:p>"#;
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the revised paragraphs");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar for both: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (y - 655.2).abs() < 0.5,
+        "the bar ends 10pt below the last line's box: {y}"
+    );
+    assert!(
+        (y + h - 720.0).abs() < 0.5,
+        "the bar starts at the first paragraph's text: {}",
+        y + h
+    );
+}
+
+/// The real shape of issue #424: an inserted Heading1 (24pt space before,
+/// none after) under a one-cell table whose paragraph is inserted. Word
+/// 16 probe sb_table (PyMuPDF, 2026-12-11) draws one bar from 648 to
+/// 720: the heading's bar starts at the table's bottom, so the table's
+/// own bar and the heading's are one.
+#[test]
+fn a_change_bar_runs_through_the_space_before_after_a_table() {
+    let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableNormal"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9360" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:rPr><w:ins w:id="1" w:author="A" w:date="2026-12-11T00:00:00Z"/></w:rPr></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>TBL</w:t></w:r></w:ins></w:p></w:tc></w:tr></w:tbl><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:ins w:id="3" w:author="A"><w:r><w:t>HEAD</w:t></w:r></w:ins></w:p>"#;
+    let styles = format!(
+        "{DEFAULT_DOC_DEFAULTS}<w:style w:type=\"paragraph\" w:styleId=\"Heading1\">
+         <w:name w:val=\"heading 1\"/><w:basedOn w:val=\"Normal\"/>
+         <w:next w:val=\"Normal\"/><w:qFormat/>
+         <w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"480\" w:after=\"0\"/>
+         <w:outlineLvl w:val=\"0\"/></w:pPr>
+         <w:rPr><w:rFonts w:ascii=\"Calibri Light\" w:hAnsi=\"Calibri Light\"/>
+         <w:color w:val=\"2E74B5\"/><w:sz w:val=\"32\"/><w:szCs w:val=\"32\"/></w:rPr></w:style>"
+    );
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    let pdf = docx_to_pdf_with(
+        &docx_with_settings_and_styles(body, settings, &styles),
+        PdfOptions {
+            revisions: RevisionStyle::Word,
+            ..PdfOptions::default()
+        },
+    )
+    .expect("convert the inserted heading");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (y - 648.0).abs() < 0.5,
+        "the bar ends below the heading's line: {y}"
+    );
+    assert!(
+        (y + h - 720.0).abs() < 0.5,
+        "the bar starts at the table's top: {}",
+        y + h
+    );
+}
+
+/// Word 16 probe sb_sect (PyMuPDF, 2026-12-11): a revised paragraph with a
+/// 24pt space before, opening a page after a nextPage section break,
+/// draws its change bar from the top of the text area (720) down to
+/// 680.64: the space before keeps the 14pt it is in excess of the
+/// section-break paragraph's own 10pt space after, and the bar covers
+/// it. Ours started at the text (706.08).
+#[test]
+fn a_change_bar_at_the_top_of_a_page_after_a_section_break_covers_the_space_before() {
+    let sect = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
+         <w:cols w:space=\"720\"/></w:sectPr>";
+    let body = format!(
+        r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:pPr>{sect}<w:rPr><w:ins w:id="1" w:author="A" w:date="2026-12-11T00:00:00Z"/></w:rPr></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>BRK</w:t></w:r></w:ins></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="3" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>{sect}"#
+    );
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    let pdf = docx_to_pdf_with(
+        &docx_with_settings_and_styles(&body, settings, DEFAULT_DOC_DEFAULTS),
+        PdfOptions {
+            revisions: RevisionStyle::Word,
+            ..PdfOptions::default()
+        },
+    )
+    .expect("convert the section break");
+    let bars = pdf_page_bar_spans(&pdf);
+    assert_eq!(bars.len(), 2, "two pages: {bars:?}");
+    assert!(
+        (bars[0][0].0 - 669.12).abs() < 0.5,
+        "the break paragraph's bar ends below its line: {:?}",
+        bars[0]
+    );
+    let [page2] = bars[1][..] else {
+        panic!("page two bars the revised paragraph: {bars:?}");
+    };
+    assert!(
+        (page2.0 - 680.64).abs() < 0.5,
+        "the bar ends 10pt below the revised line's box: {page2:?}"
+    );
+    assert!(
+        (page2.1 - 720.0).abs() < 0.5,
+        "the bar starts at the top of the text area: {page2:?}"
+    );
+}
+
+/// Word 16 probe sb_pagebreak (PyMuPDF, 2026-12-11): a revised paragraph
+/// with a 24pt space before, opening a page after a manual page break,
+/// draws its change bar from the top of the text area (720) down to
+/// 694.56: the space before is dropped at a page top reached by a manual
+/// break, so the bar starts at the text.
+#[test]
+fn a_change_bar_at_the_top_of_a_page_after_a_page_break_starts_at_its_text() {
+    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:ins w:id="1" w:author="A"><w:r><w:br w:type="page"/></w:r></w:ins></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    let pdf = docx_to_pdf_with(
+        &docx_with_settings_and_styles(body, settings, DEFAULT_DOC_DEFAULTS),
+        PdfOptions {
+            revisions: RevisionStyle::Word,
+            ..PdfOptions::default()
+        },
+    )
+    .expect("convert the page break");
+    let bars = pdf_page_bar_spans(&pdf);
+    assert_eq!(bars.len(), 2, "two pages: {bars:?}");
+    let [page2] = bars[1][..] else {
+        panic!("page two bars the revised paragraph: {bars:?}");
+    };
+    assert!(
+        (page2.0 - 694.56).abs() < 0.5,
+        "the bar ends 10pt below the revised line's box: {page2:?}"
+    );
+    assert!(
+        (page2.1 - 720.0).abs() < 0.5,
+        "the bar starts at the top of the text area: {page2:?}"
+    );
+}
+
+/// Word 16 probe sb_start (PyMuPDF, 2026-12-11): a revised paragraph with
+/// a 24pt space before, opening the document, draws its change bar from
+/// the top of the text area (720) down to 670.56: the space before is
+/// kept whole at the document's start, and the bar covers it.
+#[test]
+fn a_change_bar_at_the_start_of_the_document_covers_the_space_before() {
+    let body = r#"<w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (y - 670.56).abs() < 0.5,
+        "the bar ends 10pt below the revised line's box: {y}"
+    );
+    assert!(
+        (y + h - 720.0).abs() < 0.5,
+        "the bar starts at the top of the text area: {}",
+        y + h
+    );
+}
+
+/// Word 16 probe sb_ctx (PyMuPDF, 2026-12-11): two revised paragraphs of
+/// one style with contextualSpacing draw one bar from 679.2 to 720: the
+/// space before is dropped between them, so the second paragraph's bar
+/// starts where the first one's text ends.
+#[test]
+fn two_revised_paragraphs_with_contextual_spacing_draw_one_change_bar() {
+    let body = r#"<w:p><w:pPr><w:contextualSpacing/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>First</w:t></w:r></w:ins></w:p><w:p><w:pPr><w:contextualSpacing/><w:spacing w:before="480"/></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>Second</w:t></w:r></w:ins></w:p>"#;
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the revised paragraphs");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar for both: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (y - 679.2).abs() < 0.5,
+        "the bar ends 10pt below the last line's box: {y}"
+    );
+    assert!(
+        (y + h - 720.0).abs() < 0.5,
+        "the bar starts at the first paragraph's text: {}",
+        y + h
+    );
+}
+
+/// Word 16 probe sb_sum (PyMuPDF, 2026-12-11): with
+/// `doNotUseHTMLParagraphAutoSpacing` the gap between two paragraphs is
+/// the first's space after plus the second's space before, and the bar
+/// still starts where the first paragraph's own space after ends
+/// (694.56), not at the second paragraph's text.
+///
+/// Only the bar's top is locked: our layout sums the two spaces where
+/// Word takes the larger of them in this document (a spacing difference
+/// of its own, reported with #424), so the bar's foot sits lower here
+/// than in Word's.
+#[test]
+fn a_change_bar_runs_through_the_space_before_with_summed_paragraph_spacing() {
+    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
+    let settings = "<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>\
+         <w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    let pdf = docx_to_pdf(&minimal_docx_with_settings(body, settings))
+        .expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(y < 660.0, "the bar covers the revised line's box: {y}");
+    assert!(
+        (y + h - 694.56).abs() < 0.5,
+        "the bar starts where the plain paragraph's own space after ends: {}",
+        y + h
+    );
+}
+
+/// The guard: an unrevised paragraph draws no change bar, whatever its
+/// space before (Word 16 probe sb_plain, PyMuPDF, 2026-12-11).
+#[test]
+fn an_unrevised_paragraph_draws_no_change_bar() {
+    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:r><w:t>Plain2</w:t></w:r></w:p>"#;
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the plain paragraphs");
+    assert!(
+        change_bars(&pdf).is_empty(),
+        "no change bar: {:?}",
+        change_bars(&pdf)
+    );
+}

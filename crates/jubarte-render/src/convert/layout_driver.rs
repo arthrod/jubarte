@@ -115,16 +115,26 @@ pub(super) fn layout_with_facts(
                     lay.para_fold_share =
                         before_past(lay.para_before, prev.after, style.sum_spacing);
                     style.before = 0.0;
-                } else if i > 1
-                    && matches!(blocks[i - 1], Block::ColumnBreak)
-                    && let Some(prev) = block_para_style(&blocks[i - 2])
-                {
-                    // Across a column break the space before still collapses
-                    // with the paragraph above's after: the new column gets
-                    // only its excess (live Word: a before=24 break mark
-                    // under an after=10 paragraph opens column two 14pt
-                    // down).
-                    style.before = before_past(style.before, prev.after, style.sum_spacing);
+                    // The space before is folded into the paragraph above's
+                    // space after: the change bar starts where that after
+                    // ends (Word 16, #424), the y the paragraph above
+                    // recorded.
+                } else {
+                    // The paragraph applies its own space before, so its
+                    // change bar starts where that space starts (Word 16,
+                    // #424).
+                    lay.rev_gap_top = None;
+                    if i > 1
+                        && matches!(blocks[i - 1], Block::ColumnBreak)
+                        && let Some(prev) = block_para_style(&blocks[i - 2])
+                    {
+                        // Across a column break the space before still collapses
+                        // with the paragraph above's after: the new column gets
+                        // only its excess (live Word: a before=24 break mark
+                        // under an after=10 paragraph opens column two 14pt
+                        // down).
+                        style.before = before_past(style.before, prev.after, style.sum_spacing);
+                    }
                 }
                 if style.keep_next && i >= lay.keep_chain_until {
                     let pitch = lay.page.grid_pitch;
@@ -673,6 +683,9 @@ pub(super) fn layout_with_facts(
                     // ITT-neg RL mean −0.008 (7 drops / 4 gains,
                     // verdana_italic −1.44). KEEP-only forbids the RL
                     // drop. Do not retry.
+                    // The next paragraph's space before starts where this
+                    // paragraph's own space after ends (Word 16, #424).
+                    lay.rev_gap_top = Some((lay.pages.len(), lay.y - lay.rev_bar_after));
                     lay.y -= style.after;
                 }
                 let label = lay.chap_page_label();
