@@ -345,7 +345,9 @@ pub(super) fn is_wrap_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
 }
 
-fn ws_tokens(s: &str) -> Vec<&str> {
+/// The run's text in its wrap tokens, each with its place in the
+/// text in bytes.
+fn ws_tokens(s: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut prev: Option<bool> = None;
@@ -354,13 +356,13 @@ fn ws_tokens(s: &str) -> Vec<&str> {
         if let Some(p) = prev
             && p != sp
         {
-            out.push(&s[start..i]);
+            out.push((start, &s[start..i]));
             start = i;
         }
         prev = Some(sp);
     }
     if start < s.len() {
-        out.push(&s[start..]);
+        out.push((start, &s[start..]));
     }
     out
 }
@@ -969,8 +971,11 @@ pub(super) fn wrap_runs_segment(
             open = false;
             continue;
         }
-        let run_face = fonts.get(ink_face(fonts, &run.style, &run.text));
-        for tok in ws_tokens(&run.text) {
+        // The faces the run's text paints in: a token is measured in
+        // the face that paints it (#382).
+        let run_faces = ink_pieces(fonts, &run.style, &run.text);
+        let base = run.text.as_ptr() as usize;
+        for (_at, tok) in ws_tokens(&run.text) {
             let url = url_wrap_pieces(tok);
             let pieces: Vec<&str> = if url.len() > 1 {
                 url
@@ -983,7 +988,6 @@ pub(super) fn wrap_runs_segment(
                 let w = if tok.contains('\t') {
                     0.0
                 } else {
-                    let face = run_face;
                     let size = run.style.layout_size();
                     // w:spacing tracking widens every letter, as painted
                     // (00080142's +0.35pt Arial packed too many words).
@@ -991,7 +995,16 @@ pub(super) fn wrap_runs_segment(
                         (run.style.fixed_advance * run.style.hscale() + run.style.track)
                             * tok.chars().count() as f32
                     } else {
-                        face.width_pt_kern(tok, size, run.style.kerns_at(size)) * run.style.hscale()
+                        // The token's place in the run's text, in bytes.
+                        let at = tok.as_ptr() as usize - base;
+                        width_in_pieces(
+                            fonts,
+                            &run_faces,
+                            at,
+                            tok.len(),
+                            size,
+                            run.style.kerns_at(size),
+                        ) * run.style.hscale()
                             + run.style.track * tok.chars().count() as f32
                     }
                 };
