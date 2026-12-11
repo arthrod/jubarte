@@ -600,6 +600,7 @@ pub(super) fn frame_box(
             dist_t: v_space,
             dist_b: v_space,
             effect_b: 0.0,
+            effect_r: 0.0,
             h_rel: match h_anchor {
                 "margin" => RelFrame::Margin,
                 "text" => RelFrame::Column,

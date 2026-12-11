@@ -824,6 +824,7 @@ pub(super) fn chrome_part_xml(
                             dist_t: 0.0,
                             dist_b: 0.0,
                             effect_b: 0.0,
+                            effect_r: 0.0,
                             h_rel: RelFrame::Page,
                             v_rel: RelFrame::Page,
                             v_off: None,

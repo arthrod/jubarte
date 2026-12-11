@@ -1086,6 +1086,23 @@ pub(super) fn drawing_has_blip(dom: &Dom, drawing: NodeId) -> bool {
         .any(|b| !nested_in_text(dom, b, drawing))
 }
 
+/// Whether an anchor is laid out in the table cell it sits in: Word
+/// measures such an anchor's frames from that cell (`wp:anchor/@
+/// layoutInCell`, on unless it says `0`). A text box's own content is its
+/// own layout, whatever cell holds the box.
+fn anchor_in_cell(dom: &Dom, anchor: Option<NodeId>) -> bool {
+    let Some(anchor) = anchor else {
+        return false;
+    };
+    if attr_any(dom, anchor, "layoutInCell")
+        .is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"))
+    {
+        return false;
+    }
+    !dom.ancestors(anchor, Some(&W::tc())).is_empty()
+        && dom.ancestors(anchor, Some(&W::txbx_content())).is_empty()
+}
+
 pub(super) fn drawing_slot(dom: &Dom, drawing: NodeId) -> ImageSlot {
     if first_named_any(dom, drawing, "anchor").is_none() {
         return ImageSlot::Flow;
@@ -1140,21 +1157,31 @@ pub(super) fn drawing_slot(dom: &Dom, drawing: NodeId) -> ImageSlot {
             .map(|emu| emu / 12700.0)
             .unwrap_or(0.0)
     };
+    // An anchor laid out in a table cell (`wp:anchor/@layoutInCell`,
+    // on by default) measures its frames from that cell, not from the
+    // page (Word 16 probes, PR #415): the page frame is the cell's own
+    // box, the margin and column frames its text area, and the vertical
+    // frames the cell's content top (its paragraph's top).
+    let in_cell = anchor_in_cell(dom, anchor);
+    let cell_h = in_cell && h_from == "page";
+    let cell_v = in_cell && matches!(v_from, "page" | "margin");
     ImageSlot::Float {
         align,
         // The leftMargin / insideMargin and topMargin frames start at the
         // page edge (000ebd12's header logo: leftMargin 447.95pt).
-        page_x: matches!(h_from, "page" | "leftMargin" | "insideMargin")
+        page_x: (!cell_h && matches!(h_from, "page" | "leftMargin" | "insideMargin"))
             .then(|| pos_offset_pt(dom, ph))
             .flatten(),
-        page_y: matches!(v_from, "page" | "topMargin")
+        page_y: (!cell_v && matches!(v_from, "page" | "topMargin"))
             .then(|| pos_offset_pt(dom, pv))
             .flatten(),
-        col_x: matches!(h_from, "column" | "margin" | "character")
+        col_x: (cell_h || matches!(h_from, "column" | "margin" | "character"))
             .then(|| pos_offset_pt(dom, ph))
             .flatten(),
         col_in_column: h_from == "column",
-        para_y: matches!(v_from, "paragraph" | "line")
+        // In a cell the page and margin frames are the cell's content
+        // top, so the offset is the cell's paragraph's drop.
+        para_y: (cell_v || matches!(v_from, "paragraph" | "line"))
             .then(|| pos_offset_pt(dom, pv))
             .flatten(),
         pct_x: ph.and_then(|n| parse_pct_offset(dom, n, "pctPosHOffset")),
@@ -1171,18 +1198,23 @@ pub(super) fn drawing_slot(dom: &Dom, drawing: NodeId) -> ImageSlot {
         dist_t: emu_pt("distT") + effect_pt("t"),
         dist_b: emu_pt("distB") + effect_pt("b"),
         effect_b: effect_pt("b"),
+        effect_r: effect_pt("r"),
         // A missing positionH/V keeps the old margin frame.
         h_rel: if h_from.is_empty() {
             RelFrame::Margin
+        } else if cell_h {
+            RelFrame::Cell
         } else {
             rel_from_h(h_from)
         },
         v_rel: if v_from.is_empty() {
             RelFrame::Margin
+        } else if cell_v {
+            RelFrame::Cell
         } else {
             rel_from_v(v_from)
         },
-        v_off: rel_is_margin_frame(rel_from_v(v_from))
+        v_off: (!cell_v && rel_is_margin_frame(rel_from_v(v_from)))
             .then(|| pos_offset_pt(dom, pv))
             .flatten(),
     }
@@ -1528,6 +1560,7 @@ fn vml_shape_slot(dom: &Dom, shape: NodeId) -> Option<ImageSlot> {
             dist_t: vml_style_pt(style, "mso-wrap-distance-top").unwrap_or(0.0),
             dist_b: vml_style_pt(style, "mso-wrap-distance-bottom").unwrap_or(0.0),
             effect_b: 0.0,
+            effect_r: 0.0,
             h_rel: match h_rel.as_str() {
                 "page" => RelFrame::Page,
                 "margin" => RelFrame::Margin,
