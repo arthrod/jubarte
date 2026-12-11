@@ -742,6 +742,9 @@ fn with_layout<T>(
         }
     }
     font::add_installed_faces(&mut embedded, &table, &family_names, &run_faces, has_cjk);
+    if has_math {
+        font::add_math_fallback(&mut embedded);
+    }
     if has_cjk {
         font::add_cjk_fallbacks(&mut embedded);
     }

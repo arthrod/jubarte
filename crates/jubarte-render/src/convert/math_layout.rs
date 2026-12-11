@@ -1333,13 +1333,13 @@ mod tests {
         );
         assert!(a.y < x.y, "the lower limit is not below the operand: {b:?}");
         // And they do not overlap it: the limits clear its ink.
-        let (btop, bbot) = span(&font, bb);
+        let (_, bbot) = span(&font, bb);
         let (xtop, xbot) = span(&font, x);
         assert!(
             bbot > xtop,
             "the upper limit is not clear of the operand: {b:?}"
         );
-        let (atop, abot) = span(&font, a);
+        let (_, abot) = span(&font, a);
         assert!(
             abot < xbot,
             "the lower limit is not clear of the operand: {b:?}"

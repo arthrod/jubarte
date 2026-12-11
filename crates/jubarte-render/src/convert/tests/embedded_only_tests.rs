@@ -913,8 +913,8 @@ fn a_space_the_export_declares_no_width_for_is_the_familys_own() {
 /// both have: the face that sizes the line is the family's own, as it is
 /// on a machine that has the font, in the body and in a cell.
 fn emoji_lines_paragraph() -> String {
-    format!(
-        r#"<w:p><w:r><w:t>New special containers</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>Nine products are special containers.</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe UI Emoji" w:hAnsi="Segoe UI Emoji" w:cs="Segoe UI Emoji"/></w:rPr><w:t>♥</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>DND list additions</w:t></w:r></w:p>"#
+    String::from(
+        r#"<w:p><w:r><w:t>New special containers</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>Nine products are special containers.</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe UI Emoji" w:hAnsi="Segoe UI Emoji" w:cs="Segoe UI Emoji"/></w:rPr><w:t>♥</w:t></w:r><w:r><w:br/></w:r><w:r><w:t>DND list additions</w:t></w:r></w:p>"#,
     )
 }
 
@@ -975,4 +975,64 @@ fn a_symbol_the_embedded_face_lacks_paints_in_the_sans_fallback() {
         names.iter().any(|n| n.ends_with("Sans-Bold")),
         "the bold Sans fallback paints the ballot box; fonts={names:?}"
     );
+}
+
+/// The BaseFont names a PDF embeds.
+fn base_fonts(pdf: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(pdf)
+        .split("/BaseFont /")
+        .skip(1)
+        .filter_map(|s| s.split(|c: char| c.is_whitespace() || c == '/').next())
+        .map(str::to_string)
+        .collect()
+}
+
+const M: &str = "http://schemas.openxmlformats.org/officeDocument/2006/math";
+
+#[test]
+fn an_equation_without_cambria_math_paints_in_the_embedded_math_face() {
+    // #387: the npm package has no Cambria Math. Its equations were set in
+    // a serif stand-in with no MATH table: nothing stretched and the n-ary
+    // union of d6bd58bac2 painted nothing. Jubarte Math (STIX Two Math)
+    // stands in.
+    let body = format!(
+        r#"<w:p><m:oMathPara xmlns:m="{M}"><m:oMath><m:r><m:t>a+b</m:t></m:r></m:oMath></m:oMathPara></w:p>"#
+    );
+    let docx = normal_style_docx(&body, "Calibri", 22);
+    let pdf = embedded_fonts_only(|| docx_to_pdf(&docx)).expect("equation converts");
+    let names = base_fonts(&pdf);
+    assert!(
+        names.iter().any(|n| n.contains("JubarteMath")),
+        "the equation paints in the embedded Jubarte Math; fonts={names:?}"
+    );
+}
+
+#[test]
+fn the_math_stand_in_has_a_math_table_and_the_nary_union() {
+    // The face an equation resolves for Cambria Math, when the machine
+    // has none, lays out on its own MATH constants and draws U+22C3.
+    embedded_fonts_only(|| {
+        let mut embedded = font::EmbeddedFonts::new();
+        font::add_math_fallback(&mut embedded);
+        let fonts = Fonts::for_document(&embedded);
+        let face = fonts.get(fonts.resolve("Cambria Math", false, false));
+        assert_ne!(face.glyph('\u{22C3}'), 0, "the n-ary union has a glyph");
+        assert!(
+            math_font::MathFont::from_bytes(face.bytes()).is_some(),
+            "the stand-in carries a MATH table"
+        );
+    });
+}
+
+#[test]
+fn a_machines_cambria_math_is_not_replaced_by_the_stand_in() {
+    let mut embedded = font::EmbeddedFonts::new();
+    let own: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"machine face"[..]);
+    embedded.insert(("cambria math".to_string(), false, false), own.clone());
+    font::add_math_fallback(&mut embedded);
+    assert_eq!(embedded.len(), 1);
+    assert!(std::sync::Arc::ptr_eq(
+        &embedded[&("cambria math".to_string(), false, false)],
+        &own
+    ));
 }
