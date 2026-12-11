@@ -7868,7 +7868,11 @@ impl<'a> Layout<'a> {
             if notes_h > 0.0 && !self.at_page_top {
                 let floor = self.chrome_floor() + self.footnote_block_h() + notes_h;
                 let cells = work[ri].0.cells();
-                let rules = row_top_rule(cells, geom, ri) + split_bottom_rule(cells, geom);
+                // The rule measured here is the one of the row this entry
+                // came from, not of the work slot it sits in: an earlier
+                // cut shifts the slots.
+                let orig = Self::orig_row_index(&work, ri);
+                let rules = row_top_rule(cells, geom, orig) + split_bottom_rule(cells, geom);
                 let moves = self.y - work[ri].1 < floor
                     && (work[ri].2
                         || self
@@ -7921,7 +7925,12 @@ impl<'a> Layout<'a> {
             for ri in paint {
                 let row = work[ri].0.cells();
                 let rh = work[ri].1;
-                let rule = row_top_rule(row, geom, ri);
+                // The rule the row's content stands below is the one of
+                // the row this entry came from, not of the work slot it
+                // sits in: an earlier cut shifts the slots, and a row
+                // that reads its neighbour's rule draws its neighbour's
+                // top rule under its text (#366).
+                let rule = row_top_rule(row, geom, Self::orig_row_index(&work, ri));
                 self.at_page_top = false;
                 self.y -= rh;
                 let y_top = self.y + rh;

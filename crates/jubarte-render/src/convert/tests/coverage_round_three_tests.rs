@@ -2225,6 +2225,176 @@ mod coverage_round_five_tests {
             assert_eq!(para.runs.len(), if source == "\n" { 0 } else { 1 });
         }
     }
+
+    /// A table whose rows restate different bottom borders: the rule
+    /// above a row is the widest bottom border the row above restates
+    /// (0.5pt, 3pt and 6pt here), so every row carries a different top
+    /// rule. The first row is tall enough to be cut at the page end,
+    /// which shifts the work slots of the rows after it.
+    fn rules_after_cut_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+        let cell = |paras: &str, sz: Option<u32>| -> String {
+            let borders = sz.map_or(String::new(), |sz| {
+                format!(r#"<w:tcBorders><w:bottom w:val="single" w:sz="{sz}"/></w:tcBorders>"#)
+            });
+            format!(r#"<w:tc><w:tcPr>{borders}</w:tcPr>{paras}</w:tc>"#)
+        };
+        let tall: String = (0..8)
+            .map(|i| format!(r#"<w:p>{line}<w:r><w:t>T{i}</w:t></w:r></w:p>"#))
+            .collect();
+        let one = |label: &str| format!(r#"<w:p>{line}<w:r><w:t>{label}</w:t></w:r></w:p>"#);
+        let exact = r#"<w:trPr><w:trHeight w:val="800" w:hRule="exact"/></w:trPr>"#;
+        let rows = format!(
+            r#"<w:tr>{0}</w:tr><w:tr>{1}{2}</w:tr><w:tr>{1}{3}</w:tr><w:tr>{1}{4}</w:tr>"#,
+            cell(&tall, Some(4)),
+            exact,
+            cell(&one("A"), Some(24)),
+            cell(&one("B"), Some(48)),
+            cell(&one("C"), None),
+        );
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/></w:tblGrid>{rows}</w:tbl>"#
+            ),
+            &sheet(),
+        )
+    }
+
+    /// A table cut at the page end: the rows after the cut sit in work
+    /// slots the cut shifted, and each of them draws the rule of its
+    /// own row under its text, not the rule of the slot it sits in
+    /// (#366).
+    #[test]
+    fn a_table_after_a_cut_row_paints_each_row_its_own_top_rule() {
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = rules_after_cut_fixture()
+        else {
+            unreachable!()
+        };
+        // The rows tell themselves apart: the rule above a row is the
+        // bottom border the row above restates.
+        assert_eq!(geom.bottom_above, vec![0.0, 0.5, 3.0, 6.0]);
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        // Word's page: 49pt of room left above the bottom margin.
+        lay.y = lay.body_floor + 49.0;
+        lay.at_page_top = false;
+        lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
+        assert_eq!(lay.pages.len(), 2, "the tall row breaks at the page end");
+        let page_of = |label: &str| -> usize {
+            lay.pages
+                .iter()
+                .position(|p| {
+                    p.ops
+                        .iter()
+                        .any(|op| matches!(op, Op::Text { text, .. } if text.as_str() == label))
+                })
+                .unwrap_or_else(|| panic!("{label} is not painted: {:?}", contents(&lay.pages)))
+        };
+        let y_of = |label: &str| -> f32 {
+            lay.pages
+                .iter()
+                .flat_map(|p| &p.ops)
+                .find_map(|op| match op {
+                    Op::Text { text, y, .. } if text.as_str() == label => Some(*y),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label} is not painted"))
+        };
+        assert_eq!(
+            page_of("A"),
+            page_of("C"),
+            "the rows after the cut share the page"
+        );
+        // A row's text stands its own top rule below the row's edge, and
+        // the rows are 40pt tall: the text of a row sits one row's
+        // height below the row above it, less its own rule and plus the
+        // rule the row above it carries.
+        const RULE: [f32; 3] = [0.5, 3.0, 6.0];
+        const H: f32 = 40.0;
+        let (r1, r2, r3) = (y_of("A"), y_of("B"), y_of("C"));
+        close(r1 - r2, H - RULE[0] + RULE[1]);
+        close(r2 - r3, H - RULE[1] + RULE[2]);
+    }
+
+    /// A table whose first row is cut at the page end, with the row
+    /// after it citing a footnote: the note raises the floor, and the
+    /// row's own rule decides whether the row splits above it or moves
+    /// to the next page whole.
+    fn footnote_after_cut_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="200" w:lineRule="exact"/></w:pPr>"#;
+        let cell = |paras: &str, sz: Option<u32>| -> String {
+            let borders = sz.map_or(String::new(), |sz| {
+                format!(r#"<w:tcBorders><w:bottom w:val="single" w:sz="{sz}"/></w:tcBorders>"#)
+            });
+            format!(r#"<w:tc><w:tcPr>{borders}</w:tcPr>{paras}</w:tc>"#)
+        };
+        let one = |label: &str| format!(r#"<w:p>{line}<w:r><w:t>{label}</w:t></w:r></w:p>"#);
+        let tall: String = (0..24)
+            .map(|i| format!(r#"<w:p>{line}<w:r><w:t>T{i}</w:t></w:r></w:p>"#))
+            .collect();
+        let noted: String = ["A", "B", "C", "D"].iter().map(|l| one(l)).collect();
+        let rows = format!(
+            r#"<w:tr>{0}</w:tr><w:tr>{1}</w:tr><w:tr>{2}</w:tr>"#,
+            cell(&tall, Some(4)),
+            cell(&noted, Some(96)),
+            cell(&one("E"), None),
+        );
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/></w:tblGrid>{rows}</w:tbl>"#
+            ),
+            &sheet(),
+        )
+    }
+
+    /// A row that cites a footnote after a cut: the rule the move
+    /// decision measures is the one of the row itself, not of the work
+    /// slot the cut shifted it into (#366).
+    #[test]
+    fn a_row_with_a_footnote_after_a_cut_measures_its_own_rule() {
+        let fonts = fonts();
+        let Block::Table {
+            cols,
+            mut rows,
+            geom,
+            ..
+        } = footnote_after_cut_fixture()
+        else {
+            unreachable!()
+        };
+        // The rows tell themselves apart: the row before the one that
+        // cites the note restates a 0.5pt rule, and the row that cites
+        // it a 12pt one.
+        assert_eq!(geom.bottom_above, vec![0.0, 0.5, 12.0]);
+        // The row's first paragraph cites the note.
+        rows[1][0].paras[0].runs[0].footnote_id = Some("1".into());
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        // Word's page: 49pt of room left above the bottom margin.
+        lay.y = lay.body_floor + 49.0;
+        lay.at_page_top = false;
+        lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
+        let page_of = |label: &str| -> usize {
+            lay.pages
+                .iter()
+                .position(|p| {
+                    p.ops
+                        .iter()
+                        .any(|op| matches!(op, Op::Text { text, .. } if text.as_str() == label))
+                })
+                .unwrap_or_else(|| panic!("{label} is not painted"))
+        };
+        // The note raises the floor under the row, and the row splits
+        // above it: its first paragraph stays on the page the cut left
+        // it on, and the rest carries on to the next.
+        assert_eq!(
+            page_of("A"),
+            1,
+            "the row's first paragraph stays on the page the cut left it on"
+        );
+        assert_eq!(page_of("B"), 2, "the rest of the row carries on");
+    }
 }
 
 // Nested to reuse round three's bundled fonts and in-memory DOM fixtures.
