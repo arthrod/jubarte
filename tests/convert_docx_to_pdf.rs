@@ -53045,3 +53045,215 @@ fn a_line_of_only_a_zero_width_non_joiner_keeps_its_own_height() {
         "a line of only a ZWNJ keeps its own height: tall={y_tall} short={y_short}"
     );
 }
+// ---------------------------------------------------------------------------
+// #393: Word's FootnoteText on a tracked page.
+//
+// The style holds a w:pPrChange and a w:rPrChange, Normal holds
+// after=180 line=264, and the note's content sits inside a w:ins.
+// Word lays the note out with the style: the number hangs at the margin,
+// the tab after it lands on the hanging indent's stop (567 twips), and the
+// lines are single 8pt lines.
+fn tracked_footnote_docx(extras: bool) -> Vec<u8> {
+    let changes = if extras {
+        r#"<w:pPrChange w:id="19" w:author="Comparison" w:date="2026-09-25T20:03:00Z"><w:pPr><w:spacing w:after="180" w:line="264" w:lineRule="auto"/><w:ind w:left="567" w:hanging="567"/></w:pPr></w:pPrChange>"#
+    } else {
+        ""
+    };
+    let rpr_change = if extras {
+        r#"<w:rPrChange w:id="19" w:author="Comparison" w:date="2026-09-25T20:03:00Z"><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="16"/></w:rPr></w:rPrChange>"#
+    } else {
+        ""
+    };
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+ <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>
+  <w:pPr><w:spacing w:after="180" w:line="264" w:lineRule="auto"/></w:pPr>
+  <w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:sz w:val="24"/></w:rPr></w:style>
+ <w:style w:type="paragraph" w:styleId="FootnoteText"><w:name w:val="footnote text"/><w:basedOn w:val="Normal"/>
+  <w:pPr><w:tabs><w:tab w:val="clear" w:pos="850"/><w:tab w:val="left" w:pos="851"/></w:tabs>
+   <w:spacing w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="567" w:hanging="567"/>{changes}
+  </w:pPr>
+  <w:rPr><w:sz w:val="16"/>{rpr_change}</w:rPr></w:style>
+ <w:style w:type="character" w:styleId="FootnoteReference"><w:name w:val="footnote reference"/>
+  <w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:b/><w:sz w:val="20"/><w:vertAlign w:val="superscript"/></w:rPr></w:style>
+</w:styles>"#
+    );
+    // The body: a plain 8pt Arial line (single spaced) is the measurer of
+    // an 8pt line, and the note's reference.
+    let body = r#"<w:p><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:sz w:val="16"/></w:rPr><w:t>Alpha Bravo Charlie Delta Echo Foxtrot Golf Hotel India Juliet Kilo Lima Mike November Oscar Papa Quebec Romeo Sierra Tango Uniform Victor Whiskey Xray Yankee Zulu</w:t></w:r></w:p><w:p><w:r><w:t>Body</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r></w:p><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#;
+    let text = "No 1954 Act exclusion wording is included. Although technically this would be required to achieve 1954 Act exclusion of the new lease and new leases under these clauses are so rare that the cost of allowing for 1954 Act-exclusion is likely to outweigh the benefit. The Landlord can therefore choose between the grant of a lease within the 1954 Act and the payment of a lump sum.";
+    let runs = format!(
+        r#"<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:t xml:space="preserve"> </w:t></w:r><w:r><w:tab/><w:t>{text}</w:t></w:r>"#
+    );
+    let runs = if extras {
+        format!(
+            r#"<w:ins w:id="796" w:author="Comparison" w:date="2026-09-25T20:03:00Z">{runs}</w:ins>"#
+        )
+    } else {
+        runs
+    };
+    let notes = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:footnotes xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+ <w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>
+ <w:footnote w:id="1"><w:p><w:pPr><w:pStyle w:val="FootnoteText"/></w:pPr>{runs}</w:p></w:footnote>
+</w:footnotes>"#
+    );
+    hf_docx(
+        body,
+        &[
+            ("rIdStyles", "styles", "styles.xml"),
+            ("rIdFootnotes", "footnotes", "footnotes.xml"),
+        ],
+        &[("word/styles.xml", styles), ("word/footnotes.xml", notes)],
+    )
+}
+
+/// Every text line's origin in the PDF: the size it paints at and the
+/// point the line starts at. The glyphs of a line share its y, so the line
+/// starts at the leftmost of them.
+fn pdf_line_origins(pdf: &[u8]) -> Vec<(f32, f32, f32)> {
+    let mut glyphs: Vec<(f32, f32, f32)> = Vec::new();
+    for stream in pdf_content_streams(pdf) {
+        for line in stream.lines() {
+            if !line.contains(") Tj") && !line.contains("] TJ") {
+                continue;
+            }
+            let size = line
+                .find(" Tf")
+                .and_then(|i| {
+                    line[..i]
+                        .split_whitespace()
+                        .last()
+                        .and_then(|v| v.parse::<f32>().ok())
+                })
+                .unwrap_or(0.0);
+            let (x, y) = if let Some(cm) = line.find(" cm ") {
+                // A snapped glyph: q 0.24 0 0 0.24 x y cm.
+                let before = line[..cm].trim_end();
+                let mut nums = before.split_whitespace().rev();
+                let y = nums.next().and_then(|v| v.parse::<f32>().ok());
+                let x = nums.next().and_then(|v| v.parse::<f32>().ok());
+                match (x, y) {
+                    (Some(x), Some(y)) => (x * 0.24, y * 0.24),
+                    _ => continue,
+                }
+            } else {
+                let Some(td) = line.find(" Td") else {
+                    continue;
+                };
+                let before = line[..td].trim_end();
+                let mut nums = before.split_whitespace().rev();
+                let y = nums.next().and_then(|v| v.parse::<f32>().ok());
+                let x = nums.next().and_then(|v| v.parse::<f32>().ok());
+                match (x, y) {
+                    (Some(x), Some(y)) => (x, y),
+                    _ => continue,
+                }
+            };
+            glyphs.push((x, y, size));
+        }
+    }
+    let mut lines: Vec<(f32, f32, f32)> = Vec::new();
+    for (x, y, size) in glyphs {
+        match lines
+            .iter_mut()
+            .find(|(_, ly, ls)| (*ly - y).abs() < 0.05 && (*ls - size).abs() < 0.01)
+        {
+            Some(line) => line.0 = line.0.min(x),
+            None => lines.push((x, y, size)),
+        }
+    }
+    lines
+}
+
+/// The note's lines in the footnote area: their origins, from the top.
+fn footnote_line_origins(pdf: &[u8]) -> Vec<(f32, f32, f32)> {
+    let mut lines: Vec<(f32, f32, f32)> = pdf_line_origins(pdf)
+        .into_iter()
+        .filter(|(_, y, _)| *y < 200.0)
+        .collect();
+    lines.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
+    lines
+}
+
+#[test]
+fn a_tracked_footnote_hangs_its_number_and_lands_its_text_on_the_indent() {
+    // Word draws the note's number at the hanging position (the margin)
+    // and its tab lands on the hanging indent's stop (567 twips), not on
+    // the style's own 851-twip stop.
+    let pdf = docx_to_pdf(&tracked_footnote_docx(true)).expect("convert tracked footnote");
+    let lines = footnote_line_origins(&pdf);
+    let mark = lines
+        .iter()
+        .find(|(_, _, size)| *size < 7.0)
+        .copied()
+        .expect("the note's number");
+    assert!(
+        (mark.0 - 72.0).abs() < 0.3,
+        "the note's number hangs at the margin; mark={mark:?} lines={lines:?}"
+    );
+    let text = lines
+        .iter()
+        .find(|(_, _, size)| *size == 8.0)
+        .copied()
+        .expect("the note's text");
+    assert!(
+        (text.0 - (72.0 + 28.35)).abs() < 0.3,
+        "the note's text lands on the 567-twip indent; text={text:?} lines={lines:?}"
+    );
+}
+
+#[test]
+fn a_tracked_footnote_lines_are_single_8pt_lines() {
+    // The note's lines are 8pt Arial, single spaced: the 10pt
+    // FootnoteReference that marks the number does not size them, and
+    // the style's own spacing (after=0 line=240) holds.
+    let pdf = docx_to_pdf(&tracked_footnote_docx(true)).expect("convert tracked footnote");
+    let lines = footnote_line_origins(&pdf);
+    let text_lines: Vec<f32> = lines
+        .iter()
+        .filter(|(_, _, size)| *size == 8.0)
+        .map(|(_, y, _)| *y)
+        .collect();
+    assert!(
+        text_lines.len() >= 3,
+        "the note wraps into lines; lines={lines:?}"
+    );
+    let pitch = text_lines[0] - text_lines[1];
+    // A plain 8pt Arial line in the body is the measurer of an 8pt line.
+    let body: Vec<f32> = pdf_line_origins(&pdf)
+        .into_iter()
+        .filter(|(_, y, size)| *y > 600.0 && *size == 8.0)
+        .map(|(_, y, _)| y)
+        .collect();
+    assert!(body.len() >= 2, "the body line wraps; body={body:?}");
+    let body_pitch = body[0] - body[1];
+    assert!(
+        (pitch - body_pitch).abs() < 0.3,
+        "the note's lines are single 8pt lines; pitch={pitch} body_pitch={body_pitch} lines={lines:?}"
+    );
+}
+
+#[test]
+fn a_tracked_footnote_lays_out_like_a_plain_8pt_footnote() {
+    // The revision records in the style, Normal's spacing and the w:ins
+    // around the note's content change nothing: the note lays out as a
+    // plain 8pt Arial footnote does.
+    let tracked = docx_to_pdf(&tracked_footnote_docx(true)).expect("convert tracked footnote");
+    let plain = docx_to_pdf(&tracked_footnote_docx(false)).expect("convert plain footnote");
+    let tracked_lines = footnote_line_origins(&tracked);
+    let plain_lines = footnote_line_origins(&plain);
+    assert_eq!(
+        tracked_lines.len(),
+        plain_lines.len(),
+        "the same note wraps the same way; tracked={tracked_lines:?} plain={plain_lines:?}"
+    );
+    for (a, b) in tracked_lines.iter().zip(plain_lines.iter()) {
+        assert!(
+            (a.0 - b.0).abs() < 0.3 && (a.1 - b.1).abs() < 0.3,
+            "the same note lands in the same place; tracked={a:?} plain={b:?}"
+        );
+    }
+}
