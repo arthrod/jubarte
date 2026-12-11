@@ -3998,12 +3998,28 @@ impl<'a> Layout<'a> {
         ink_pieces(self.fonts, &run.style, text)
             .into_iter()
             .map(|piece| {
-                let shaped = self
-                    .fonts
-                    .get(piece.face)
-                    .shape_kern(piece.text, lsize, kern);
+                let mut face = piece.face;
+                let mut shaped = self.fonts.get(face).shape_kern(piece.text, lsize, kern);
+                // A glyph the face lacks paints from the Sans face, as
+                // before the cascade: 7166fa4199's bold "\u{2610}" in an
+                // Aptos run. Width still comes from the run's own face.
+                // Script text already fell down its cascade in ink_pieces.
+                let chars: Vec<char> = piece.text.chars().collect();
+                if !chars.iter().copied().any(takes_script_fallback)
+                    && shaped_lacks_ink(&chars, &shaped)
+                {
+                    let sans: FaceRef = if run.style.bold {
+                        FaceId::SansBold.into()
+                    } else {
+                        FaceId::SansRegular.into()
+                    };
+                    if sans != face {
+                        face = sans;
+                        shaped = self.fonts.get(face).shape_kern(piece.text, lsize, kern);
+                    }
+                }
                 PaintedPiece {
-                    face: piece.face,
+                    face,
                     text: piece.text,
                     shaped,
                 }
