@@ -3998,13 +3998,33 @@ fn a_consistent_cell_width_replaces_the_autofit_grid() {
 /// table's 108-twip cell margins and the Table Grid borders.
 const AUTOFIT_TABLE_STYLES: &str = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="200" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style><w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders></w:tblPr></w:style>"#;
 
-/// Word 16 lays a9e2f2c9c6's table out in compatibility mode 14.
-const AUTOFIT_TABLE_SETTINGS: &str = r#"<w:compat><w:compatSetting w:name="compatibilityMode" w:uri="http://schemas.microsoft.com/office/word" w:val="14"/></w:compat>"#;
+/// The settings of a document Word lays out in `compat`
+/// compatibility mode (Word 16 lays a9e2f2c9c6's table out in mode 14).
+fn autofit_table_settings(compat: u8) -> String {
+    format!(
+        "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"{compat}\"/></w:compat>"
+    )
+}
 
 /// The x of the vertical rules of a landscape Letter autofit table whose
 /// grid is `grid` and whose every cell repeats `tcw`, as the PDF draws
 /// them: one per column edge, the table's own rules and nothing else.
 fn autofit_table_rule_xs(grid: &[u32], tcw: &[u32], headers: &[&str; 5]) -> Vec<f32> {
+    autofit_table_rule_xs_in(grid, tcw, headers, 14, false, false)
+}
+
+/// The same table in `compat` compatibility mode, with a short row (the
+/// last row keeps only its first four cells) when `short_row`, and
+/// inside a cell of an outer table the measure wide when `nested`.
+fn autofit_table_rule_xs_in(
+    grid: &[u32],
+    tcw: &[u32],
+    headers: &[&str; 5],
+    compat: u8,
+    short_row: bool,
+    nested: bool,
+) -> Vec<f32> {
     let cell = |text: &str, w: u32, head: bool| {
         let shade = if head {
             r#"<w:shd w:val="clear" w:color="auto" w:fill="BFBFBF"/>"#
@@ -4030,6 +4050,7 @@ fn autofit_table_rule_xs(grid: &[u32], tcw: &[u32], headers: &[&str; 5]) -> Vec<
         let cells: String = tcw
             .iter()
             .enumerate()
+            .filter(|(col, _)| !(short_row && row == 7 && *col == 4))
             .map(|(col, &w)| cell(if row == 0 { headers[col] } else { "" }, w, row == 0))
             .collect();
         rows.push_str(&format!("<w:tr>{cells}</w:tr>"));
@@ -4038,19 +4059,37 @@ fn autofit_table_rule_xs(grid: &[u32], tcw: &[u32], headers: &[&str; 5]) -> Vec<
         .iter()
         .map(|w| format!("<w:gridCol w:w=\"{w}\"/>"))
         .collect();
-    let body = format!(
+    let table = format!(
         "<w:tbl><w:tblPr><w:tblStyle w:val=\"TableGrid\"/>\
          <w:tblW w:w=\"0\" w:type=\"auto\"/>\
          <w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"1\" \
          w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr>\
-         <w:tblGrid>{cols}</w:tblGrid>{rows}</w:tbl>\
+         <w:tblGrid>{cols}</w:tblGrid>{rows}</w:tbl>"
+    );
+    // A nested table sits in a cell of an outer table the measure wide:
+    // the room its cell leaves is the whole measure.
+    let table = if nested {
+        format!(
+            "<w:tbl><w:tblPr><w:tblW w:w=\"12960\" w:type=\"dxa\"/>\
+             <w:tblLayout w:type=\"fixed\"/>\
+             <w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"0\" w:type=\"dxa\"/>\
+             <w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"0\" w:type=\"dxa\"/></w:tblCellMar>\
+             </w:tblPr><w:tblGrid><w:gridCol w:w=\"12960\"/></w:tblGrid>\
+             <w:tr><w:tc><w:tcPr><w:tcW w:w=\"12960\" w:type=\"dxa\"/></w:tcPr>\
+             {table}<w:p/></w:tc></w:tr></w:tbl>"
+        )
+    } else {
+        table
+    };
+    let body = format!(
+        "{table}\
          <w:sectPr><w:pgSz w:w=\"15840\" w:h=\"12240\" w:orient=\"landscape\"/>\
          <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
          w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
     );
     let pdf = docx_to_pdf(&docx_with_settings_and_styles(
         &body,
-        AUTOFIT_TABLE_SETTINGS,
+        &autofit_table_settings(compat),
         AUTOFIT_TABLE_STYLES,
     ))
     .expect("autofit table");
@@ -4169,6 +4208,91 @@ fn an_autofit_table_whose_cells_outrun_its_measure_follows_its_content() {
         assert!(
             (x - word[i]).abs() < 0.5,
             "the layout follows the content; rule {i} at {x}, Word {}",
+            word[i]
+        );
+    }
+}
+
+/// The cells of a9e2f2c9c6's table in compatibilityMode 15: Word brings a
+/// table whose cells ask for more than the measure inside it there (live
+/// Word 16, 2026-12-11), so the room they leave is not shared between
+/// their content and their widths (#409 review).
+#[test]
+fn an_autofit_table_whose_cells_outrun_its_measure_keeps_them_in_compat_15() {
+    let tcw = [2398u32, 3267, 2700, 2610, 2880];
+    let got = autofit_table_rule_xs_in(
+        &A9E2F2C9C6_GRID,
+        &tcw,
+        &A9E2F2C9C6_HEADERS,
+        15,
+        false,
+        false,
+    );
+    // Word 16 (live Word, 2026-12-11) lays the same table out in
+    // compatibilityMode 15 at 72.2, 180.7, 334.3, 465.4, 587.5 and
+    // 719.8pt: the table comes inside the measure there, and the room its
+    // cells leave is not shared between their content and their widths.
+    let word = [72.24, 180.72, 334.32, 465.36, 587.52, 719.76];
+    assert_eq!(
+        got.len(),
+        word.len(),
+        "six rules, one per column edge: {got:?}"
+    );
+    for (i, x) in got.iter().enumerate() {
+        assert!(
+            (x - word[i]).abs() < 0.5,
+            "compat 15 brings the table inside the measure; rule {i} at {x}, Word {}",
+            word[i]
+        );
+    }
+}
+
+/// A row that leaves a grid column out does not change what Word
+/// does with a table whose cells ask for more than the room: the room
+/// is shared between the cells' content and their widths all the same
+/// (Word 16 probes of 2026-12-11: the table of a9e2f2c9c6 with a short
+/// last row keeps Word's grid, its rules at 66.5, 178.1, 333.8, 465.8,
+/// 590.2 and 725.5pt, where the table without the short row stands).
+#[test]
+fn an_autofit_table_with_a_short_row_shares_the_room() {
+    let tcw = [2398u32, 3267, 2700, 2610, 2880];
+    let got =
+        autofit_table_rule_xs_in(&A9E2F2C9C6_GRID, &tcw, &A9E2F2C9C6_HEADERS, 14, true, false);
+    // Word's grid, as the table without the short row keeps it.
+    let word = [66.48, 178.08, 333.84, 465.84, 590.16, 725.52];
+    assert_eq!(
+        got.len(),
+        word.len(),
+        "six rules, one per column edge: {got:?}"
+    );
+    for (i, x) in got.iter().enumerate() {
+        assert!(
+            (x - word[i]).abs() < 0.5,
+            "a short row shares the room all the same; rule {i} at {x}, Word {}",
+            word[i]
+        );
+    }
+}
+
+/// A table inside a cell keeps the widths its cells ask for: Word lays a
+/// nested table out by the room its cell leaves and does not share that
+/// room between the cells' content and their widths (Word 16 probes of
+/// 2026-12-11: the table of a9e2f2c9c6, nested in a cell of an outer
+/// table, keeps its columns at 120.0, 163.2, 135.1, 130.6 and 144.0pt,
+/// where the same table at the top level of the page shares the room).
+#[test]
+fn a_nested_autofit_table_keeps_the_widths_its_cells_ask_for() {
+    let tcw = [2398u32, 3267, 2700, 2610, 2880];
+    let got =
+        autofit_table_rule_xs_in(&A9E2F2C9C6_GRID, &tcw, &A9E2F2C9C6_HEADERS, 14, false, true);
+    assert_eq!(got.len(), 6, "six rules, one per column edge: {got:?}");
+    let widths: Vec<f32> = got.windows(2).map(|w| w[1] - w[0]).collect();
+    // The widths the cells repeat, as Word draws them.
+    let word = [120.0, 163.2, 135.12, 130.56, 144.0];
+    for (i, w) in widths.iter().enumerate() {
+        assert!(
+            (w - word[i]).abs() < 0.5,
+            "a nested table keeps its cells' widths; column {i} at {w}, Word {}",
             word[i]
         );
     }

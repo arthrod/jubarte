@@ -258,8 +258,15 @@ pub(super) fn agreed_column_widths(
         // Word lays them out between the content's narrowest fit and the
         // widths, sharing the room they leave (#409, a9e2f2c9c6's table,
         // whose cells ask for more than the measure and keep the grid).
+        // Only the legacy layout shares the room that way: in
+        // compatibilityMode 15 Word brings the table inside the measure
+        // (Word 16 probe, 2026-12-11). And only a table at the top level
+        // of a story shares it: inside a cell Word keeps the widths its
+        // cells ask for, whatever its rows look like (Word 16 probes of
+        // 2026-12-11: the same table, nested in a cell, keeps 119.9,
+        // 163.4, 135.0, 130.5 and 144.0pt).
         let room = avail + geom.pct_margins;
-        if widths.iter().sum::<f32>() > room + 0.5 {
+        if geom.legacy_compat && !geom.nested && widths.iter().sum::<f32>() > room + 0.5 {
             return Some(agreed_in_room(fonts, rows, geom, &widths, room));
         }
         return Some(widths);
