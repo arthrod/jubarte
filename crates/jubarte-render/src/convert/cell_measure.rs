@@ -841,7 +841,7 @@ pub(super) fn table_row_height_pt(
 
 /// The table's bottom rule, which Word keeps inside the last row
 /// (0005052e header rule 90.5-91.0 with the next line below it).
-fn row_bottom_rule(row: &[TableCell], geom: &TableGeom, ri: usize) -> f32 {
+pub(super) fn row_bottom_rule(row: &[TableCell], geom: &TableGeom, ri: usize) -> f32 {
     if ri + 1 < geom.row_min.len() {
         return 0.0;
     }

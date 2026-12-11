@@ -1453,7 +1453,7 @@ mod coverage_round_five_tests {
     }
 
     #[test]
-    fn rowspans_keep_rows_whole_and_bottom_alignment_uses_the_entire_span() {
+    fn rowspans_that_fit_stay_whole_and_bottom_alignment_uses_the_entire_span() {
         let fonts = fonts();
         let Block::Table {
             cols,
@@ -1475,6 +1475,8 @@ mod coverage_round_five_tests {
             rows[0][0].valign_center = center;
             rows[0][0].valign_bottom = bottom;
             let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+            // A row whose merged cell does not fit is cut like any other
+            // row (#366); this one fits, so it is not cut at all.
             assert!(lay.split_row_cells(&rows[0], 30.0, &cols).is_none());
             lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
             assert_eq!(contents(&lay.pages), "AB");
@@ -1484,6 +1486,107 @@ mod coverage_round_five_tests {
             );
             assert_eq!(lay.y, 196.0);
         }
+    }
+
+    /// Word's cut row (#366): the first cell of a row starts a vertical
+    /// merge over the row below it, and Word cuts that row at the page
+    /// end like any other row. The head keeps the paragraphs that fit
+    /// and closes the merge with the rule Word draws at the cut; the
+    /// tail carries the rest and still spans the rows the merge
+    /// continues over.
+    fn merged_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p>{line}<w:r><w:t>KNOWLEDGE</w:t><w:br/><w:t>STUDENTS</w:t></w:r></w:p><w:p>{line}<w:r><w:t>L1</w:t><w:br/><w:t>L2</w:t><w:br/><w:t>L3</w:t><w:br/><w:t>L4</w:t><w:br/><w:t>L5</w:t></w:r></w:p></w:tc><w:tc><w:p>{line}<w:r><w:t>Planning</w:t><w:br/><w:t>instruction for</w:t></w:r></w:p><w:p>{line}<w:r><w:t>tail line</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p>{line}<w:r><w:t>Evidence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+            ),
+            &sheet(),
+        )
+    }
+
+    #[test]
+    fn a_row_that_starts_a_vertical_merge_breaks_across_pages_like_any_row() {
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = merged_fixture()
+        else {
+            unreachable!()
+        };
+        // Word's page: 49pt of room left above the bottom margin.
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 49.0;
+        lay.at_page_top = false;
+        lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
+        assert_eq!(lay.pages.len(), 2, "the row breaks at the page end");
+        let text = |p: &Page| {
+            p.ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        let head = text(&lay.pages[0]);
+        let tail = text(&lay.pages[1]);
+        assert!(head.contains("KNOWLEDGE"), "{head}");
+        assert!(head.contains("STUDENTS"), "{head}");
+        assert!(head.contains("Planning"), "{head}");
+        assert!(head.contains("instruction for"), "{head}");
+        assert!(
+            !head.contains("L1"),
+            "the five-line paragraph stays whole: {head}"
+        );
+        assert!(!head.contains("tail line"), "{head}");
+        assert!(tail.contains("L1"), "{tail}");
+        assert!(tail.contains("L5"), "{tail}");
+        assert!(tail.contains("tail line"), "{tail}");
+        assert!(tail.contains("Evidence"), "{tail}");
+    }
+
+    #[test]
+    fn a_cut_merge_row_closes_its_head_and_keeps_its_tail_span() {
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = merged_fixture()
+        else {
+            unreachable!()
+        };
+        let col_w = resolved_col_widths(&fonts, &cols, &rows, &geom, 252.0);
+        let heights = table_row_heights(&fonts, &rows, &col_w, &geom);
+        let mut work = vec![
+            (RowSrc::Orig(&rows[0]), heights[0], false, 0.0),
+            (RowSrc::Orig(&rows[1]), heights[1], false, 0.0),
+        ];
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 49.0;
+        lay.split_work_row(&mut work, 0, &col_w, &geom);
+        assert_eq!(work.len(), 3, "the row is cut in two");
+        assert!(matches!(work[0].0, RowSrc::Head(_)));
+        assert_eq!(
+            work[0].0.cells()[0].rowspan,
+            1,
+            "the head closes the merge at the cut"
+        );
+        assert!(matches!(work[1].0, RowSrc::Owned(_)));
+        assert_eq!(
+            work[1].0.cells()[0].rowspan,
+            2,
+            "the tail keeps the merge over the row below"
+        );
+        // The row the merge continues over holds the rest of the merged
+        // cell and stays whole with it: the merge's box spans it.
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 49.0;
+        lay.split_work_row(&mut work, 2, &col_w, &geom);
+        assert_eq!(
+            work.len(),
+            3,
+            "a row that only continues a merge stays whole"
+        );
     }
 
     #[test]
