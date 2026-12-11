@@ -465,7 +465,9 @@ pub(super) fn paragraph_block(
         let lvl = numbering.level(&num_id, ilvl);
         let marker_style = apply_list_level(dom, para, sheet, lvl, &rstyle, &mut pstyle);
         if pic.is_none() {
-            let mut mark = TextRun::new(marker, marker_style);
+            // The label's text as its marker style paints it: a caps
+            // style capitals the label, as it does the run text (#395).
+            let mut mark = TextRun::new(label_text(&marker, &marker_style), marker_style);
             mark.list_marker = true;
             runs.insert(0, mark);
         }
