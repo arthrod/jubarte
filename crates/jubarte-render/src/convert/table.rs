@@ -364,6 +364,10 @@ pub(super) fn table_block(
                 .collect();
                 let empty_ink =
                     mark.is_empty() && runs.iter().all(|run| run.text.trim().is_empty());
+                // A field placeholder (an uncached STYLEREF) has no text
+                // of its own, but the page paints the text it computes
+                // for it (`patch_stylerefs`): the paragraph is not empty.
+                let pending_field = runs.iter().any(|run| run.styleref.is_some());
                 let cell_rule = pstyle.border_bottom.map(|(c, w, _)| (c, w));
                 // An empty paragraph whose mark is hidden takes no line here
                 // either, as in the body (Word probe vh1: two of them around
@@ -374,8 +378,9 @@ pub(super) fn table_block(
                     && images.is_empty()
                     && boxes.is_empty()
                     && runs.iter().all(|run| run.field == FieldKind::None)
+                    && !pending_field
                     && para_mark_hidden(dom, child, &sheet.by_id);
-                if empty_ink && cell_rule.is_none() && images.is_empty() {
+                if empty_ink && cell_rule.is_none() && images.is_empty() && !pending_field {
                     let mut mark_style = r.clone();
                     if let Some(rpr) = dom
                         .element(child, &W::p_pr())
