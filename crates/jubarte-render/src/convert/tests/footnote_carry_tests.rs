@@ -339,6 +339,287 @@ fn the_continuation_separator_is_as_wide_as_the_column() {
     );
 }
 
+/// A body of `fill` filler lines, then one line per reference: the
+/// first carries `first`, the second `second`.
+fn body_two_refs(fill: usize, first: &str, second: &str) -> String {
+    let mut s = String::new();
+    for i in 0..fill {
+        s.push_str(&para(&format!("Fill{i}")));
+    }
+    s.push_str(&format!(
+        r#"<w:p><w:pPr>{LINE}</w:pPr><w:r><w:t xml:space="preserve">RefA</w:t></w:r><w:r><w:footnoteReference w:id="{first}"/></w:r></w:p>"#
+    ));
+    s.push_str(&format!(
+        r#"<w:p><w:pPr>{LINE}</w:pPr><w:r><w:t xml:space="preserve">RefB</w:t></w:r><w:r><w:footnoteReference w:id="{second}"/></w:r></w:p>"#
+    ));
+    s.push_str(&sect());
+    s
+}
+
+/// A note of one paragraph.
+fn note_one(id: &str, text: &str) -> String {
+    format!(
+        r#"<w:footnote w:id="{id}"><w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p></w:footnote>"#
+    )
+}
+
+/// A note of two paragraphs: the first holds `head`, the second starts
+/// `before` twips down and holds `tail`.
+fn note_two_paras(id: &str, head: &str, before: u32, tail: &str) -> String {
+    format!(
+        r#"<w:footnote w:id="{id}"><w:p><w:r><w:t xml:space="preserve">{head}</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="{before}"/></w:pPr><w:r><w:t xml:space="preserve">{tail}</w:t></w:r></w:p></w:footnote>"#
+    )
+}
+
+/// A note of one paragraph that starts `before` twips down.
+fn note_before(id: &str, before: u32, text: &str) -> String {
+    format!(
+        r#"<w:footnote w:id="{id}"><w:p><w:pPr><w:spacing w:before="{before}"/></w:pPr><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p></w:footnote>"#
+    )
+}
+/// A note of one paragraph per text: the first starts `before` twips
+/// down, and every paragraph holds a single line.
+fn note_paras(id: &str, before: u32, texts: &[&str]) -> String {
+    let mut s = format!(r#"<w:footnote w:id="{id}">"#);
+    for (i, text) in texts.iter().enumerate() {
+        let spacing = if i == 0 {
+            format!(r#"<w:pPr><w:spacing w:before="{before}"/></w:pPr>"#)
+        } else {
+            String::new()
+        };
+        s.push_str(&format!(
+            r#"<w:p>{spacing}<w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+        ));
+    }
+    s.push_str("</w:footnote>");
+    s
+}
+/// The notes part: the given notes, in order.
+fn notes_of(parts: &[String]) -> String {
+    let mut s = format!(r#"<w:footnotes xmlns:w="{uri}">"#, uri = W::URI);
+    for p in parts {
+        s.push_str(p);
+    }
+    s.push_str("</w:footnotes>");
+    s
+}
+
+/// The page's text lines that lie above the page's body top. The
+/// body runs from 10pt to 240pt, so the note area may grow up to
+/// 240pt and no note may be painted above it: a note that reaches
+/// past it reaches into the body (Word, #370).
+fn above_body_top(page: &Page) -> Vec<String> {
+    lines(page)
+        .into_iter()
+        .filter(|(_, y)| *y > 240.0)
+        .map(|(l, _)| l)
+        .collect()
+}
+
+/// The page the text is painted on, and the line's height above the
+/// foot of the page.
+fn page_of(pages: &[Page], needle: &str) -> (usize, f32) {
+    for (i, p) in pages.iter().enumerate() {
+        if text(p).contains(needle) {
+            return (i, y_of(p, needle));
+        }
+    }
+    panic!("{needle} is on no page")
+}
+
+/// Two notes carried to a fresh page: the first is taller than the
+/// page's note area, so its head opens the area and its tail goes on
+/// to the page after. The second does not fit there either, so it
+/// waits for that page too and follows the first note's tail (Word,
+/// #370). It is never pushed whole onto the fresh page, whose note
+/// area it would reach past.
+#[test]
+fn a_carried_note_that_does_not_fit_the_note_area_waits_for_the_next_page() {
+    let tall = format!("{} ENDWORD", "alpha bravo charlie ".repeat(48));
+    let notes = notes_of(&[
+        note_two_paras("1", "NoteOneHead", 800, &tall),
+        note_one(
+            "2",
+            &format!("NoteTwo {}", "charlie alpha bravo ".repeat(6)),
+        ),
+    ]);
+    // Nine filler lines and the referencing line: the line has no room
+    // under it for either note, so both are carried whole.
+    let pages = laid_with(&body_refs(9, &["1", "2"]), &notes);
+    assert!(
+        pages.len() >= 3,
+        "the notes span three pages: {}",
+        pages.len()
+    );
+    assert!(
+        text(&pages[1]).contains("NoteOneHead"),
+        "the first note opens the fresh page's note area: {}",
+        text(&pages[1])
+    );
+    assert!(
+        !text(&pages[1]).contains("NoteTwo"),
+        "the note that does not fit waits for the page after: {}",
+        text(&pages[1])
+    );
+    // The order: the first note's tail, then the second note.
+    let (tail_page, tail_y) = page_of(&pages, "ENDWORD");
+    let (two_page, two_y) = page_of(&pages, "NoteTwo");
+    assert!(
+        tail_page <= two_page,
+        "the tail of the first note comes before the second note: {tail_page} and {two_page}"
+    );
+    if tail_page == two_page {
+        assert!(
+            tail_y > two_y,
+            "the tail of the first note is laid above the second note: {tail_y} and {two_y}"
+        );
+    }
+    // No note reaches past the note area's top.
+    for (i, p) in pages.iter().enumerate() {
+        assert!(
+            above_body_top(p).is_empty(),
+            "page {} paints text above the note area's top: {:?}",
+            i + 1,
+            above_body_top(p)
+        );
+    }
+}
+
+/// A note that starts under its reference and does not fit is split:
+/// its head stays and its tail goes on to the next page. A note after
+/// it on the same line is carried with the tail, so the page keeps the
+/// notes in document order (Word, #370).
+#[test]
+fn a_note_after_a_split_note_is_carried_with_its_tail() {
+    let tall = format!("TAILWORD {}", "alpha bravo charlie ".repeat(20));
+    let notes = notes_of(&[
+        note_two_paras("1", "NoteOneHead", 800, &tall),
+        note_one("2", "NoteTwo"),
+    ]);
+    // The referencing line has room for the head of the first note and
+    // for the second note, but not for the first note whole.
+    let pages = laid_with(&body_refs(7, &["1", "2"]), &notes);
+    assert!(pages.len() >= 2, "{} pages", pages.len());
+    assert!(
+        text(&pages[0]).contains("NoteOneHead"),
+        "the head of the first note stays under its reference: {}",
+        text(&pages[0])
+    );
+    assert!(
+        !text(&pages[0]).contains("NoteTwo"),
+        "the note after the split one is carried with its tail: {}",
+        text(&pages[0])
+    );
+    // The order: the tail of the first note, then the second note.
+    let (tail_page, tail_y) = page_of(&pages, "TAILWORD");
+    let (two_page, two_y) = page_of(&pages, "NoteTwo");
+    assert!(
+        tail_page <= two_page,
+        "the tail of the first note comes before the second note: {tail_page} and {two_page}"
+    );
+    if tail_page == two_page {
+        assert!(
+            tail_y > two_y,
+            "the tail of the first note is laid above the second note: {tail_y} and {two_y}"
+        );
+    }
+    for (i, p) in pages.iter().enumerate() {
+        assert!(
+            above_body_top(p).is_empty(),
+            "page {} paints text above the note area's top: {:?}",
+            i + 1,
+            above_body_top(p)
+        );
+    }
+}
+
+/// A note that cannot start under its reference is carried whole to
+/// the next page. A note after it on the same page waits for that page
+/// too, so the notes are painted in document order (Word, #370).
+#[test]
+fn a_note_after_a_carried_note_is_carried_with_it() {
+    let notes = notes_of(&[note_before("1", 1200, "NoteOne"), note_one("2", "NoteTwo")]);
+    // The first referencing line has no room for the first note under
+    // it; the second has room for the second note.
+    let pages = laid_with(&body_two_refs(7, "1", "2"), &notes);
+    assert!(pages.len() >= 2, "{} pages", pages.len());
+    assert!(
+        !text(&pages[0]).contains("NoteTwo"),
+        "the note after the carried one waits for the next page: {}",
+        text(&pages[0])
+    );
+    assert!(
+        text(&pages[1]).contains("NoteOne"),
+        "the carried note opens the next page's note area: {}",
+        text(&pages[1])
+    );
+    assert!(
+        text(&pages[1]).contains("NoteTwo"),
+        "the note after it follows it there: {}",
+        text(&pages[1])
+    );
+    assert!(
+        y_of(&pages[1], "NoteOne") > y_of(&pages[1], "NoteTwo"),
+        "the carried note is laid first: {} and {}",
+        y_of(&pages[1], "NoteOne"),
+        y_of(&pages[1], "NoteTwo")
+    );
+    for (i, p) in pages.iter().enumerate() {
+        assert!(
+            above_body_top(p).is_empty(),
+            "page {} paints text above the note area's top: {:?}",
+            i + 1,
+            above_body_top(p)
+        );
+    }
+}
+
+/// Two notes carried to a fresh page: the first fits its note area
+/// whole, the second does not fit at all. The second waits for the page
+/// after, where it follows the first note: it is never pushed whole onto
+/// the fresh page, whose note area it would reach past (Word, #370).
+#[test]
+fn a_carried_note_that_does_not_fit_at_all_waits_for_the_next_page() {
+    // The first note is seven paragraphs tall and fills the fresh
+    // page's note area; the second one does not fit under it.
+    let first: Vec<String> = (0..7).map(|i| format!("NoteOne line {i}")).collect();
+    let first: Vec<&str> = first.iter().map(|s| s.as_str()).collect();
+    let notes = notes_of(&[
+        note_paras("1", 400, &first),
+        note_paras("2", 0, &["NoteTwo", "NoteTwo line 2", "NoteTwo line 3"]),
+    ]);
+    // Ten filler lines and the referencing line: the line has no room
+    // under it for either note, so both are carried whole.
+    let pages = laid_with(&body_refs(10, &["1", "2"]), &notes);
+    assert!(
+        pages.len() >= 3,
+        "the notes span three pages: {}",
+        pages.len()
+    );
+    assert!(
+        text(&pages[1]).contains("NoteOne"),
+        "the first note opens the fresh page's note area: {}",
+        text(&pages[1])
+    );
+    assert!(
+        !text(&pages[1]).contains("NoteTwo"),
+        "the note that does not fit waits for the page after: {}",
+        text(&pages[1])
+    );
+    assert!(
+        text(&pages[2]).contains("NoteTwo"),
+        "the note that does not fit opens the area of the page after: {}",
+        text(&pages[2])
+    );
+    for (i, p) in pages.iter().enumerate() {
+        assert!(
+            above_body_top(p).is_empty(),
+            "page {} paints text above the note area's top: {:?}",
+            i + 1,
+            above_body_top(p)
+        );
+    }
+}
 #[test]
 fn a_note_that_fits_keeps_its_reference_on_the_same_page() {
     let pages = laid(false);

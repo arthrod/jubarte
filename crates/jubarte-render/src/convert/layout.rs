@@ -1593,7 +1593,10 @@ impl<'a> Layout<'a> {
         let width = self.content_width();
         let mut room = bottom - self.chrome_floor() - self.footnote_block_h();
         let mut carried = false;
-        let mut carry_rest = false;
+        // A note of this page was already carried: every note after it
+        // waits for the next page too, so the notes keep the order of
+        // the document (Word, #370).
+        let mut carry_rest = !self.carried_notes.is_empty();
         for run in line {
             let Some(id) = run.footnote_id.clone() else {
                 continue;
@@ -1626,7 +1629,9 @@ impl<'a> Layout<'a> {
             if head > 0 {
                 // The note starts here: its head stays and its tail
                 // continues on the next page, under that page's
-                // continuation separator (Word, #370).
+                // continuation separator (Word, #370). The notes after
+                // it wait for that page too: they would be laid before
+                // its tail otherwise.
                 let h = self.range_h(&lines, 0, head);
                 self.page_notes.push(NotePart {
                     id: id.clone(),
@@ -1639,6 +1644,7 @@ impl<'a> Layout<'a> {
                     from: head,
                     to: lines.len(),
                 });
+                carry_rest = true;
             } else {
                 // The note cannot start here: it is carried whole to the
                 // next page (Word, #370).
@@ -1646,6 +1652,9 @@ impl<'a> Layout<'a> {
                 carried = true;
                 carry_rest = true;
             }
+            // A split note keeps its head on this page, so it is not a
+            // carried note: the note area is here, and the paragraph's
+            // space after is laid over it.
         }
         self.refresh_body_floor();
         carried
@@ -1654,7 +1663,10 @@ impl<'a> Layout<'a> {
     /// The note of `line` does not fit under it: Word carries it over to
     /// the next page's footnote area and keeps the line where it is
     /// (#369). `bottom` is the line's own bottom, in the page's measure
-    /// from the foot.
+    /// from the foot. It agrees with `place_line_notes`: a note that is
+    /// already on this page or carried is not carried again, and a note
+    /// of a page that already carried one waits for the next page too
+    /// (Word, #370).
     fn note_is_carried(&self, line: &[TextRun], bottom: f32) -> bool {
         let width = self.content_width();
         let mut room = bottom - self.chrome_floor() - self.footnote_block_h();
@@ -1662,8 +1674,13 @@ impl<'a> Layout<'a> {
             let Some(id) = run.footnote_id.as_deref() else {
                 continue;
             };
-            if self.page_notes.iter().any(|p| p.id == id) {
+            if self.note_is_placed(id) {
                 continue;
+            }
+            if !self.carried_notes.is_empty() {
+                // A note of this page was carried: this one waits for
+                // the next page too (Word, #370).
+                return true;
             }
             let sep = if self.page_notes.is_empty() {
                 self.separator_h(width)
@@ -1705,7 +1722,15 @@ impl<'a> Layout<'a> {
         // The room a fresh page's note area has under its body.
         let room = self.page.height - self.body_top - self.chrome_floor() - sep_h;
         let mut used = 0.0;
+        // A part that could not be laid whole on this page: the parts
+        // after it wait for the next page too, so the notes keep the
+        // order of the document (Word, #370).
+        let mut spilled = false;
         for part in carried {
+            if spilled {
+                self.carried_notes.push(part);
+                continue;
+            }
             let h = self.part_h(&part, width);
             if used + h <= room {
                 used += h;
@@ -1717,8 +1742,18 @@ impl<'a> Layout<'a> {
             let lines = self.note_lines(&part.id, width);
             let head = self.lines_that_fit(&lines, part.from, room - used);
             if head <= part.from {
+                if used > 0.0 {
+                    // A part before it is already on this page: this one
+                    // waits for the next page, where it follows that
+                    // part (Word, #370).
+                    spilled = true;
+                    self.carried_notes.push(part);
+                    continue;
+                }
                 // Not even one of its lines fits: the note keeps its
-                // place and this page takes it whole.
+                // place and this page takes it whole. It is the
+                // progress guarantee of an empty area: the note is
+                // here or nowhere.
                 used += h;
                 self.page_notes.push(part);
                 continue;
@@ -1734,6 +1769,7 @@ impl<'a> Layout<'a> {
                 from: head,
                 to: part.to,
             });
+            spilled = true;
         }
         self.refresh_body_floor();
     }
