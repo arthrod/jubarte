@@ -270,15 +270,21 @@ fn split_operators(text: &str) -> Vec<(Option<OpClass>, String)> {
     out
 }
 
-/// Whether the piece before an operator is an operand: an operator that
-/// opens a row, or follows another operator or a fence, is unary.
+/// An operand is text or a delimited group: Word spaces "(a)+b" as it
+/// spaces "a+b". An operator that opens a row, or follows another
+/// operator, is unary.
+fn is_operand(piece: &RowPiece) -> bool {
+    matches!(piece.kind, PieceKind::Text | PieceKind::Fence)
+}
+
+/// Whether the piece before an operator is an operand.
 fn prev_is_operand(pieces: &[RowPiece], i: usize) -> bool {
-    i > 0 && matches!(pieces[i - 1].kind, PieceKind::Text)
+    i > 0 && is_operand(&pieces[i - 1])
 }
 
 /// Whether the piece after an operator is an operand.
 fn next_is_operand(pieces: &[RowPiece], i: usize) -> bool {
-    i + 1 < pieces.len() && matches!(pieces[i + 1].kind, PieceKind::Text)
+    i + 1 < pieces.len() && is_operand(&pieces[i + 1])
 }
 
 /// Lay a row out: its pieces side by side, with the space Word puts
@@ -1726,6 +1732,24 @@ mod tests {
         assert!(
             (bb.x - (eq.x + advance(&font, eq)) - space).abs() < 0.05,
             "the relation is not 5/18 em before its operand: {b:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_spaces_a_binary_operator_after_a_closing_fence() {
+        // A delimiter is an operand: Word spaces "(a)+b" as it spaces
+        // "a+b", 4/18 em on each side of the "+".
+        let font = stix();
+        let b = lay(
+            &font,
+            false,
+            "<m:d><m:e><m:r><m:t>a</m:t></m:r></m:e></m:d><m:r><m:t>+</m:t></m:r><m:r><m:t>b</m:t></m:r>",
+        );
+        let (plus, bb) = (operator(&b, '+'), glyph(&b, 'b'));
+        let space = SIZE * 4.0 / 18.0;
+        assert!(
+            (bb.x - (plus.x + advance(&font, plus)) - space).abs() < 0.05,
+            "the operator after a fence is not binary: {b:?}"
         );
     }
 
