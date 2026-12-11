@@ -279,10 +279,34 @@ fn the_math_face_is_a_renamed_truetype_stix_two_math_under_ofl() {
         .filter(|n| n.name_id == ttf_parser::name_id::FAMILY)
         .filter_map(|n| n.to_string())
         .collect();
+    // Every name but the copyright, trademark and licence ones (0, 7, 13,
+    // 14), which travel unchanged, drops the reserved name.
+    let kept: Vec<String> = face
+        .names()
+        .into_iter()
+        .filter(|n| ![0, 7, 13, 14].contains(&n.name_id))
+        .filter_map(|n| n.to_string())
+        .filter(|n| n.contains("STIX"))
+        .collect();
     assert!(
-        family.iter().all(|f| !f.contains("STIX")),
-        "the modified face keeps the reserved name: {family:?}"
+        kept.is_empty(),
+        "the modified face keeps the reserved name: {kept:?}"
     );
+    // Vulgar fractions, and the parts the MATH table assembles a tall
+    // integral from, survive the cut.
+    for c in ['\u{2153}', '\u{2154}', '\u{222B}', '\u{2A0C}'] {
+        assert!(
+            face.glyph_index(c).is_some(),
+            "JubarteMath lacks U+{:04X}",
+            c as u32
+        );
+    }
+    for name in ["uni222B.up", "uni222C.up", "uni2233.up"] {
+        assert!(
+            face.glyph_index_by_name(name).is_some(),
+            "JubarteMath lacks the assembly glyph {name}"
+        );
+    }
     assert!(family.iter().any(|f| f == "Jubarte Math"), "{family:?}");
     let text = read("crates/jubarte-render/assets/fonts/LICENSE-JubarteMath")
         .split_whitespace()

@@ -1026,8 +1026,10 @@ fn the_math_stand_in_has_a_math_table_and_the_nary_union() {
 
 #[test]
 fn a_machines_cambria_math_is_not_replaced_by_the_stand_in() {
+    // A usable face: TrueType outlines and a MATH table.
     let mut embedded = font::EmbeddedFonts::new();
-    let own: std::sync::Arc<[u8]> = std::sync::Arc::from(&b"machine face"[..]);
+    let own: std::sync::Arc<[u8]> =
+        std::sync::Arc::from(&include_bytes!("../../../assets/fonts/JubarteMath-Regular.ttf")[..]);
     embedded.insert(("cambria math".to_string(), false, false), own.clone());
     font::add_math_fallback(&mut embedded);
     assert_eq!(embedded.len(), 1);
@@ -1035,4 +1037,32 @@ fn a_machines_cambria_math_is_not_replaced_by_the_stand_in() {
         &embedded[&("cambria math".to_string(), false, false)],
         &own
     ));
+}
+
+/// A "Cambria Math" the writer cannot embed (CFF outlines) or that has no
+/// MATH table would leave the equation in the Cambria slot's stand-in: the
+/// stand-in replaces it.
+#[test]
+fn an_unusable_cambria_math_gives_way_to_the_stand_in() {
+    let stand_in: &[u8] = include_bytes!("../../../assets/fonts/JubarteMath-Regular.ttf");
+    let cff: &[u8] = include_bytes!("../../../../../tests/fixtures/fonts/STIXTwoMath.otf");
+    let no_math: &[u8] = include_bytes!("../../../assets/fonts/Carlito-Regular.ttf");
+    for (what, bytes) in [("CFF", cff), ("no MATH table", no_math)] {
+        let mut embedded = font::EmbeddedFonts::new();
+        embedded.insert(
+            ("cambria math".to_string(), false, false),
+            std::sync::Arc::from(bytes),
+        );
+        embedded.insert(
+            ("cambria math".to_string(), true, false),
+            std::sync::Arc::from(bytes),
+        );
+        font::add_math_fallback(&mut embedded);
+        assert_eq!(embedded.len(), 1, "{what}: {:?}", embedded.keys());
+        assert_eq!(
+            &embedded[&("cambria math".to_string(), false, false)][..],
+            stand_in,
+            "{what}: the unusable face was kept"
+        );
+    }
 }

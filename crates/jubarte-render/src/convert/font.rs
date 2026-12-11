@@ -4128,18 +4128,28 @@ pub(crate) fn add_script_fallback(embedded: &mut EmbeddedFonts, key: &str, famil
 /// STIX Two Math in the TrueType outlines the PDF writer embeds:
 /// a face with a MATH table, its stretch variants and the math alphabets,
 /// where the Cambria slot's serif stand-in has none and paints no n-ary
-/// union (#387). A Cambria Math the machine or Office's cloud cache lent
-/// is kept. Without embedded fonts, a slim build, nothing is added.
+/// union (#387). A Cambria Math the machine, the document or Office's
+/// cloud cache lent is kept when the writer can embed it (TrueType
+/// outlines) and it has a MATH table; one that cannot serve gives way.
+/// Without embedded fonts, a slim build, nothing is added.
 pub(crate) fn add_math_fallback(embedded: &mut EmbeddedFonts) {
     #[cfg(any(feature = "embedded-fonts", test))]
-    if !embedded
-        .keys()
-        .any(|(family, _, _)| family == "cambria math")
     {
-        embedded.insert(
-            ("cambria math".to_string(), false, false),
-            Arc::from(embedded_fonts::JUBARTE_MATH),
-        );
+        const FAMILY: &str = "cambria math";
+        let serves = |bytes: &[u8]| {
+            ttf_parser::Face::parse(bytes, 0)
+                .is_ok_and(|face| face.tables().glyf.is_some() && face.tables().math.is_some())
+        };
+        if !embedded
+            .iter()
+            .any(|((family, _, _), bytes)| family == FAMILY && serves(bytes))
+        {
+            embedded.retain(|(family, _, _), _| family != FAMILY);
+            embedded.insert(
+                (FAMILY.to_string(), false, false),
+                Arc::from(embedded_fonts::JUBARTE_MATH),
+            );
+        }
     }
     #[cfg(not(any(feature = "embedded-fonts", test)))]
     let _ = embedded;

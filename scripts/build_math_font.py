@@ -26,10 +26,40 @@ MAX_ERR = 1.0  # font units: 1/1000 em
 # geometric shapes, the supplemental operators and the math alphanumerics.
 UNICODES = (
     "U+0020-007E,U+00A0-00FF,U+0131,U+0237,U+02C6-02DD,U+0300-036F,"
-    "U+0391-03C9,U+03D0-03F6,U+2000-206F,U+20D0-20F0,U+2100-214F,"
+    "U+0391-03C9,U+03D0-03F6,U+2000-206F,U+20D0-20F0,U+2100-215F,"
     "U+2190-21FF,U+2200-22FF,U+2300-23FF,U+25A0-25FF,U+27C0-27FF,"
     "U+2900-2AFF,U+1D400-1D7FF"
 )
+
+
+def math_glyphs(font: TTFont, keep: set[str]) -> set[str]:
+    """The glyphs the MATH table reaches from `keep`: size variants and the
+    parts a tall delimiter or integral is assembled from, followed until no
+    new glyph appears (a variant has its own assembly, as `uni222B.up`)."""
+    table = font["MATH"].table.MathVariants
+    reach: dict[str, set[str]] = {}
+    for coverage, constructions in (
+        (table.VertGlyphCoverage, table.VertGlyphConstruction),
+        (table.HorizGlyphCoverage, table.HorizGlyphConstruction),
+    ):
+        if coverage is None:
+            continue
+        for name, construction in zip(coverage.glyphs, constructions):
+            out = reach.setdefault(name, set())
+            for record in construction.MathGlyphVariantRecord or []:
+                out.add(record.VariantGlyph)
+            assembly = construction.GlyphAssembly
+            if assembly is not None:
+                for part in assembly.PartRecords:
+                    out.add(part.glyph)
+    closed = set(keep)
+    todo = list(keep)
+    while todo:
+        for name in reach.get(todo.pop(), ()):
+            if name not in closed:
+                closed.add(name)
+                todo.append(name)
+    return closed
 
 
 def main() -> None:
@@ -40,8 +70,15 @@ def main() -> None:
     options.name_IDs = ["*"]
     options.notdef_outline = True
     options.glyph_names = True
+    # First the cut and its GSUB closure (ssty, dtls...), then every glyph
+    # the MATH table reaches from those, cut again with the full set.
+    probe = TTFont(src, recalcTimestamp=False)
+    first = subset.Subsetter(options)
+    first.populate(unicodes=subset.parse_unicodes(UNICODES))
+    first.subset(probe)
+    keep = math_glyphs(font, set(probe.getGlyphOrder()))
     subsetter = subset.Subsetter(options)
-    subsetter.populate(unicodes=subset.parse_unicodes(UNICODES))
+    subsetter.populate(glyphs=sorted(keep), unicodes=subset.parse_unicodes(UNICODES))
     subsetter.subset(font)
     order = font.getGlyphOrder()
     glyph_set = font.getGlyphSet()
@@ -79,10 +116,11 @@ def main() -> None:
         text = text.replace("STIX Two Math", "Jubarte Math")
         text = text.replace("STIXTwoMath", "JubarteMath")
         text = text.replace("STIX Two", "Jubarte")
+        text = text.replace(";STIX;", ";JBRT;")  # the unique ID's vendor token
         record.string = text
     font["name"].setName(
-        "Jubarte Math: STIX Two Math converted to TrueType outlines and renamed "
-        "for jubarte, under the SIL Open Font License 1.1.",
+        "Jubarte Math: a Modified Version, in TrueType outlines, of a face under "
+        "the SIL Open Font License 1.1; its copyright notice names the original.",
         10, 3, 1, 0x409,
     )
     font.save(OUT)
