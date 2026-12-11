@@ -8704,6 +8704,114 @@ fn a_split_rows_tail_keeps_room_for_its_top_rule() {
 }
 
 #[test]
+fn a_split_row_whose_carried_over_cell_is_empty_starts_the_next_row_where_word_does() {
+    // Word 16 probe sp404 (2026-12-11): a row that splits across a page,
+    // with one cell whose text stayed on the first page and another whose
+    // last line is carried over, starts the next row 12.96pt under the
+    // carried line (the 12pt line and the rule's room). We measured the
+    // carried part's empty cell as a cell holding a default empty
+    // paragraph (15.44pt), so the next row rode 3.48pt low: the panel's
+    // split rows put every row after them 2.7pt under Word's (#404).
+    // The empty cell of a carried part holds its margins only, as the
+    // head's empty cell does (Word probe ph404: its 24pt mark line is
+    // not counted on the new page either).
+    let line = "<w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" \
+                w:lineRule=\"exact\"/></w:pPr>";
+    let para = |text: &str| format!("<w:p>{line}<w:r><w:t>{text}</w:t></w:r></w:p>");
+    let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"]
+        .map(|side| {
+            format!("<w:{side} w:val=\"single\" w:sz=\"8\" w:space=\"0\" w:color=\"auto\"/>")
+        })
+        .concat();
+    let body = format!(
+        "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"12360\" \
+           w:lineRule=\"exact\"/></w:pPr><w:r><w:t>Spacer</w:t></w:r></w:p>\
+         <w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/>\
+           <w:tblBorders>{borders}</w:tblBorders>\
+           <w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"108\" w:type=\"dxa\"/>\
+             <w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar>\
+         </w:tblPr><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>\
+         <w:tr><w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{head}</w:tc>\
+           <w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{c1}{c2}{c3}</w:tc></w:tr>\
+         <w:tr><w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{next}</w:tc>\
+           <w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{blank}</w:tc></w:tr></w:tbl><w:p/>\
+         <w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+             w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>",
+        head = para("Head"),
+        c1 = para("C1"),
+        c2 = para("C2"),
+        c3 = para("C3"),
+        next = para("NextRow"),
+        blank = format!("<w:p>{line}</w:p>")
+    );
+    let compat = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+                  w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
+    let pdf = docx_to_pdf(&minimal_docx_with_settings(&body, compat)).expect("split row");
+    assert_eq!(
+        page_with_text(&pdf, "C2"),
+        Some(0),
+        "the first two lines stay on page 1"
+    );
+    assert_eq!(
+        page_with_text(&pdf, "C3"),
+        Some(1),
+        "the last line is carried over"
+    );
+    let y = |needle: &str| pdf_glyph_text_xy(&pdf, needle).expect(needle).1;
+    let gap = y("C3") - y("NextRow");
+    assert!(
+        (gap - 12.96).abs() < 0.5,
+        "the next row starts where Word's rule puts it (12.96pt): {gap}"
+    );
+}
+
+#[test]
+fn a_table_whose_rows_do_not_split_keeps_its_row_positions() {
+    // The same table without the filler: its rows stay whole, and the
+    // next row keeps the place it had (13pt under the last line; Word
+    // 13.2). The carried part of a split row is measured on its own.
+    let line = "<w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" \
+                w:lineRule=\"exact\"/></w:pPr>";
+    let para = |text: &str| format!("<w:p>{line}<w:r><w:t>{text}</w:t></w:r></w:p>");
+    let borders: String = ["top", "left", "bottom", "right", "insideH", "insideV"]
+        .map(|side| {
+            format!("<w:{side} w:val=\"single\" w:sz=\"8\" w:space=\"0\" w:color=\"auto\"/>")
+        })
+        .concat();
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/><w:tblLayout w:type=\"fixed\"/>\
+           <w:tblBorders>{borders}</w:tblBorders>\
+           <w:tblCellMar><w:top w:w=\"0\" w:type=\"dxa\"/><w:left w:w=\"108\" w:type=\"dxa\"/>\
+             <w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"108\" w:type=\"dxa\"/></w:tblCellMar>\
+         </w:tblPr><w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>\
+         <w:tr><w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{head}</w:tc>\
+           <w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{c1}{c2}{c3}</w:tc></w:tr>\
+         <w:tr><w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{next}</w:tc>\
+           <w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>{blank}</w:tc></w:tr></w:tbl><w:p/>\
+         <w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+             w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>",
+        head = para("Head"),
+        c1 = para("C1"),
+        c2 = para("C2"),
+        c3 = para("C3"),
+        next = para("NextRow"),
+        blank = format!("<w:p>{line}</w:p>")
+    );
+    let compat = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+                  w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
+    let pdf = docx_to_pdf(&minimal_docx_with_settings(&body, compat)).expect("whole rows");
+    assert_eq!(page_with_text(&pdf, "C3"), Some(0), "the row stays whole");
+    let y = |needle: &str| pdf_glyph_text_xy(&pdf, needle).expect(needle).1;
+    let gap = y("C3") - y("NextRow");
+    assert!(
+        (gap - 13.0).abs() < 0.25,
+        "a table whose rows do not split keeps its row positions: {gap}"
+    );
+}
+
+#[test]
 fn a_split_row_keeps_room_for_the_tables_bottom_rule_and_ends_under_its_text() {
     // Word 16 probes fs2/fs3 2026-10-02 (rows of one-line paragraphs swept
     // past the page end in 0.5pt steps): the part of a row cut at the page
