@@ -1368,29 +1368,73 @@ pub(super) fn is_thaana(c: char) -> bool {
     ('\u{0780}'..='\u{07BF}').contains(&c)
 }
 
-/// The face Word paints `text` in when its own face lacks the glyphs:
-/// Word's Thaana or CJK face for those scripts, else none (Arial).
-pub(super) fn script_glyph_fallback(
-    fonts: &Fonts,
-    style: &RunStyle,
-    text: &str,
-) -> Option<FaceRef> {
+/// The faces Word paints `text` in when its own face lacks the
+/// glyphs: Word's Thaana or CJK face for those scripts, else none
+/// (Arial). For East Asian text the CJK face is the first of Word's
+/// fallback cascade, and the faces below it follow (#382).
+pub(super) fn script_glyph_fallback(fonts: &Fonts, style: &RunStyle, text: &str) -> Vec<FaceRef> {
     let bold = style.bold;
     if text.chars().any(is_thaana) {
-        return fonts.thaana_glyph_fallback(bold);
+        return fonts.thaana_glyph_fallback(bold).into_iter().collect();
     }
     if text.chars().any(is_hangul) {
-        return fonts.hangul_glyph_fallback(bold);
+        return fonts.hangul_glyph_fallback(bold).into_iter().collect();
     }
     if text.chars().any(is_thai) {
-        return fonts.script_fallback(font::THAI_FALLBACK, bold);
+        return fonts
+            .script_fallback(font::THAI_FALLBACK, bold)
+            .into_iter()
+            .collect();
     }
     if text.chars().any(is_devanagari) {
-        return fonts.script_fallback(font::DEVANAGARI_FALLBACK, bold);
+        return fonts
+            .script_fallback(font::DEVANAGARI_FALLBACK, bold)
+            .into_iter()
+            .collect();
     }
-    fonts
-        .cjk_glyph_fallback(bold, style.family_ea.as_deref())
-        .filter(|_| text.chars().any(|c| is_cjk(c) || is_enclosed_alnum(c)))
+    if !text.chars().any(|c| is_cjk(c) || is_enclosed_alnum(c)) {
+        return Vec::new();
+    }
+    fonts.cjk_fallback_cascade(bold, style.family_ea.as_deref())
+}
+
+/// The pieces of `text` in a fallback cascade: each character takes the
+/// first face whose cmap has it (#382). A character no face has stays in
+/// the first face, which paints it as .notdef, and a space stays with
+/// the text around it.
+pub(super) fn cascade_pieces<'t>(
+    fonts: &Fonts,
+    cascade: &[FaceRef],
+    text: &'t str,
+) -> Vec<(FaceRef, &'t str)> {
+    let Some(&first) = cascade.first() else {
+        return Vec::new();
+    };
+    let mut out: Vec<(FaceRef, &'t str)> = Vec::new();
+    let mut start = 0usize;
+    let mut current = first;
+    for (at, c) in text.char_indices() {
+        let face = if c.is_whitespace() {
+            current
+        } else {
+            cascade
+                .iter()
+                .copied()
+                .find(|face| fonts.get(*face).glyph(c) != 0)
+                .unwrap_or(first)
+        };
+        if face != current {
+            if at > start {
+                out.push((current, &text[start..at]));
+            }
+            start = at;
+            current = face;
+        }
+    }
+    if start < text.len() {
+        out.push((current, &text[start..]));
+    }
+    out
 }
 
 /// ① to ⓿ and ⒇: a Latin face rarely has them, and Word paints them from

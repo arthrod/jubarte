@@ -6,6 +6,15 @@
 
 use super::*;
 
+/// A piece of a run's text: the face that paints it and the glyphs it
+/// paints. East Asian text is painted in several faces of Word's
+/// fallback cascade, one piece per face (#382).
+struct PaintedPiece<'t> {
+    face: FaceRef,
+    text: &'t str,
+    shaped: Vec<(u16, f32)>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct SideFloat {
     align: Align,
@@ -1172,8 +1181,8 @@ impl<'a> Layout<'a> {
             // fallback (paint_run): 019f3137's "●" in an absent Noto Sans
             // Symbols is Arial in Word, not the 12.25pt stand-in.
             if face_lacks_ink(face, &run.text) {
-                face = match script_glyph_fallback(self.fonts, &run.style, &run.text) {
-                    Some(cjk) => self.fonts.get(cjk),
+                face = match script_glyph_fallback(self.fonts, &run.style, &run.text).first() {
+                    Some(cjk) => self.fonts.get(*cjk),
                     None => self.fonts.get(if run.style.bold {
                         FaceId::SansBold
                     } else {
@@ -3975,6 +3984,33 @@ impl<'a> Layout<'a> {
         self.spaced_glyph_advances(text, shaped)
     }
 
+    /// The faces a run's text paints in, and the glyphs each face
+    /// paints: the run's own face, or Word's script fallback, and for
+    /// East Asian text the faces below it in Word's cascade, a
+    /// character taking the first face that has its glyph (#382).
+    fn painted_pieces<'t>(
+        &self,
+        run: &TextRun,
+        text: &'t str,
+        lsize: f32,
+        kern: bool,
+    ) -> Vec<PaintedPiece<'t>> {
+        ink_pieces(self.fonts, &run.style, text)
+            .into_iter()
+            .map(|piece| {
+                let shaped = self
+                    .fonts
+                    .get(piece.face)
+                    .shape_kern(piece.text, lsize, kern);
+                PaintedPiece {
+                    face: piece.face,
+                    text: piece.text,
+                    shaped,
+                }
+            })
+            .collect()
+    }
+
     fn spaced_glyph_advances(&self, text: &str, shaped: &[(u16, f32)]) -> Vec<f32> {
         let mut chars: Vec<char> = text.chars().collect();
         if shapes_rtl(text) {
@@ -4063,13 +4099,17 @@ impl<'a> Layout<'a> {
                 + gaps;
         }
         let text = chrome_measure_text(text);
-        let face = self.fonts.get(ink_face(self.fonts, &run.style, text));
         let size = run.style.layout_size();
         let kern = run.style.kerns_at(size);
-        let shaped = face.shape_kern(text, size, kern);
-        let advs = self.run_glyph_advances(run, text, &shaped);
+        // The faces the text paints in: its own, or Word's fallback
+        // cascade; each piece measured in the face that paints it (#382).
+        let pieces = self.painted_pieces(run, text, size, kern);
+        let mut advs: Vec<f32> = Vec::new();
+        for piece in &pieces {
+            advs.extend(self.run_glyph_advances(run, piece.text, &piece.shaped));
+        }
         let w: f32 = advs.iter().sum::<f32>() * run.style.hscale()
-            + run.style.track * shaped.len().saturating_sub(1) as f32;
+            + run.style.track * advs.len().saturating_sub(1) as f32;
         if w > 0.05 || text.chars().all(char::is_whitespace) {
             return w;
         }
@@ -4490,12 +4530,11 @@ impl<'a> Layout<'a> {
             ));
             return x + self.run_width_pt(run, &run.text);
         }
-        let mut fid = self.fonts.resolve(
+        let own = self.fonts.resolve(
             paint_family(&run.style, &run.text),
             run.style.bold,
             run.style.italic,
         );
-        let mut face = self.fonts.get(fid);
         if run.text.contains('\t') {
             let mut xcur = x;
             let mut first = true;
@@ -4524,24 +4563,33 @@ impl<'a> Layout<'a> {
         let lsize = run.style.layout_size();
         let y = run.style.paint_y(y);
         let kern = run.style.kerns_at(lsize);
-        let mut shaped = face.shape_kern(&run.text, lsize, kern);
-        let chars: Vec<char> = run.text.chars().collect();
-        let ink_missing = shaped_lacks_ink(&chars, &shaped);
-        if ink_missing {
-            // East Asian text falls back to Word's CJK face, not Arial,
-            // which has no Han glyphs (0025b0d3's text vanished).
-            fid = if let Some(cjk) = script_glyph_fallback(self.fonts, &run.style, &run.text) {
-                cjk
-            } else if run.style.bold {
-                FaceId::SansBold.into()
-            } else {
-                FaceId::SansRegular.into()
-            };
-            face = self.fonts.get(fid);
-            shaped = face.shape_kern(&run.text, lsize, kern);
+        // The faces the run's text paints in: its own face, or Word's
+        // script fallback, and for East Asian text the faces below it in
+        // Word's cascade, a character taking the first face that has its
+        // glyph (#382). East Asian text falls back to Word's CJK face,
+        // not Arial, which has no Han glyphs (0025b0d3's text vanished).
+        let pieces = self.painted_pieces(run, &run.text, lsize, kern);
+        let fid = pieces.first().map(|piece| piece.face).unwrap_or(own);
+        let face = self.fonts.get(fid);
+        let mut shaped: Vec<(u16, f32)> = Vec::new();
+        let mut faces: Vec<FaceRef> = Vec::new();
+        let mut texts: Vec<String> = Vec::new();
+        for piece in &pieces {
+            shaped.extend_from_slice(&piece.shaped);
+            faces.extend(std::iter::repeat_n(piece.face, piece.shaped.len()));
+            texts.extend(piece_texts(
+                self.fonts,
+                piece.face,
+                piece.text,
+                &piece.shaped,
+                kern,
+            ));
         }
         let scale = run.style.hscale();
-        let advs = self.run_glyph_advances(run, &run.text, &shaped);
+        let mut advs: Vec<f32> = Vec::new();
+        for piece in &pieces {
+            advs.extend(self.run_glyph_advances(run, piece.text, &piece.shaped));
+        }
         let w: f32 = advs.iter().map(|a| *a * scale).sum::<f32>()
             + run.style.track * shaped.len().saturating_sub(1) as f32;
         let w = self.clip_width(x, w);
@@ -4599,17 +4647,6 @@ impl<'a> Layout<'a> {
                 color: fill,
             });
         }
-        let mut chars: Vec<char> = run.text.chars().collect();
-        // Glyph i of a right-to-left run is the i-th character from the end.
-        if shapes_rtl(&run.text) {
-            chars.reverse();
-        }
-        let paired = chars.len() == shaped.len();
-        let pieces = if paired {
-            Vec::new()
-        } else {
-            face.glyph_texts(&run.text, kern)
-        };
         let chrome = self.in_chrome || run.hf_para.is_some();
         let styleref = run.styleref.as_ref().filter(|_| chrome);
         if !chrome && !run.list_marker {
@@ -4637,18 +4674,16 @@ impl<'a> Layout<'a> {
                 if self.past_clip(gx) {
                     break;
                 }
-                let mut piece = if paired {
-                    chars[i].to_string()
-                } else {
-                    pieces.get(i).cloned().unwrap_or_default()
-                };
+                let mut piece = texts.get(i).cloned().unwrap_or_default();
                 if run.math_ascii {
                     piece = piece.chars().map(math_italic).collect();
                 }
+                // Each glyph is painted in the face that has it (#382).
+                let piece_face = faces.get(i).copied().unwrap_or(fid);
                 if *gid != 0 {
-                    self.push_unpainted(fid, size, y, run.style.color, unpainted.take());
+                    self.push_unpainted(piece_face, size, y, run.style.color, unpainted.take());
                     self.current().ops.push(
-                        Op::text(fid, size, gx, y, vec![*gid], run.style.color, piece)
+                        Op::text(piece_face, size, gx, y, vec![*gid], run.style.color, piece)
                             .scaled(scale),
                     );
                 } else if let Some((_, text, n)) = unpainted.as_mut() {

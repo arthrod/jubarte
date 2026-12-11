@@ -905,22 +905,108 @@ pub(super) fn face_lacks_ink(face: &Face, text: &str) -> bool {
     shaped_lacks_ink(&chars, &face.shape(text, 11.0))
 }
 
+/// A piece of a run's text and the face that paints it.
+pub(super) struct InkPiece<'t> {
+    pub(super) face: FaceRef,
+    pub(super) text: &'t str,
+    /// The piece's place in the run's text, in bytes.
+    pub(super) at: usize,
+}
+
+/// The pieces of `text` and the face that paints each: the run's own
+/// face, or paint_run's fallback when the face has no glyphs for it.
+/// East Asian text falls down Word's fallback cascade, a character
+/// taking the first face that has its glyph (#382).
+pub(super) fn ink_pieces<'t>(fonts: &Fonts, style: &RunStyle, text: &'t str) -> Vec<InkPiece<'t>> {
+    let fid = fonts.resolve(paint_family(style, text), style.bold, style.italic);
+    let script = text.chars().any(takes_script_fallback);
+    if !script || !face_lacks_ink(fonts.get(fid), text) {
+        return vec![InkPiece {
+            face: fid,
+            text,
+            at: 0,
+        }];
+    }
+    let cascade = script_glyph_fallback(fonts, style, text);
+    if cascade.is_empty() {
+        let face: FaceRef = if style.bold {
+            FaceId::SansBold.into()
+        } else {
+            FaceId::SansRegular.into()
+        };
+        return vec![InkPiece { face, text, at: 0 }];
+    }
+    let mut at = 0;
+    cascade_pieces(fonts, &cascade, text)
+        .into_iter()
+        .map(|(face, piece)| {
+            let piece_at = at;
+            at += piece.len();
+            InkPiece {
+                face,
+                text: piece,
+                at: piece_at,
+            }
+        })
+        .collect()
+}
+
 /// The face a run of script text measures in: its own, or paint_run's
 /// fallback when the face has no glyphs for it. A Persian run in a Latin
 /// face wrapped on .notdef boxes (00205272). A lone symbol keeps its own
 /// face's width: Word lays 000aba38's Wingdings "•" marker out as the
 /// .notdef-wide box it measures, whatever face paints it.
 pub(super) fn ink_face(fonts: &Fonts, style: &RunStyle, text: &str) -> FaceRef {
-    let fid = fonts.resolve(paint_family(style, text), style.bold, style.italic);
-    let script = text.chars().any(takes_script_fallback);
-    if !script || !face_lacks_ink(fonts.get(fid), text) {
-        return fid;
+    ink_pieces(fonts, style, text)
+        .first()
+        .map(|piece| piece.face)
+        .unwrap_or(FaceId::SansRegular.into())
+}
+
+/// The text behind each glyph a face paints: the character, or the
+/// cluster's text when the face shapes several characters into one
+/// glyph. Glyph i of a right-to-left run is the i-th character from the
+/// end.
+pub(super) fn piece_texts(
+    fonts: &Fonts,
+    face: FaceRef,
+    text: &str,
+    shaped: &[(u16, f32)],
+    kern: bool,
+) -> Vec<String> {
+    let mut chars: Vec<char> = text.chars().collect();
+    if shapes_rtl(text) {
+        chars.reverse();
     }
-    match script_glyph_fallback(fonts, style, text) {
-        Some(cjk) => cjk,
-        None if style.bold => FaceId::SansBold.into(),
-        None => FaceId::SansRegular.into(),
+    if chars.len() == shaped.len() {
+        return chars.iter().map(|c| c.to_string()).collect();
     }
+    fonts.get(face).glyph_texts(text, kern)
+}
+
+/// The width of the run's text between `at` and `at + len`, in the
+/// faces its pieces paint it in: each part measured in the face that
+/// paints it (#382).
+pub(super) fn width_in_pieces(
+    fonts: &Fonts,
+    pieces: &[InkPiece<'_>],
+    at: usize,
+    len: usize,
+    size: f32,
+    kern: bool,
+) -> f32 {
+    let end = at + len;
+    pieces
+        .iter()
+        .filter(|piece| piece.at < end && piece.at + piece.text.len() > at)
+        .map(|piece| {
+            let from = at.max(piece.at) - piece.at;
+            let to = end.min(piece.at + piece.text.len()) - piece.at;
+            fonts
+                .get(piece.face)
+                .width_pt_kern(&piece.text[from..to], size, kern)
+        })
+        .sum()
 }
 
 /// How an inline picture changes the line it stands on. `only` is a line
