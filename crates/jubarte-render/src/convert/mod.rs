@@ -1053,6 +1053,11 @@ mod layout_scenario_branch_tests;
 
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/footnote_carry_tests.rs"]
+mod footnote_carry_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/layout_object_branch_tests.rs"]
 mod layout_object_branch_tests;
 

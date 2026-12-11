@@ -700,6 +700,9 @@ pub(super) fn layout_with_facts(
     if lay.pages.len() == 1 {
         lay.center_first_page_body();
     }
+    // A note that did not fit under its reference has no page left to
+    // go to: it stays at the foot of the last one (Word, #369).
+    lay.open_carried_footnotes();
     lay.paint_page_footnotes();
     lay.patch_chap_page();
     lay.patch_pagerefs();

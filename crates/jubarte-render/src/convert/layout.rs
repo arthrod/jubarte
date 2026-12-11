@@ -237,6 +237,9 @@ pub(super) struct Layout<'a> {
     pub(super) word_count: u32,
     pub(super) footnotes: FootnoteCatalog,
     pub(super) page_fn_ids: Vec<String>,
+    /// Notes that did not fit under their reference: they open the
+    /// footnote area of the next page (Word, #369).
+    pub(super) carried_fn_ids: Vec<String>,
     /// Next `w:lnNumType` line number to assign.
     pub(super) ln_i: u32,
 }
@@ -374,6 +377,7 @@ impl<'a> Layout<'a> {
             word_count: 0,
             footnotes: FootnoteCatalog::default(),
             page_fn_ids: Vec::new(),
+            carried_fn_ids: Vec::new(),
             ln_i: page.ln_start.max(1),
         };
         lay.push_body_top_under_header_floats();
@@ -707,6 +711,9 @@ impl<'a> Layout<'a> {
         self.patch_chap_page();
         self.section_page = self.section_page.saturating_add(1);
         self.pages.push(self.fresh_page());
+        // A note that did not fit under its reference opens the footnote
+        // area of the page that follows (Word, #369).
+        self.open_carried_footnotes();
         // A floating table belongs to the page it was painted on.
         self.side_float = None;
         self.tb_band = None;
@@ -854,6 +861,9 @@ impl<'a> Layout<'a> {
             self.apply_mirror_margins();
             self.section_first_page = next.is_some();
             self.pages.push(self.fresh_page());
+            // A note that did not fit under its reference opens the
+            // footnote area of the page that follows (Word, #369).
+            self.open_carried_footnotes();
             // A floating table belongs to the page it was painted on.
             self.side_float = None;
             self.tb_band = None;
@@ -970,9 +980,13 @@ impl<'a> Layout<'a> {
             } else {
                 0.0
             };
-            let after = self.after_over_notes(style, last);
-            if y - line_fit_need(natural, ascent, style, line_box) - foot - after < self.body_floor
-            {
+            let need = line_fit_need(natural, ascent, style, line_box);
+            let after = if self.note_is_carried(line, y - need - foot) {
+                0.0
+            } else {
+                self.after_over_notes(style, last)
+            };
+            if y - need - foot - after < self.body_floor {
                 break;
             }
             y -= line_box;
@@ -1456,7 +1470,9 @@ impl<'a> Layout<'a> {
     }
 
     /// Over a footnote area a paragraph's last line brings its space
-    /// after along: Word 16 probes 2026-10-03 (636ef078e7's package, g
+    /// after along — unless its note is carried to the next page, which
+    /// leaves the space after at the page's bottom (Word, #369):
+    /// Word 16 probes 2026-10-03 (636ef078e7's package, g
     /// vs n1) end a half-point body with 5pt after at L0125 over a note,
     /// one paragraph short of the line that fits alone, and at L0130 at
     /// the plain margin, whose after crosses it freely. 636ef078e7 p3:
@@ -1521,6 +1537,9 @@ impl<'a> Layout<'a> {
             if self.page_fn_ids.iter().any(|s| s == id) {
                 continue;
             }
+            if self.carried_fn_ids.iter().any(|s| s == id) {
+                continue;
+            }
             extra += self.note_height(id, width);
         }
         if extra > 0.0 && self.page_fn_ids.is_empty() {
@@ -1534,6 +1553,54 @@ impl<'a> Layout<'a> {
             let Some(id) = run.footnote_id.clone() else {
                 continue;
             };
+            if self.carried_fn_ids.iter().any(|s| s == &id) {
+                continue;
+            }
+            if !self.page_fn_ids.iter().any(|s| s == &id) {
+                self.page_fn_ids.push(id);
+            }
+        }
+        self.refresh_body_floor();
+    }
+
+    /// The note of `line` does not fit under it: Word carries it over to
+    /// the next page's footnote area and keeps the line where it is
+    /// (#369). `bottom` is the line's own bottom, in the page's measure
+    /// from the foot.
+    fn note_is_carried(&self, line: &[TextRun], bottom: f32) -> bool {
+        let fn_h = self.added_footnote_h(line);
+        if fn_h <= 0.0 {
+            return false;
+        }
+        let new_floor = self.chrome_floor() + self.footnote_block_h() + fn_h;
+        bottom < new_floor && bottom >= self.body_floor
+    }
+
+    /// The notes of `line` that do not fit under it. Word keeps the
+    /// referencing line on its page and carries the note over to the
+    /// next page's footnote area (#369), which opens with it.
+    pub(super) fn carry_line_footnotes(&mut self, line: &[TextRun]) {
+        for run in line {
+            let Some(id) = run.footnote_id.clone() else {
+                continue;
+            };
+            if self.page_fn_ids.iter().any(|s| s == &id) {
+                continue;
+            }
+            if !self.carried_fn_ids.iter().any(|s| s == &id) {
+                self.carried_fn_ids.push(id);
+            }
+        }
+    }
+
+    /// A carried note opens the footnote area of the page that follows:
+    /// it is laid first there, and the notes that page claims for
+    /// itself follow it (Word, #369).
+    pub(super) fn open_carried_footnotes(&mut self) {
+        if self.carried_fn_ids.is_empty() {
+            return;
+        }
+        for id in std::mem::take(&mut self.carried_fn_ids) {
             if !self.page_fn_ids.iter().any(|s| s == &id) {
                 self.page_fn_ids.push(id);
             }
@@ -2453,10 +2520,20 @@ impl<'a> Layout<'a> {
                 (text_box, drop0, natural, ascent)
             };
             let fn_h = self.added_footnote_h(line);
+            let mut carried = false;
             if fn_h > 0.0 {
                 let new_floor = self.chrome_floor() + self.footnote_block_h() + fn_h;
                 if self.y - line_box.max(ascent + 2.0) < new_floor {
-                    self.new_page();
+                    // The note does not fit under its reference. Word keeps
+                    // the referencing line on its page and carries the note
+                    // over to the next page's footnote area (#369); a line
+                    // that does not fit either moves with its note.
+                    if self.y - line_box.max(ascent + 2.0) >= self.body_floor {
+                        self.carry_line_footnotes(line);
+                        carried = true;
+                    } else {
+                        self.new_page();
+                    }
                 }
                 self.claim_line_footnotes(line);
             }
@@ -2491,7 +2568,11 @@ impl<'a> Layout<'a> {
                 } else {
                     0.0
                 };
-                let after = self.after_over_notes(style, last);
+                let after = if carried {
+                    0.0
+                } else {
+                    self.after_over_notes(style, last)
+                };
                 let need = if pic.only {
                     line_box
                 } else {
