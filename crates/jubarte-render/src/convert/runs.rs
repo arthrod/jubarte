@@ -1030,6 +1030,17 @@ fn collect_runs_rec(
         return;
     }
     if ctx.dom.name_is(node, &M::name("oMath")) {
+        // An equation whose every glyph carries the same revision is
+        // one box, inked with that mark, as Word lays it out.
+        if let Some((kind, who)) = math_box_mark(ctx, node, mark, author)
+            && kind != RevMark::None
+        {
+            let saved = ctx.in_math;
+            ctx.in_math = true;
+            emit_math_box_line(ctx, node, kind, &who, runs, true);
+            ctx.in_math = saved;
+            return;
+        }
         let saved = ctx.in_math;
         ctx.in_math = true;
         for idx in 0..ctx.dom.child_count(node) {
@@ -1050,12 +1061,19 @@ fn collect_runs_rec(
         return;
     }
     if (ctx.dom.name_is(node, &M::name("d")) || ctx.dom.name_is(node, &M::name("rad")))
-        && math_box_unmarked(ctx, node)
+        && let Some((kind, who)) = math_box_mark(ctx, node, mark, author)
     {
-        emit_math_box(ctx, node, mark, author, runs);
+        emit_math_box(ctx, node, kind, &who, runs);
         return;
     }
     if ctx.dom.name_is(node, &M::name("nary")) {
+        // A n-ary operator is a box, as Word lays it out: the operator
+        // at display size, its limits above and below it or beside it
+        // as scripts, and its operand after it.
+        if let Some((kind, who)) = math_box_mark(ctx, node, mark, author) {
+            emit_math_box_line(ctx, node, kind, &who, runs, true);
+            return;
+        }
         // Strict01 ∑_{k=0}^{n}: chr lives on naryPr, sub/sup are not
         // m:sSub/sSup. Skip naryPr after emitting chr. Do not center
         // oMathPara (ITT-neg).
@@ -1124,8 +1142,10 @@ fn collect_runs_rec(
     if ctx.dom.name_is(node, &M::name("f")) {
         // A bar (the Office default) is a 2D box. noBar stays stacked
         // runs; lin and skw stay on one baseline.
-        if math_f_is_bar(ctx.dom, node) && math_box_unmarked(ctx, node) {
-            emit_math_box(ctx, node, mark, author, runs);
+        if math_f_is_bar(ctx.dom, node)
+            && let Some((kind, who)) = math_box_mark(ctx, node, mark, author)
+        {
+            emit_math_box(ctx, node, kind, &who, runs);
             return;
         }
         // Strict01 binomial is m:f type=noBar. Linear n/k (mini 359)
@@ -1295,26 +1315,127 @@ pub(super) fn writes_omml(text: &str) -> bool {
         .any(|prefix| text.contains(&format!("<{prefix}oMath")))
 }
 
-/// Whether a bar fraction, radical, or delimiter can be drawn as one box.
-/// The box takes one mark for all its glyphs, the mark around it, and
-/// carries no comment, so a box holding a revision of its own (`w:ins`,
-/// `w:del`, `w:moveFrom`, `w:moveTo`, `w:delText`, `w:rPrChange`), or
-/// inside or holding a comment range keeps the per-run path, which inks,
-/// strikes and tints each run.
-fn math_box_unmarked(ctx: &RunCollect<'_>, node: NodeId) -> bool {
+/// The one mark the glyphs of a candidate box carry, or `None` when
+/// they do not agree: two marks (two authors, an insertion and a
+/// deletion, or a part of the box unmarked), or a comment inside the
+/// box. Such a box keeps the per-run path, which inks, strikes and
+/// tints each run.
+///
+/// A box whose every glyph carries the same revision is laid out as
+/// one box and painted in that mark, as Word does. `RevMark::None`
+/// means no mark at all: the box paints unmarked.
+fn math_box_mark(
+    ctx: &RunCollect<'_>,
+    node: NodeId,
+    mark: RevMark,
+    author: &str,
+) -> Option<(RevMark, String)> {
     const MARKED: [&str; 4] = [
         "rPrChange",
         "commentRangeStart",
         "commentRangeEnd",
         "commentReference",
     ];
-    ctx.open.is_empty()
-        && ctx.pending.is_empty()
-        && ctx.dom.descendants(node, None).into_iter().all(|d| {
-            rev_mark_of(ctx.dom, d).is_none()
-                && !ctx.dom.name_is(d, &W::del_text())
-                && !MARKED.iter().any(|name| ctx.dom.name_is(d, &W::name(name)))
-        })
+    if !ctx.open.is_empty() || !ctx.pending.is_empty() {
+        return None;
+    }
+    let mut found: Option<(RevMark, String)> = None;
+    let mut add = |here: (RevMark, String)| -> bool {
+        match &found {
+            None => {
+                found = Some(here);
+                true
+            }
+            Some(seen) if *seen == here => true,
+            Some(_) => false,
+        }
+    };
+    for d in ctx.dom.descendants(node, None) {
+        if ctx.dom.name_is(d, &W::del_text())
+            || MARKED.iter().any(|name| ctx.dom.name_is(d, &W::name(name)))
+        {
+            return None;
+        }
+        // The text of the box carries its own mark.
+        if ctx.dom.name_is(d, &M::name("t")) || ctx.dom.name_is(d, &W::t()) {
+            if !add(effective_mark(ctx, d, node, mark, author)) {
+                return None;
+            }
+            continue;
+        }
+        // A revision wrapper marks everything under it.
+        if let Some(kind) = rev_mark_of(ctx.dom, d) {
+            let own = attr_any(ctx.dom, d, "author")
+                .map(str::to_string)
+                .unwrap_or_else(|| author.to_string());
+            if !add((kind, own)) {
+                return None;
+            }
+            continue;
+        }
+        // The operator of a box carries the mark of its control properties.
+        if ctx.dom.name_is(d, &M::name("ctrlPr")) {
+            let inner = ctx.dom.elements(d, None).into_iter().find_map(|c| {
+                let kind = rev_mark_of(ctx.dom, c)?;
+                let own = attr_any(ctx.dom, c, "author")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| author.to_string());
+                Some((kind, own))
+            });
+            let here = inner.unwrap_or_else(|| effective_mark(ctx, d, node, mark, author));
+            if !add(here) {
+                return None;
+            }
+            continue;
+        }
+        // A box without control properties takes the mark around it.
+        if is_math_property(ctx, d)
+            && ctx.dom.element(d, &M::name("ctrlPr")).is_none()
+            && !add(effective_mark(ctx, d, node, mark, author))
+        {
+            return None;
+        }
+    }
+    Some(found.unwrap_or((RevMark::None, String::new())))
+}
+
+/// Whether `node` is a math property element (`m:naryPr`, `m:dPr`, ...).
+fn is_math_property(ctx: &RunCollect<'_>, node: NodeId) -> bool {
+    ctx.dom.name(node).is_some_and(|n| {
+        n.local_name().ends_with("Pr") && n.namespace_name() == M::name("x").namespace_name()
+    })
+}
+
+/// The mark that covers `node`: the revision wrapper nearest above it,
+/// inside the box, or the mark around the box when it has none.
+fn effective_mark(
+    ctx: &RunCollect<'_>,
+    node: NodeId,
+    box_node: NodeId,
+    mark: RevMark,
+    author: &str,
+) -> (RevMark, String) {
+    let mut kind = mark;
+    let mut who = author.to_string();
+    let mut at = node;
+    loop {
+        if let Some(k) = rev_mark_of(ctx.dom, at) {
+            kind = k;
+            let own = attr_any(ctx.dom, at, "author").map(str::to_string);
+            who = own.unwrap_or(who);
+        }
+        let Some(parent) = ctx.dom.parent(at) else {
+            break;
+        };
+        if parent == box_node {
+            break;
+        }
+        at = parent;
+    }
+    if kind == RevMark::None {
+        who.clear();
+    }
+    (kind, who)
 }
 
 /// A bar fraction, radical, or delimiter, as one box. A script or stack
@@ -1325,6 +1446,19 @@ fn emit_math_box(
     mark: RevMark,
     author: &str,
     runs: &mut Vec<TextRun>,
+) {
+    emit_math_box_line(ctx, node, mark, author, runs, false);
+}
+
+/// A box whose line is the face's line, as the flat runs' line is: an
+/// equation sits on the text's baseline, as Word's does.
+fn emit_math_box_line(
+    ctx: &mut RunCollect<'_>,
+    node: NodeId,
+    mark: RevMark,
+    author: &str,
+    runs: &mut Vec<TextRun>,
+    line: bool,
 ) {
     let size = if ctx.base.size > 0.0 {
         ctx.base.size
@@ -1362,6 +1496,12 @@ fn emit_math_box(
         .iter()
         .map(|glyph| glyph.text.as_str())
         .collect();
+    if line {
+        // The line is the face's line, as the flat runs' line is.
+        let (up, down) = math_font::with_current_math_font(|font| font.line_metrics(size));
+        laid.ascent = laid.ascent.max(up);
+        laid.descent = laid.descent.max(down);
+    }
     let mut style = ctx.base.clone();
     math_text_style(&mut style);
     if mark != RevMark::None {

@@ -140,6 +140,23 @@ impl MathFont {
         units * size_pt / self.upem
     }
 
+    /// The face's line metrics, in points at `size_pt`: the ascent
+    /// above the baseline and the descent under it. A text line is
+    /// this tall, as Word's equation line is.
+    pub(crate) fn line_metrics(&self, size_pt: f32) -> (f32, f32) {
+        self.with_face(|face| {
+            let upem = f32::from(face.units_per_em());
+            if upem <= 0.0 {
+                return (0.0, 0.0);
+            }
+            (
+                f32::from(face.ascender()) * size_pt / upem,
+                -f32::from(face.descender()) * size_pt / upem,
+            )
+        })
+        .unwrap_or((0.0, 0.0))
+    }
+
     /// The name table's family. Tests check Cambria Math is the face
     /// they opened. Layout does not branch on the name.
     #[cfg(test)]

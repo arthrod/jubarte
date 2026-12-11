@@ -245,18 +245,15 @@ fn revised_math_symbols_and_text_preserve_spaces_and_revision_metadata() {
         r#"<w:ins w:author="A"><m:oMath><m:nary><m:naryPr><m:chr m:val="∑"/></m:naryPr><m:sub><m:r><m:t>k</m:t></m:r></m:sub><m:sup><m:r><m:t>N</m:t></m:r></m:sup><m:e><m:r><m:t xml:space="preserve"> x </m:t></m:r></m:e></m:nary></m:oMath></w:ins>"#,
     );
     assert_eq!(text(&collected), "∑kN x ");
-    assert_eq!(collected.len(), 4);
+    // The revised equation is one box, painted in that mark.
+    assert_eq!(collected.len(), 1);
     assert!(collected.iter().all(|r| r.rev));
     assert!(
-        collected.iter().map(|r| r.style.vert).collect::<Vec<_>>()
-            == vec![
-                VertAlign::Baseline,
-                VertAlign::Sub,
-                VertAlign::Super,
-                VertAlign::Baseline
-            ]
+        collected
+            .iter()
+            .all(|r| r.style.vert == VertAlign::Baseline)
     );
-    assert!(collected[1..].iter().all(|r| r.style.italic));
+    assert!(collected[0].math.is_some(), "the equation is one box");
 }
 
 #[test]
@@ -1079,18 +1076,12 @@ mod coverage_round_five_tests {
                 } else {
                     body
                 });
-                assert_eq!(
-                    text(&collected),
-                    if character.is_empty() { "A" } else { "∫A" }
-                );
-                assert_eq!(collected.len(), if character.is_empty() { 1 } else { 2 });
-                assert_eq!(collected.last().unwrap().style.family, "Calibri");
-                if !character.is_empty() {
-                    assert_eq!(
-                        collected[0].style.family,
-                        if inside { "Cambria Math" } else { "Calibri" }
-                    );
-                }
+                // The n-ary is one box, and without a character it
+                // draws the integral sign, as Word does.
+                assert_eq!(text(&collected), "∫A", "inside={inside}");
+                assert_eq!(collected.len(), 1, "inside={inside}");
+                assert_eq!(collected[0].style.family, "Cambria Math");
+                assert!(collected[0].math.is_some(), "inside={inside}");
             }
         }
     }
@@ -1106,15 +1097,12 @@ mod coverage_round_five_tests {
             // stay ASCII. The delimiter is one box, raised with the
             // superscript, and the run itself stays on the baseline.
             assert_eq!(text(&collected), "a(x|y)Z");
-            assert_eq!(collected.len(), 3);
-            assert_eq!(collected[0].text, "a");
+            // The revised equation is one box, painted in that mark.
+            assert_eq!(collected.len(), 2);
+            assert_eq!(collected[0].text, "a(x|y)");
             assert!(collected[0].style.vert == VertAlign::Baseline);
             assert!(collected[0].rev);
-            let sup = &collected[1];
-            assert_eq!(sup.text, "(x|y)");
-            assert!(sup.rev);
-            assert!(sup.style.vert == VertAlign::Baseline);
-            let math = sup.math.as_ref().expect("delimiter box");
+            let math = collected[0].math.as_ref().expect("equation box");
             let x = math
                 .glyphs
                 .iter()
@@ -1130,9 +1118,9 @@ mod coverage_round_five_tests {
                 "x is 0.65 em, got {}",
                 x.size
             );
-            assert_eq!(collected[2].text, "Z");
-            assert!(!collected[2].rev);
-            assert!(collected[2].style.vert == VertAlign::Baseline);
+            assert_eq!(collected[1].text, "Z");
+            assert!(!collected[1].rev);
+            assert!(collected[1].style.vert == VertAlign::Baseline);
         }
         assert_eq!(
             text(&runs(
@@ -2898,6 +2886,90 @@ mod coverage_round_four_tests {
             _ => false,
         });
         assert!(rule, "the fraction bar is painted with the box");
+    }
+
+    #[test]
+    fn revised_math_box_marks_the_operator_and_both_limits_in_the_revision_colour() {
+        let font = super::math_font::MathFont::from_bytes(include_bytes!(
+            "../../../../../tests/fixtures/fonts/STIXTwoMath.otf"
+        ))
+        .expect("STIX Two Math");
+        let glyphs = [
+            font.glyph_id('∑').expect("sum"),
+            font.glyph_id('𝑖').expect("i"),
+            font.glyph_id('𝑛').expect("n"),
+        ];
+        let _font = super::math_font::MathFontGuard::set(font);
+        for inserted in [false, true] {
+            let fonts = fonts();
+            let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+            let mut run = TextRun::new("∑𝑖𝑛", Defaults::word().run);
+            run.style.family = "Cambria Math".into();
+            run.style.color = HF_REV_COLOR;
+            run.style.color_auto = false;
+            run.style.strike = !inserted;
+            run.style.underline = inserted;
+            run.rev = true;
+            run.math = Some(super::math_layout::MathBox {
+                width: 25.0,
+                ascent: 20.0,
+                descent: 12.0,
+                glyphs: vec![
+                    super::math_layout::MathGlyph {
+                        text: "∑".into(),
+                        gid: glyphs[0],
+                        x: 0.0,
+                        y: 0.0,
+                        size: 14.0,
+                    },
+                    super::math_layout::MathGlyph {
+                        text: "𝑖".into(),
+                        gid: glyphs[1],
+                        x: 7.0,
+                        y: -7.0,
+                        size: 8.0,
+                    },
+                    super::math_layout::MathGlyph {
+                        text: "𝑛".into(),
+                        gid: glyphs[2],
+                        x: 7.0,
+                        y: 9.0,
+                        size: 8.0,
+                    },
+                ],
+                rules: vec![],
+            });
+            lay.paint_run(&run, 72.0, 700.0);
+            let ink: Vec<[f32; 3]> = lay.pages[0]
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Text { color, .. } => Some(*color),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ink, vec![HF_REV_COLOR; 3]);
+            let lines: Vec<f32> = lay.pages[0]
+                .ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::FillRect { y, h, color, .. } if *color == HF_REV_COLOR => Some(y + h * 0.5),
+                    _ => None,
+                })
+                .collect();
+            // One mark for the whole box: the line runs across the box,
+            // as Word draws the strike of a deleted equation.
+            let expected = if inserted {
+                700.0 - 1.2
+            } else {
+                700.0 + run.style.size * 0.28
+            };
+            assert!(
+                lines.iter().any(|line| (line - expected).abs() < 0.05),
+                "the box carries one {} at y={expected}, got {lines:?}",
+                if inserted { "underline" } else { "strike" }
+            );
+        }
     }
 
     /// quadratic-in-table's fraction is one box inside a cell. The row
