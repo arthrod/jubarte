@@ -39870,9 +39870,22 @@ fn omml_nary_paints_sum_and_scripts() {
        </m:oMath></w:p><w:sectPr/>";
     let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert omml nary");
     let hay = String::from_utf8_lossy(&pdf);
+    // The limits sit at the font's script percent of the base size. The
+    // math face is Cambria Math, whose MATH table scales the script down
+    // by 73 percent: 11 x 0.73 = 8.03 pt.
+    let tokens: Vec<&str> = hay.split_whitespace().collect();
+    let sizes: Vec<f64> = tokens
+        .windows(2)
+        .filter(|pair| pair[1] == "Tf")
+        .filter_map(|pair| pair[0].parse().ok())
+        .collect();
     assert!(
-        hay.contains("7.15 Tf"),
-        "nary sub/sup are 11×0.65=7.15pt; tail {}",
+        sizes.contains(&11.0),
+        "the n-ary body is 11pt; sizes {sizes:?}"
+    );
+    assert!(
+        sizes.iter().any(|size| (size - 11.0 * 0.73).abs() < 0.05),
+        "nary sub/sup are at the script percent of 11pt (8.03pt); sizes {sizes:?} tail {}",
         &hay[hay.len().saturating_sub(400)..]
     );
     let text = pdf_winansi_text(&pdf);

@@ -189,11 +189,6 @@ fn append(out: &mut MathBox, mut part: MathBox, x: f32, y: f32) {
     out.rules.append(&mut part.rules);
 }
 
-/// Ascent and descent after a baseline shift of `dy` (+up).
-fn shifted(part: &MathBox, dy: f32) -> (f32, f32) {
-    ((part.ascent + dy).max(0.0), (part.descent - dy).max(0.0))
-}
-
 fn fraction(
     dom: &Dom,
     node: NodeId,
@@ -470,40 +465,196 @@ fn scripts(
 }
 
 fn nary(dom: &Dom, node: NodeId, font: &MathFont, size: f32, display: bool, depth: u32) -> MathBox {
-    let chr = child(dom, node, "naryPr")
-        .and_then(|pr| child(dom, pr, "chr"))
-        .and_then(|c| val_of(dom, c))
-        .unwrap_or("")
-        .to_string();
-    let mut parts = Vec::new();
-    if !chr.is_empty() {
-        parts.push(text_run(font, &chr, true, size));
+    nary_box(dom, node, font, size, display, depth)
+}
+
+/// Word's display n-ary operator: the ink of the big operator Cambria
+/// Math draws at 12 pt measures 22.88 pt, 1.909 em of the text size.
+/// The face's own operator is scaled up to that height.
+const DISPLAY_OPERATOR_EM: f32 = 1.909;
+
+/// A display n-ary operator is this many times as tall as the operator
+/// Word draws inline. Cambria Math's integral is 2218 units tall as
+/// text and 4406 units tall as a display operator (1.99 times), its sum
+/// sign 1861 units and 3911 units (2.10 times), its union 1557 units
+/// and 3948 units (2.54 times).
+pub(crate) const DISPLAY_OPERATOR_FACTOR: f32 = 1.5;
+
+/// The clearance between a n-ary operator and the limit beside it.
+const LIMIT_GAP: f32 = 0.2;
+
+/// The n-ary operator's character. No `m:chr` means the integral sign;
+/// an empty `m:chr` means no operator at all.
+fn nary_char(dom: &Dom, node: NodeId) -> String {
+    let Some(el) = child(dom, node, "naryPr").and_then(|pr| child(dom, pr, "chr")) else {
+        return "\u{222B}".to_string();
+    };
+    match val_of(dom, el) {
+        Some("") => String::new(),
+        Some(v) => v.to_string(),
+        None => "\u{222B}".to_string(),
     }
-    for child_id in dom.elements(node, None) {
-        if is(dom, child_id, "naryPr") {
-            continue;
+}
+
+/// Whether the limits sit above and below the operator. `m:limLoc`
+/// decides; without it Word stacks the limits of a sum-like operator
+/// in a display equation and puts every other operator's limits beside
+/// it, as scripts.
+fn limits_stacked(dom: &Dom, node: NodeId, chr: &str, display: bool) -> bool {
+    let loc = child(dom, node, "naryPr")
+        .and_then(|pr| child(dom, pr, "limLoc"))
+        .and_then(|l| val_of(dom, l));
+    match loc {
+        Some(v) if v.eq_ignore_ascii_case("undOvr") => true,
+        Some(v) if v.eq_ignore_ascii_case("subSup") => false,
+        _ => display && matches!(chr, "\u{2211}" | "\u{220F}" | "\u{22C3}"),
+    }
+}
+
+/// The operator glyph, at display size in a display equation. The
+/// face's own operator is scaled up to Word's display operator height;
+/// a face whose operator is already that tall keeps its size.
+fn nary_operator(font: &MathFont, chr: &str, size: f32, display: bool) -> MathBox {
+    let plain = text_run(font, chr, true, size);
+    if !display || chr.is_empty() {
+        return plain;
+    }
+    // Word draws the display operator with the font's MATH variant: the
+    // first one that reaches the display operator height. The variant is
+    // drawn at the equation's own size; the operator is not scaled up.
+    if let Some(base) = chr.chars().next().and_then(|c| font.glyph_id(c)) {
+        let target = font.display_operator_target(base);
+        if let Some(variant) = font.display_variant(base, target)
+            && variant != base
+        {
+            return text_run_gid(font, variant, chr, size);
         }
-        let script = is(dom, child_id, "sub") || is(dom, child_id, "sup");
-        let sz = if script { size * 0.65 } else { size };
-        let dy = if is(dom, child_id, "sup") {
-            size * 0.35
-        } else if is(dom, child_id, "sub") {
-            -size * 0.15
-        } else {
-            0.0
-        };
-        let part = layout(dom, child_id, font, sz, display, depth);
-        let (asc, desc) = shifted(&part, dy);
-        let w = part.width;
-        // Stash the shift by appending into a one-piece box at the right y.
-        let mut placed = MathBox::default();
-        append(&mut placed, part, 0.0, dy);
-        placed.width = w;
-        placed.ascent = asc;
-        placed.descent = desc;
-        parts.push(placed);
     }
-    hstack(parts)
+    // A face with no MATH table has no variant: scale the operator up to
+    // Word's display operator height.
+    let ink = plain
+        .glyphs
+        .iter()
+        .map(|g| {
+            let m = font.glyph(g.gid);
+            font.scale(m.height() + m.depth(), size)
+        })
+        .fold(0.0_f32, f32::max);
+    let want = size * DISPLAY_OPERATOR_EM;
+    if ink <= 0.0 || ink >= want {
+        return plain;
+    }
+    text_run(font, chr, true, size * (want / ink))
+}
+
+/// One n-ary operator, its limits and its operand, as one box.
+fn nary_box(
+    dom: &Dom,
+    node: NodeId,
+    font: &MathFont,
+    size: f32,
+    display: bool,
+    depth: u32,
+) -> MathBox {
+    let pr = child(dom, node, "naryPr");
+    let chr = nary_char(dom, node);
+    let script = size * font.constants().script_percent;
+    let hidden = |local: &str| pr.is_some_and(|p| flag_on(dom, p, local));
+    let operator = nary_operator(font, &chr, size, display);
+    let sub = if hidden("subHide") {
+        None
+    } else {
+        child(dom, node, "sub").map(|n| layout(dom, n, font, script, display, depth))
+    };
+    let sup = if hidden("supHide") {
+        None
+    } else {
+        child(dom, node, "sup").map(|n| layout(dom, n, font, script, display, depth))
+    };
+    let body = child(dom, node, "e")
+        .map(|n| layout(dom, n, font, size, display, depth))
+        .unwrap_or_default();
+    let stacked = limits_stacked(dom, node, &chr, display);
+    let op_w = operator.width;
+    let op_asc = operator.ascent;
+    let op_desc = operator.descent;
+    let op_glyphs = operator.glyphs.len();
+    let gap = size * LIMIT_GAP;
+    let mut out = MathBox::default();
+    // An empty m:chr leaves no operator: the limits then stack around
+    // the operand.
+    let empty = operator.glyphs.is_empty();
+    // The width the limits need: with no operator they keep a column of
+    // their own and the operand sits under it.
+    let limit_w = sub
+        .as_ref()
+        .map(|s| s.width)
+        .unwrap_or(0.0)
+        .max(sup.as_ref().map(|s| s.width).unwrap_or(0.0));
+    let x = if stacked {
+        // The limits stack above and below the operator, centred on it.
+        append(&mut out, operator, 0.0, 0.0);
+        let (centre, asc, desc) = if empty {
+            (limit_w, body.ascent, body.descent)
+        } else {
+            (op_w, op_asc, op_desc)
+        };
+        if let Some(sub) = sub {
+            let sx = ((centre - sub.width) / 2.0).max(0.0);
+            // The lower limit's ink starts at the operator's ink bottom.
+            let dy = -(desc + sub.ascent);
+            append(&mut out, sub, sx, dy);
+        }
+        if let Some(sup) = sup {
+            let sx = ((centre - sup.width) / 2.0).max(0.0);
+            let dy = asc + gap + sup.descent;
+            append(&mut out, sup, sx, dy);
+        }
+        if empty { limit_w } else { op_w }
+    } else {
+        // The limits are scripts at the right of the operator.
+        append(&mut out, operator, 0.0, 0.0);
+        let mut scripts: f32 = 0.0;
+        if let Some(sub) = sub {
+            // The lower limit's baseline sits a little under the
+            // operator's ink bottom.
+            let dy = -(op_desc + gap / 2.0);
+            scripts = scripts.max(sub.width);
+            append(&mut out, sub, op_w, dy);
+        }
+        if let Some(sup) = sup {
+            // The upper limit's baseline sits a little under the
+            // operator's ink top, as Word draws it.
+            let dy = op_asc - gap;
+            scripts = scripts.max(sup.width);
+            append(&mut out, sup, op_w, dy);
+        }
+        op_w + scripts
+    };
+    let body_w = body.width;
+    if stacked && empty {
+        // The operand sits under the limits, centred on their column.
+        let body_x = ((limit_w - body_w) / 2.0).max(0.0);
+        append(&mut out, body, body_x, 0.0);
+        out.width = limit_w.max(body_w);
+    } else {
+        append(&mut out, body, x, 0.0);
+        out.width = x + body_w;
+    }
+    fit(&mut out, font);
+    // The big operator overflows the line, as Word's does: the line
+    // keeps the operator's own font size, and only the limits raise it.
+    let mut ascent = 0.0_f32;
+    let mut descent = 0.0_f32;
+    for (i, glyph) in out.glyphs.iter().enumerate() {
+        let m = font.glyph(glyph.gid);
+        let face = if i < op_glyphs { size } else { glyph.size };
+        ascent = ascent.max(glyph.y + font.scale(m.height(), face));
+        descent = descent.max(font.scale(m.depth(), face) - glyph.y);
+    }
+    out.ascent = ascent;
+    out.descent = descent;
+    out
 }
 
 fn math_run(dom: &Dom, node: NodeId, font: &MathFont, size: f32) -> MathBox {
@@ -525,6 +676,22 @@ fn collect_text(dom: &Dom, node: NodeId, out: &mut String) {
     for i in 0..dom.child_count(node) {
         collect_text(dom, dom.child_at(node, i), out);
     }
+}
+
+/// One glyph, drawn at the given size: the operator the font's MATH
+/// table gives for a display equation.
+fn text_run_gid(font: &MathFont, gid: u16, text: &str, size: f32) -> MathBox {
+    let mut out = MathBox::default();
+    out.glyphs.push(MathGlyph {
+        text: text.to_string(),
+        gid,
+        x: 0.0,
+        y: 0.0,
+        size,
+    });
+    out.width = font.scale(font.glyph(gid).advance, size);
+    fit(&mut out, font);
+    out
 }
 
 fn text_run(font: &MathFont, text: &str, upright: bool, size: f32) -> MathBox {
@@ -875,9 +1042,87 @@ mod tests {
         let (x, i, n) = (glyph(&b, 'x'), glyph(&b, 'i'), glyph(&b, 'n'));
         assert!(op.x < i.x && i.x < x.x, "{b:?}");
         assert!(i.y < 0.0 && n.y > 0.0 && x.y == 0.0, "{b:?}");
-        // No `m:chr`: no operator glyph, the parts alone.
+        // No `m:chr`: the integral sign, as Word draws it.
         let plain = lay(&font, false, &format!("<m:nary>{X}</m:nary>"));
-        assert_eq!(plain.glyphs.len(), 1, "{plain:?}");
+        assert!(
+            plain.glyphs.iter().any(|g| g.text.contains('\u{222B}')),
+            "{plain:?}"
+        );
+        // An empty `m:chr`: no operator glyph at all.
+        let bare = lay(
+            &font,
+            false,
+            &format!(r#"<m:nary><m:naryPr><m:chr m:val=""/></m:naryPr>{X}</m:nary>"#),
+        );
+        assert_eq!(bare.glyphs.len(), 1, "{bare:?}");
+    }
+
+    #[test]
+    fn math_layout_nary_draws_the_display_operator_with_the_fonts_math_variant() {
+        let font = stix();
+        let base = font.glyph_id('\u{2211}').expect("the sum sign");
+        let omml = "<m:nary><m:naryPr><m:chr m:val=\"\u{2211}\"/></m:naryPr>\
+             <m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary>";
+        let inline = lay(&font, false, omml);
+        let display = lay(&font, true, omml);
+        let op = |b: &MathBox| {
+            b.glyphs
+                .iter()
+                .find(|g| g.text.contains('\u{2211}'))
+                .expect("the operator")
+                .clone()
+        };
+        // The inline operator is the operator itself.
+        assert_eq!(op(&inline).gid, base, "{inline:?}");
+        // The display operator is the font's MATH variant, drawn at the
+        // equation's own size: Word does not scale the operator up.
+        let variants = font.vertical_variants(base);
+        assert!(!variants.is_empty(), "the face has MATH variants");
+        assert_ne!(op(&display).gid, base, "the display operator is a variant");
+        assert_eq!(
+            op(&display).size,
+            SIZE,
+            "the variant is drawn at the base size"
+        );
+        let chosen = font
+            .display_variant(base, font.display_operator_target(base))
+            .expect("a variant reaches the target");
+        assert_eq!(op(&display).gid, chosen, "{display:?}");
+        // The variant is taller than the operator Word draws inline.
+        let plain_ink = font.scale(font.glyph(base).height() + font.glyph(base).depth(), SIZE);
+        let tall_ink = font.scale(
+            font.glyph(chosen).height() + font.glyph(chosen).depth(),
+            SIZE,
+        );
+        assert!(tall_ink > plain_ink, "{tall_ink} is not above {plain_ink}");
+    }
+
+    #[test]
+    fn math_layout_nary_with_an_empty_character_keeps_its_limits_off_the_operand() {
+        let font = stix();
+        let omml = r#"<m:nary><m:naryPr><m:chr m:val=""/><m:limLoc m:val="undOvr"/></m:naryPr>             <m:sub><m:r><m:t>a</m:t></m:r></m:sub><m:sup><m:r><m:t>b</m:t></m:r></m:sup>             <m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary>"#;
+        let b = lay(&font, true, omml);
+        let x = glyph(&b, 'x');
+        let a = glyph(&b, 'a');
+        let bb = glyph(&b, 'b');
+        // The limits sit above and below the operand, not on it.
+        assert!(
+            bb.y > x.y,
+            "the upper limit is not above the operand: {b:?}"
+        );
+        assert!(a.y < x.y, "the lower limit is not below the operand: {b:?}");
+        // And they do not overlap it: the limits clear its ink.
+        let (btop, bbot) = span(&font, bb);
+        let (xtop, xbot) = span(&font, x);
+        assert!(
+            bbot > xtop,
+            "the upper limit is not clear of the operand: {b:?}"
+        );
+        let (atop, abot) = span(&font, a);
+        assert!(
+            abot < xbot,
+            "the lower limit is not clear of the operand: {b:?}"
+        );
     }
 
     #[test]
