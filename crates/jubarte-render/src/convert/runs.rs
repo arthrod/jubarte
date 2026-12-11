@@ -651,6 +651,37 @@ fn collect_fld_simple(
     ctx.field_emitted = saved_emitted;
 }
 
+/// The floating objects a `w:br` clears (ECMA-376 17.3.3.1). `none`
+/// clears nothing, like a break without the attribute.
+fn clear_kind(dom: &Dom, br: NodeId) -> ClearKind {
+    match attr_any(dom, br, "clear") {
+        Some("left") => ClearKind::Left,
+        Some("right") => ClearKind::Right,
+        Some("all") => ClearKind::All,
+        _ => ClearKind::None,
+    }
+}
+
+/// The clear kind of the break a run holds. A run with several breaks
+/// cannot tell them apart once its text is one string, so only a run
+/// with a single break keeps its kind.
+fn run_clear_kind(dom: &Dom, run: NodeId) -> ClearKind {
+    let mut found = ClearKind::None;
+    let mut breaks = 0;
+    for idx in 0..dom.child_count(run) {
+        let child = dom.child_at(run, idx);
+        if !dom.name_is(child, &W::name("br")) {
+            continue;
+        }
+        breaks += 1;
+        if breaks > 1 {
+            return ClearKind::None;
+        }
+        found = clear_kind(dom, child);
+    }
+    found
+}
+
 fn collect_runs_rec(
     ctx: &mut RunCollect<'_>,
     node: NodeId,
@@ -757,7 +788,11 @@ fn collect_runs_rec(
     if ctx.dom.name_is(node, &W::name("br")) {
         let kind = attr_any(ctx.dom, node, "type").unwrap_or("textWrapping");
         if kind == "textWrapping" {
-            runs.push(TextRun::new("\n", ctx.base.clone()));
+            let mut run = TextRun::new("\n", ctx.base.clone());
+            // A break that clears floating objects ends the line and
+            // starts the next one below them (ECMA-376 17.3.3.1).
+            run.clear = clear_kind(ctx.dom, node);
+            runs.push(run);
         }
         return;
     }
@@ -979,6 +1014,7 @@ fn collect_runs_rec(
                 let mut first = true;
                 for (piece, st) in small_caps_pieces(&text, &style) {
                     let mut run = TextRun::new(piece, st);
+                    run.clear = run_clear_kind(ctx.dom, node);
                     run.rev = rev;
                     run.pageref.clone_from(&pageref);
                     run.ref_name.clone_from(&ref_name);
@@ -1002,6 +1038,7 @@ fn collect_runs_rec(
                 let mut run = TextRun::new(text, style);
                 run.style.tint = open_tint(ctx);
                 run.style.tint_id = ctx.open.first().cloned();
+                run.clear = run_clear_kind(ctx.dom, node);
                 run.rev = rev;
                 run.pageref = pageref;
                 run.ref_name = ref_name;
