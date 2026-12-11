@@ -902,6 +902,21 @@ pub(super) struct FrameLeft {
     pub(super) y: f32,
 }
 
+/// `w:br/@w:clear`: the floating objects a text-wrapping break clears
+/// (ECMA-376 17.3.3.1). The line after such a break starts below them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum ClearKind {
+    /// No `w:clear`: the break ends the line like a plain one.
+    #[default]
+    None,
+    /// `w:clear="left"`: the floats at the column's left.
+    Left,
+    /// `w:clear="right"`: the floats at the column's right.
+    Right,
+    /// `w:clear="all"`: every float the line meets.
+    All,
+}
+
 #[derive(Clone)]
 pub(super) struct TextRun {
     pub(super) text: String,
@@ -1002,6 +1017,9 @@ pub(super) struct TextRun {
     /// Blip [`NodeId`] of a picture placeholder not yet bound to its
     /// `LaidImage`. Cleared by [`bind_flow_pictures`].
     pub(super) pic_src: Option<u32>,
+    /// The floating objects a `w:br` in this run clears. `None` on
+    /// every run that is not such a break (ECMA-376 17.3.3.1).
+    pub(super) clear: ClearKind,
 }
 
 impl TextRun {
@@ -1041,6 +1059,7 @@ impl TextRun {
             math: None,
             pic: None,
             pic_src: None,
+            clear: ClearKind::None,
         }
     }
 

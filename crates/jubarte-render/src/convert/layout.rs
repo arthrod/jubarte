@@ -164,6 +164,9 @@ pub(super) struct Layout<'a> {
     pub(super) nested_depth: u8,
     /// Active wrapSquare-style float from a `tblpPr` table.
     pub(super) side_float: Option<SideFloat>,
+    /// The floating objects of the paragraph being laid, for a
+    /// `w:br/@w:clear` break to clear (ECMA-376 17.3.3.1).
+    pub(super) para_floats: Vec<(ImageSlot, f32, f32)>,
     /// A topAndBottom float's band (top, bottom) hanging below its anchor
     /// paragraph: later lines that meet it start under it (8aea3634's
     /// rule under an empty paragraph sits above its heading).
@@ -356,6 +359,7 @@ impl<'a> Layout<'a> {
             last_style_id: String::new(),
             nested_depth: 0,
             side_float: None,
+            para_floats: Vec::new(),
             tb_band: None,
             tb_step: false,
             in_chrome_boxes: false,
@@ -2585,6 +2589,54 @@ impl<'a> Layout<'a> {
         top - n * step
     }
 
+    /// The lowest edge the line after a `w:br/@w:clear` break must
+    /// stay below: the bottom of every float the break clears that
+    /// meets the line the break ends (ECMA-376 17.3.3.1). `None` when
+    /// no float the break clears meets that line.
+    pub(super) fn clear_floor(&self, kind: ClearKind, line_top: f32, line_h: f32) -> Option<f32> {
+        let middle = self.flow_left() + self.content_width() * 0.5;
+        let mut floor: Option<f32> = None;
+        for (slot, w, h) in &self.para_floats {
+            let ImageSlot::Float {
+                wrap_square,
+                wrap_polygon,
+                dist_b,
+                dist_t,
+                ..
+            } = *slot
+            else {
+                continue;
+            };
+            // A float the text does not wrap beside (none, top and
+            // bottom) is no obstacle to clear.
+            if !wrap_square && !wrap_polygon {
+                continue;
+            }
+            let (dw, dh) = self.sized_wh(*slot, *w, *h, 1.0, 1.0);
+            let (fx, fy) = self.float_xy(dw, dh.max(1.0), *slot);
+            // The float's band against the line's: a float the line does
+            // not meet is not cleared.
+            if fy - dist_b >= line_top || fy + dh + dist_t <= line_top - line_h {
+                continue;
+            }
+            // Which side of the column the float stands on.
+            let on_left = fx + dw <= middle;
+            let on_right = fx >= middle;
+            let clears = match kind {
+                ClearKind::All => true,
+                ClearKind::Left => on_left || !on_right,
+                ClearKind::Right => on_right || !on_left,
+                ClearKind::None => false,
+            };
+            if !clears {
+                continue;
+            }
+            let bottom = fy - dist_b;
+            floor = Some(floor.map_or(bottom, |f: f32| f.min(bottom)));
+        }
+        floor
+    }
+
     pub(super) fn wrap_band_remaining(&self, images: &[LaidImage], boxes: &[LaidTextBox]) -> f32 {
         let mut rem = 0.0_f32;
         let mut consider = |slot: ImageSlot, w: f32, h: f32| {
@@ -2837,6 +2889,9 @@ impl<'a> Layout<'a> {
         // (842ef93738's header box repainted by every page it broke).
         let tail_bar = std::mem::take(&mut self.tail_bar);
         for (line_i, line) in lines.iter().enumerate() {
+            // A line that ends at a `w:br` clearing floating objects
+            // starts the next one below them (ECMA-376 17.3.3.1).
+            let clear_break = line.last().filter(|r| r.ends_line).map(|r| r.clear);
             if widow_break == Some(line_i) {
                 self.flow_break();
             }
@@ -3023,6 +3078,7 @@ impl<'a> Layout<'a> {
             // `drop` and `line_box` were fixed from the text box before the
             // picture deepened them. An exact line's baseline is still 4/5
             // down its box (00080142 Arial exact 12: 9.53).
+            let line_top = self.y;
             self.y -= grid_pad + drop;
             // With a label, line one starts on a custom stop inside the
             // gutter when the paragraph sets one (`marker_gutter_stop`).
@@ -3217,6 +3273,15 @@ impl<'a> Layout<'a> {
             } else {
                 (line_box - grid_pad - drop).max(1.0)
             };
+            // A text-wrapping break with `w:clear` ends the line and
+            // starts the next one below the floats it clears (ECMA-376
+            // 17.3.3.1): the next line's top drops to their bottom.
+            if let Some(clear) = clear_break
+                && clear != ClearKind::None
+                && let Some(floor) = self.clear_floor(clear, line_top, line_box)
+            {
+                self.y = self.y.min(floor);
+            }
         }
         // Do not skip empty/del-only pBdr (mini 217–220): no-redline
         // file_146 +0.026 but redline mean −0.020 (comments-lots family

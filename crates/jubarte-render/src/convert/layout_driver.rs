@@ -351,6 +351,14 @@ pub(super) fn layout_with_facts(
                             });
                             word.is_some_and(|w| pics + w > room)
                         };
+                    // A `w:br/@w:clear` break clears the floats of the
+                    // paragraph it ends (ECMA-376 17.3.3.1).
+                    let floats: Vec<(ImageSlot, f32, f32)> = images
+                        .iter()
+                        .map(|im| (im.slot, im.w, im.h))
+                        .chain(boxes.iter().map(|b| (b.slot, lay.box_w(b), lay.box_h(b))))
+                        .collect();
+                    lay.para_floats = floats;
                     if leads {
                         lay.space_before(style.before);
                         lay.at_page_top = false;
@@ -417,6 +425,7 @@ pub(super) fn layout_with_facts(
                             mid_joined = lay.join_mid_pictures(&flow, &style, runs, f, *list);
                         }
                     }
+                    lay.para_floats.clear();
                     lay.paint_hrule(&style);
                     lay.pbdr_joins = (false, false);
                     if pushed {
