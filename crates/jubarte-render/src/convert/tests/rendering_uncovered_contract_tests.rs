@@ -2333,7 +2333,7 @@ fn nested_tall_row_cut_respects_exact_height_and_cant_split_ownership() {
 }
 
 #[test]
-fn vertical_merge_from_xml_blocks_row_cut_without_losing_restart_text() {
+fn vertical_merge_from_xml_cuts_the_restart_row_without_losing_restart_text() {
     let fonts = embedded_fonts();
     let source = format!(
         r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>{}{}</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#,
@@ -2346,7 +2346,14 @@ fn vertical_merge_from_xml_blocks_row_cut_without_losing_restart_text() {
     assert_eq!(rows[0][0].rowspan, 2);
     assert_eq!(cell_text(&rows[0][0]), "FirstSecond");
     let lay = Layout::new(&fonts, compact_page(), HfChrome::default(), 15);
-    assert!(lay.split_row_cells(&rows[0], 20.0, &cols).is_none());
+    // A row that starts a vertical merge is cut like any other row
+    // (#366): the head keeps the text that fits and the tail carries
+    // the rest, so the merge's text is not lost.
+    let (head, tail, _) = lay
+        .split_row_cells(&rows[0], 30.0, &cols)
+        .expect("the row that starts the merge is cut");
+    assert_eq!(cell_text(&head[0]), "First");
+    assert_eq!(cell_text(&tail[0]), "Second");
     assert!(rows[1].is_empty());
 }
 

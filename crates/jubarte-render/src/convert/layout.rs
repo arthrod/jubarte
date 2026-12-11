@@ -7868,7 +7868,11 @@ impl<'a> Layout<'a> {
             if notes_h > 0.0 && !self.at_page_top {
                 let floor = self.chrome_floor() + self.footnote_block_h() + notes_h;
                 let cells = work[ri].0.cells();
-                let rules = row_top_rule(cells, geom, ri) + split_bottom_rule(cells, geom);
+                // The rule measured here is the one of the row this entry
+                // came from, not of the work slot it sits in: an earlier
+                // cut shifts the slots.
+                let orig = Self::orig_row_index(&work, ri);
+                let rules = row_top_rule(cells, geom, orig) + split_bottom_rule(cells, geom);
                 let moves = self.y - work[ri].1 < floor
                     && (work[ri].2
                         || self
@@ -7921,7 +7925,12 @@ impl<'a> Layout<'a> {
             for ri in paint {
                 let row = work[ri].0.cells();
                 let rh = work[ri].1;
-                let rule = row_top_rule(row, geom, ri);
+                // The rule the row's content stands below is the one of
+                // the row this entry came from, not of the work slot it
+                // sits in: an earlier cut shifts the slots, and a row
+                // that reads its neighbour's rule draws its neighbour's
+                // top rule under its text (#366).
+                let rule = row_top_rule(row, geom, Self::orig_row_index(&work, ri));
                 self.at_page_top = false;
                 self.y -= rh;
                 let y_top = self.y + rh;
@@ -8389,7 +8398,8 @@ impl<'a> Layout<'a> {
 
     /// Splits `work[ri]` at the page end when it does not fit: each cell
     /// keeps the paragraphs that fit, the rest continue as the next row.
-    /// Rows with rowspans, nested tables or vAlign center stay whole.
+    /// Rows with nested tables stay whole; a row that starts a vertical
+    /// merge is cut like any other row (#366).
     /// Word never breaks a row inside its trHeight: 0000c5b9's 160pt row
     /// moves whole when 73pt remain, while 0126ebd8's 654pt row breaks
     /// only past its minimum.
@@ -8402,13 +8412,21 @@ impl<'a> Layout<'a> {
     ) {
         let room = self.y - self.body_floor;
         let (row, rh, min) = (work[ri].0.cells(), work[ri].1, work[ri].3);
-        if rh <= room + 0.5
-            || room < 1.0
-            || room < min
-            // Word breaks a centred or bottom-aligned row like any other
-            // (va6_Ctr/Bot/Top_0930 probes): only row spans stay whole.
-            || row.iter().any(|c| c.rowspan > 1)
-        {
+        if rh <= room + 0.5 || room < 1.0 || room < min {
+            return;
+        }
+        // Word breaks a centred or bottom-aligned row like any other
+        // (va6_Ctr/Bot/Top_0930 probes).
+        // A row that only continues a merge cut at the page end stays
+        // whole: the merged cell's box spans it, and a cut would leave
+        // the merge's rest without the cell that holds it (#366).
+        if work[..ri].iter().enumerate().any(|(r, (src, ..))| {
+            matches!(src, RowSrc::Owned(_))
+                && src
+                    .cells()
+                    .iter()
+                    .any(|c| c.rowspan > 1 && r + c.rowspan > ri)
+        }) {
             return;
         }
         // Our estimate of a row holding nested tables runs long (00f45b1b's
@@ -8434,11 +8452,24 @@ impl<'a> Layout<'a> {
         // The cells hold what fits between the row's top rule and the
         // table's bottom rule, which the cut part closes with (Word 16
         // probes fs2 2026-10-02: a 3pt rule stops the part 3pt sooner).
-        let rules = row_top_rule(row, geom, ri) + split_bottom_rule(row, geom);
-        let Some((head, tail, nested_broke)) = self.split_row_cells(row, room - rules, col_w)
+        // The rules and the heights below are the ones of the row this
+        // entry came from, not of the work slot it sits in: an earlier
+        // cut shifts the slots.
+        let orig = Self::orig_row_index(work, ri);
+        let rules = row_top_rule(row, geom, orig) + split_bottom_rule(row, geom);
+        let Some((mut head, mut tail, nested_broke)) =
+            self.split_row_cells(row, room - rules, col_w)
         else {
             return;
         };
+        // The merge that starts in this row closes in the head: its cell
+        // spans this row alone, and the tail's keeps the span over the
+        // rows the merge continues over (Word's cut row, #366).
+        for (h, t) in head.iter_mut().zip(tail.iter_mut()) {
+            if t.rowspan > 1 {
+                h.rowspan = 1;
+            }
+        }
         // A nested table breaks between its rows (English part b c8d1d38a's
         // one-row form starts its 26-row table on page 1, as in Word). One
         // that cannot, such as a single tall nested row, keeps a row that a
@@ -8458,12 +8489,16 @@ impl<'a> Layout<'a> {
             .iter()
             .map(|c| c.pad_t + c.pad_b)
             .fold(0.0_f32, f32::max);
+        // The merged cell's content is not the tail row's own: it runs
+        // on over the rows the merge continues over, which hold it
+        // (table_row_heights gives the span's last row the rest).
         let tail_h = tail
             .iter()
+            .filter(|c| c.rowspan <= 1)
             .map(height)
             .fold(0.0_f32, f32::max)
             .max(min + pads)
-            + row_top_rule(row, geom, ri)
+            + row_top_rule(row, geom, orig)
             + if last_row {
                 split_bottom_rule(row, geom)
             } else {
@@ -8484,6 +8519,21 @@ impl<'a> Layout<'a> {
             })
             .fold(0.0_f32, f32::max)
             .max(min);
+        // The rows a merge spans must hold the content that stayed on
+        // this page: the head's part left the page, so the last of them
+        // gives its room back (Word 16: the cut row's span ends with the
+        // content it still holds).
+        let spans: Vec<(usize, f32)> = tail
+            .iter()
+            .filter(|c| c.rowspan > 1)
+            .map(|c| {
+                (
+                    c.rowspan,
+                    cell_content_height(self.fonts, c, col_w) + row_top_rule(row, geom, orig),
+                )
+            })
+            .filter(|(span, _)| ri + span <= work.len())
+            .collect();
         work[ri] = (
             RowSrc::Head(head),
             (head_h + rules).min(room - 0.01),
@@ -8491,6 +8541,15 @@ impl<'a> Layout<'a> {
             0.0,
         );
         work.insert(ri + 1, (RowSrc::Owned(tail), tail_h, false, min));
+        for (span, need) in spans {
+            let last = ri + span;
+            let orig_last = Self::orig_row_index(work, last);
+            let last_cells = work[last].0.cells();
+            let need = need + row_bottom_rule(last_cells, geom, orig_last);
+            let natural = table_row_height_pt(self.fonts, last_cells, col_w, geom, orig_last);
+            let others: f32 = work[ri + 1..last].iter().map(|w| w.1).sum();
+            work[last].1 = natural.max(need - others);
+        }
     }
 
     /// A row's cells cut where `room` points run out: the heads, the
@@ -8502,7 +8561,7 @@ impl<'a> Layout<'a> {
         room: f32,
         col_w: &[f32],
     ) -> Option<(Vec<TableCell>, Vec<TableCell>, bool)> {
-        if room < 1.0 || row.iter().any(|c| c.rowspan > 1) {
+        if room < 1.0 {
             return None;
         }
         let height = |cell: &TableCell| cell_content_height(self.fonts, cell, col_w);
@@ -9953,6 +10012,19 @@ impl<'a> Layout<'a> {
         } else {
             self.section_page_label()
         }
+    }
+
+    /// The row a work entry came from: a cut row leaves a head above
+    /// the break and a tail below it, and a tail cut again leaves a
+    /// second head, so a row cut L times stands for L heads and one
+    /// tail, of which the L heads are the extra slots the cuts took.
+    /// The original row is the work index less the heads before it.
+    pub(super) fn orig_row_index(work: &[(RowSrc<'_>, f32, bool, f32)], k: usize) -> usize {
+        let heads = work[..k]
+            .iter()
+            .filter(|(src, ..)| matches!(src, RowSrc::Head(_)))
+            .count();
+        k - heads
     }
 
     fn resolve_fields(&self, runs: &[TextRun], _page_no: usize) -> Vec<TextRun> {
