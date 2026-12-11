@@ -9338,11 +9338,16 @@ impl<'a> Layout<'a> {
 
     fn draw_line_of_runs_at(&mut self, runs: &[TextRun], y: f32, align: Align) {
         // A right-framed run (PAGE in a framePr) ends at the right margin
-        // on this line; the rest lays out as if it were not there.
-        let framed = |r: &TextRun| r.frame_right || r.frame_center;
+        // on this line; a left-framed one stands at its own x on it; the
+        // rest lays out as if it were not there.
+        let framed = |r: &TextRun| r.frame_right || r.frame_center || r.frame_left.is_some();
         if runs.iter().any(framed) {
             let (frame, rest): (Vec<TextRun>, Vec<TextRun>) =
                 runs.iter().cloned().partition(|r| framed(r));
+            // A left frame stands at its own x; the right and the centred
+            // ones share the rest of the frame's runs.
+            let (left, frame): (Vec<TextRun>, Vec<TextRun>) =
+                frame.into_iter().partition(|r| r.frame_left.is_some());
             let w: f32 = frame
                 .iter()
                 .map(|r| {
@@ -9363,6 +9368,35 @@ impl<'a> Layout<'a> {
             };
             for run in &frame {
                 x = self.paint_run(run, x, y);
+            }
+            // The left frame's `w:y` is from the anchor's text top, so its
+            // baseline moves with its own ascent (#380).
+            let ascent_of = |runs: &[TextRun]| -> f32 {
+                runs.iter()
+                    .filter(|r| !r.text.trim().is_empty() || r.field != FieldKind::None)
+                    .map(|r| {
+                        let f = self
+                            .fonts
+                            .resolve(&r.style.family, r.style.bold, r.style.italic);
+                        self.fonts.get(f).ascent_pt(r.style.layout_size())
+                    })
+                    .fold(0.0_f32, f32::max)
+            };
+            if let Some(at) = left.first().and_then(|r| r.frame_left) {
+                let frame_ascent = ascent_of(&left);
+                let anchor_ascent = match ascent_of(&rest) {
+                    0.0 => frame_ascent,
+                    ascent => ascent,
+                };
+                let dy = at.y + frame_ascent - anchor_ascent;
+                let mut x = if at.from_page {
+                    at.x
+                } else {
+                    self.page.margin_l + at.x
+                };
+                for run in &left {
+                    x = self.paint_run(run, x, y + dy);
+                }
             }
             if !rest.is_empty() {
                 self.draw_line_of_runs(&rest, y, align);
