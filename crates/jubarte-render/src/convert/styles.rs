@@ -1411,6 +1411,62 @@ pub(super) fn char_refs(xml: &str) -> impl Iterator<Item = char> + '_ {
     })
 }
 
+/// The families a part's runs paint in, with the style they ask for:
+/// the `w:rFonts` slots of a run and the run's bold and italic flags.
+///
+/// The style is what the run's own `w:rPr` says: a style the run
+/// inherits is the document's own business, and the caller asks for the
+/// family anyway.
+pub(super) fn rfont_needs(xml: &str) -> Vec<(String, bool, bool)> {
+    let mut out: Vec<(String, bool, bool)> = Vec::new();
+    let mut rest = xml;
+    while let Some(at) = rest.find("<w:rPr") {
+        rest = &rest[at..];
+        let end = rest
+            .find("</w:rPr>")
+            .map(|end| end + "</w:rPr>".len())
+            .unwrap_or_else(|| rest.find('>').map(|end| end + 1).unwrap_or(rest.len()));
+        let block = &rest[..end];
+        rest = &rest[end..];
+        let bold = flag_set(block, "<w:b");
+        let italic = flag_set(block, "<w:i");
+        for name in font_attr_names(
+            block,
+            &["w:ascii=\"", "w:hAnsi=\"", "w:eastAsia=\"", "w:cs=\""],
+        ) {
+            if !out
+                .iter()
+                .any(|(other, b, i)| *other == name && *b == bold && *i == italic)
+            {
+                out.push((name, bold, italic));
+            }
+        }
+    }
+    out
+}
+
+/// A run property flag is set: the element is there and does not say
+/// `w:val="0"`.
+fn flag_set(block: &str, element: &str) -> bool {
+    let mut rest = block;
+    while let Some(at) = rest.find(element) {
+        let after = &rest[at + element.len()..];
+        let Some(end) = after.find('>') else {
+            return false;
+        };
+        let tag = &after[..end];
+        rest = &after[end..];
+        if !tag.starts_with(' ') && !tag.starts_with('/') && !tag.starts_with('>') {
+            continue;
+        }
+        if tag.contains("w:val=\"0\"") || tag.contains("w:val=\"false\"") {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 pub(super) fn rfont_names(xml: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for key in [

@@ -38,6 +38,8 @@
 //! wasm-pack build --target nodejs --release
 //! ```
 
+use std::sync::Arc;
+
 use wasm_bindgen::prelude::*;
 
 /// The engine, mirrored under the historical `jubarte::` paths the
@@ -351,6 +353,20 @@ pub fn docx_to_pdf(
     jubarte::convert::docx_to_pdf_with(docx, options).map_err(js_err)
 }
 
+/// The font resolutions of a DOCX, as a JSON array (#439).
+///
+/// The rows are the ones `jubarte convert --font-report` writes: one per
+/// distinct family and style the document paints in, with the physical
+/// face that answered. The machine's own fonts are registered before the
+/// report is made, when the build can reach them.
+#[cfg(feature = "pdf")]
+#[wasm_bindgen(js_name = fontReport)]
+pub fn font_report(docx: &[u8]) -> Result<String, JsValue> {
+    let out = jubarte::convert::docx_to_pdf_report(docx, jubarte::convert::PdfOptions::default())
+        .map_err(js_err)?;
+    Ok(jubarte::convert::font_report_json(&out.font_report))
+}
+
 /// Number of pages in a PDF (cheap object scan; `0` if the bytes are not a
 /// readable PDF).
 ///
@@ -369,10 +385,104 @@ pub fn pdf_page_count(pdf: &[u8]) -> usize {
 /// registered under that name when no file on the machine has one. The
 /// family name is matched case-insensitively, and the bytes must be a
 /// font program; anything else is refused with an error.
+///
+/// `faceIndex` picks the face of a collection the bytes hold: face 0 of a
+/// plain font file, another face of a `.ttc` (#439).
+///
+/// The program counts as the pack's. The machine's own font is registered
+/// with [`registerSystemFont`], and it answers before the pack's.
 #[cfg(feature = "pdf")]
 #[wasm_bindgen(js_name = registerFont)]
-pub fn register_font(family: &str, bold: bool, italic: bool, bytes: &[u8]) -> Result<(), JsValue> {
-    jubarte_render::register_font(family, bold, italic, bytes.to_vec()).map_err(js_err)
+pub fn register_font(
+    family: &str,
+    bold: bool,
+    italic: bool,
+    bytes: &[u8],
+    face_index: Option<u32>,
+) -> Result<(), JsValue> {
+    jubarte_render::register_font_at(
+        family,
+        bold,
+        italic,
+        Arc::from(bytes.to_vec()),
+        jubarte_render::FontSource::Pack,
+        face_index.unwrap_or(0),
+    )
+    .map_err(js_err)
+}
+
+/// Register the machine's own font program under the Word family name it
+/// is the face of (#439).
+///
+/// The machine's own face answers for the family before the pack's, and
+/// it is measured on its own program: it is the face Word draws, not a
+/// stand-in for it.
+#[cfg(feature = "pdf")]
+#[wasm_bindgen(js_name = registerSystemFont)]
+pub fn register_system_font(
+    family: &str,
+    bold: bool,
+    italic: bool,
+    bytes: &[u8],
+    face_index: Option<u32>,
+) -> Result<(), JsValue> {
+    jubarte_render::register_font_at(
+        family,
+        bold,
+        italic,
+        Arc::from(bytes.to_vec()),
+        jubarte_render::FontSource::System,
+        face_index.unwrap_or(0),
+    )
+    .map_err(js_err)
+}
+
+/// Register several faces of one font program (#439).
+///
+/// The bytes are one font file, and `faces` names the families and the
+/// styles to register them under:
+/// `[{"family":"MS Gothic","bold":false,"italic":false,"faceIndex":0}]`.
+/// The faces of one collection share one buffer, so a collection is read
+/// once. `source` is "system" for the machine's own font and anything
+/// else for the pack's.
+#[cfg(feature = "pdf")]
+#[wasm_bindgen(js_name = registerFontFaces)]
+pub fn register_font_faces(
+    bytes: &[u8],
+    faces: &str,
+    source: &str,
+) -> Result<usize, JsValue> {
+    #[derive(serde::Deserialize)]
+    struct FaceSpec {
+        family: String,
+        #[serde(default)]
+        bold: bool,
+        #[serde(default)]
+        italic: bool,
+        #[serde(default, rename = "faceIndex")]
+        face_index: u32,
+    }
+    let specs: Vec<FaceSpec> = serde_json::from_str(faces).map_err(js_err)?;
+    let source = if source == "system" {
+        jubarte_render::FontSource::System
+    } else {
+        jubarte_render::FontSource::Pack
+    };
+    let program: Arc<[u8]> = Arc::from(bytes.to_vec());
+    let mut count = 0usize;
+    for spec in specs {
+        jubarte_render::register_font_at(
+            &spec.family,
+            spec.bold,
+            spec.italic,
+            Arc::clone(&program),
+            source,
+            spec.face_index,
+        )
+        .map_err(js_err)?;
+        count += 1;
+    }
+    Ok(count)
 }
 
 /// How many font programs are registered: the registerFont calls that are
@@ -381,6 +491,80 @@ pub fn register_font(family: &str, bold: bool, italic: bool, bytes: &[u8]) -> Re
 #[wasm_bindgen(js_name = registeredFontCount)]
 pub fn registered_font_count() -> usize {
     jubarte_render::registered_font_count()
+}
+
+/// Drop every registered font program (#439).
+#[cfg(feature = "pdf")]
+#[wasm_bindgen(js_name = clearRegisteredFonts)]
+pub fn clear_registered_fonts() {
+    jubarte_render::clear_registered_fonts();
+}
+
+/// The font families a DOCX asks for (#439).
+///
+/// The font table's rows and their `w:altName`s, the styles, the theme
+/// (its major and minor faces, the East Asian and complex-script ones
+/// too), the runs' `w:rFonts` slots, the numbering and the other
+/// stories: every family a page can be painted in.
+///
+/// The list is JSON: an array of `{"family":…,"bold":…,"italic":…}`.
+#[cfg(feature = "pdf")]
+#[wasm_bindgen(js_name = documentFontFamilies)]
+pub fn document_font_families(docx: &[u8]) -> Result<String, JsValue> {
+    let needs = jubarte::convert::document_font_families(docx).map_err(js_err)?;
+    serde_json::to_string(&needs).map_err(js_err)
+}
+
+/// Where the machine's own fonts are looked for (#439).
+///
+/// The folders and the file names are the native build's own, so the
+/// npm build reads the same places the native build reads:
+///
+/// - `dirs` the folders the family is looked for in, in order;
+/// - `slotDirs` and `slotFiles` the folders and the file names a
+///   catalogue slot answers to, by style;
+/// - `slotPostscripts` and `slotCloudDir` the PostScript names the
+///   slot's own program carries, and the cloud folder that holds it;
+/// - `cjkDirs` and `cjkStems` the folders and the file stems an East
+///   Asian family answers to;
+/// - `cloudRoot` Word's cloud-font cache, where each family has a
+///   folder of its own.
+///
+/// `system` false leaves the machine's own folders out, as
+/// `JUBARTE_SYSTEM_FONTS=off` does in the native build.
+#[cfg(feature = "pdf")]
+#[wasm_bindgen(js_name = fontSearchPolicy)]
+pub fn font_search_policy(family: &str, system: bool, env: &str) -> Result<String, JsValue> {
+    let env: jubarte::convert::FontEnvironment = serde_json::from_str(env).map_err(js_err)?;
+    let policy = jubarte::convert::font_search_policy(family, system, &env);
+    serde_json::to_string(&policy).map_err(js_err)
+}
+
+/// What a font program says about itself (#439).
+///
+/// The `name`, `OS/2` and `post` tables of the face, read apart: a
+/// caller can read them with positioned reads and never hold a whole
+/// font file. The answer is JSON:
+/// `{"families":[{"name":…,"id":1}],"wordFamily":…,"bold":…,"italic":…,"slanted":…,"passAdjust":…}`.
+#[cfg(feature = "pdf")]
+#[wasm_bindgen(js_name = fontFaceFacts)]
+pub fn font_face_facts(name: &[u8], os2: &[u8], post: &[u8]) -> Result<String, JsValue> {
+    let facts = jubarte::convert::font_face_facts(name, os2, post);
+    serde_json::to_string(&facts).map_err(js_err)
+}
+
+/// A family name folded the way the native build folds it (#439).
+#[cfg(feature = "pdf")]
+#[wasm_bindgen(js_name = foldFontFamily)]
+pub fn fold_font_family(name: &str) -> String {
+    jubarte::convert::fold_font_family(name)
+}
+
+/// A name folded the way the native build folds a file name (#439).
+#[cfg(feature = "pdf")]
+#[wasm_bindgen(js_name = normalizeFontName)]
+pub fn normalize_font_name(name: &str) -> String {
+    jubarte::convert::normalize_font_name(name)
 }
 
 #[cfg(feature = "doc")]

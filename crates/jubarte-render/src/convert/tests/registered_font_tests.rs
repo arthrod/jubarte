@@ -11,13 +11,13 @@ use super::*;
 use std::io::{Cursor, Write};
 
 /// The program the tests register: the repository's own Liberation faces.
-fn liberation(file: &str) -> Vec<u8> {
+pub(super) fn liberation(file: &str) -> Vec<u8> {
     let path = format!("{}/assets/fonts/{file}", env!("CARGO_MANIFEST_DIR"));
     std::fs::read(&path).unwrap_or_else(|e| panic!("the repository's {file}: {e}"))
 }
 
 /// A package with one run in `family`.
-fn docx_with_family(family: &str) -> Vec<u8> {
+pub(super) fn docx_with_family(family: &str) -> Vec<u8> {
     let mut buf = Vec::new();
     {
         let mut z = zip::ZipWriter::new(Cursor::new(&mut buf));
@@ -43,7 +43,7 @@ fn docx_with_family(family: &str) -> Vec<u8> {
 }
 
 /// The report row of `family` in a conversion of a one-run package.
-fn report_row(docx: &[u8], family: &str) -> FontReportEntry {
+pub(super) fn report_row(docx: &[u8], family: &str) -> FontReportEntry {
     let out = super::docx_to_pdf_report(docx, super::PdfOptions::default()).expect("convert");
     out.font_report
         .iter()

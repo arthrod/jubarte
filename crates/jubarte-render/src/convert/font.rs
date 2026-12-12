@@ -28,7 +28,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
-use crate::registered;
+use crate::registered::{self, FontSource};
 
 /// `w:noBreakHyphen` in run text: the line breaker never splits at it.
 pub(crate) const NO_BREAK_HYPHEN: char = '\u{2011}';
@@ -1365,7 +1365,7 @@ fn registered_stand_in_line(family: &str, bytes: &[u8]) -> Option<FamilyLine> {
 
 /// The families a program carries in its name table: the family (ID 1)
 /// and the typographic family (ID 16).
-fn program_families(bytes: &[u8]) -> Vec<String> {
+pub(crate) fn program_families(bytes: &[u8]) -> Vec<String> {
     let Ok(face) = ttf_parser::Face::parse(bytes, 0) else {
         return Vec::new();
     };
@@ -2335,6 +2335,10 @@ fn load_slot_with(
 /// stand-in for it (the wasm build embeds one, and the pack's face is
 /// the better one). The program keeps its own glyphs, and the run is
 /// measured with the family's own advances, as Word measures it (#362).
+///
+/// The machine's own face of the family is not a stand-in: it is the
+/// program Word draws, and it is measured on its own program, as the
+/// file on disk is (#439).
 pub(crate) fn registered_program(id: FaceId) -> Option<Face<'static>> {
     let family = id.logical_family();
     let registered = registered::registered_faces(family);
@@ -2346,23 +2350,37 @@ pub(crate) fn registered_program(id: FaceId) -> Option<Face<'static>> {
         return None;
     }
     let style = (id.is_bold_style(), id.is_italic_style());
-    registered
+    let entry = registered
         .into_iter()
-        .find(|((bold, italic), _)| (*bold, *italic) == style)
-        .and_then(|((_, _), bytes)| program_face(id, bytes.to_vec()))
-        .map(|mut face| {
-            if let Some(line) = id.family_line() {
-                face.measure_family_line(&line);
-            }
-            if let Some(family) = id.stand_in_family() {
-                face.measure_family_advances(super::font_widths::advances(
-                    family,
-                    id.is_bold_style(),
-                    id.is_italic_style(),
-                ));
-            }
-            face
-        })
+        .find(|entry| (entry.bold, entry.italic) == style)?;
+    let mut face = program_face(id, entry.bytes.to_vec())?;
+    // The machine's own face of the family keeps its own program (#439).
+    if entry.own_family {
+        return Some(face);
+    }
+    if let Some(line) = id.family_line() {
+        face.measure_family_line(&line);
+    }
+    if let Some(family) = id.stand_in_family() {
+        face.measure_family_advances(super::font_widths::advances(
+            family,
+            id.is_bold_style(),
+            id.is_italic_style(),
+        ));
+    }
+    Some(face)
+}
+
+/// The registered faces of a family as the style and the program, the
+/// shape the fallback loaders take.
+type RegisteredFaces = Vec<((bool, bool), Arc<[u8]>)>;
+
+/// The registered faces of a family as the style and the program.
+fn registered_faces_by_style(family: &str) -> RegisteredFaces {
+    registered::registered_faces(family)
+        .into_iter()
+        .map(|entry| ((entry.bold, entry.italic), entry.bytes))
+        .collect()
 }
 
 /// The system file Word draws for the slot ([`system_override`]).
@@ -2378,7 +2396,7 @@ fn host_program(id: FaceId) -> Option<Face<'static>> {
         // A face a caller registered answers where an installed one
         // would (#436): the disk keeps priority.
         if faces.is_empty() {
-            faces = registered::registered_faces(family)
+            faces = registered_faces_by_style(family)
                 .into_iter()
                 .map(|((bold, italic), bytes)| ((bold, italic), bytes.to_vec()))
                 .collect();
@@ -2493,8 +2511,9 @@ pub(crate) struct Fonts<'a> {
     /// slot for, and whether that style is faked on them.
     stand_ins: HashMap<u16, bool>,
     /// The faces in `extra` a caller registered at runtime (#436): their
-    /// program says so, and the report names them as the source.
-    registered: HashSet<u16>,
+    /// program says so, and the report names them as the source: the
+    /// machine's own face of the family, or the pack's stand-in (#439).
+    registered: HashMap<u16, (FontSource, bool)>,
 }
 
 impl<'a> Fonts<'a> {
@@ -2504,7 +2523,7 @@ impl<'a> Fonts<'a> {
             extra_index: HashMap::new(),
             catalogue_slots: Mutex::new(HashMap::new()),
             stand_ins: HashMap::new(),
-            registered: HashSet::new(),
+            registered: HashMap::new(),
         }
     }
 
@@ -2542,7 +2561,7 @@ impl<'a> Fonts<'a> {
         bold: bool,
         italic: bool,
         bytes: &'a [u8],
-        registered: Option<&(String, bool, bool)>,
+        registered: Option<&registered::RegisteredFace>,
     ) {
         // PDF FontFile2 carries TrueType outlines only: a CFF face (an .otf
         // or a CFF .odttf) would reach the writer unembeddable. Such a family
@@ -2559,32 +2578,39 @@ impl<'a> Fonts<'a> {
         else {
             return;
         };
-        // A machine without the family paints this copy where Word paints
-        // the installed face, so it is measured on that face's line (#403).
-        Self::measure_on_slot_line(&mut face, family, bold, italic);
+        // The machine's own face of the family is the program Word draws:
+        // it is measured on its own program, as the file on disk is (#439).
+        if registered.is_none_or(|entry| !entry.own_family) {
+            // A machine without the family paints this copy where Word paints
+            // the installed face, so it is measured on that face's line (#403).
+            Self::measure_on_slot_line(&mut face, family, bold, italic);
+        }
         let Ok(idx) = u16::try_from(self.extra.len()) else {
             return;
         };
-        if let Some((name, reg_bold, reg_italic)) = registered {
+        if let Some(entry) = registered
+            && !entry.own_family
+        {
             // A registered face stands in for the Word family it was
             // registered under: Word lays that family out with the family's
             // own advances, and the catalogue stand-ins do the same (#362).
             face.measure_family_advances(super::font_widths::advances(
-                name,
-                *reg_bold,
-                *reg_italic,
+                &entry.family,
+                entry.bold,
+                entry.italic,
             ));
             // And with the family's own line, where the table knows it: a
             // program of another family (Noto Serif JP for MS Mincho) has
             // another family's line, and Word lays the text out with the
             // family's (#436).
-            if let Some(line) = registered_stand_in_line(name, bytes) {
+            if let Some(line) = registered_stand_in_line(&entry.family, bytes) {
                 face.measure_family_line(&line);
             }
         }
         self.extra.push(face);
-        if registered.is_some() {
-            self.registered.insert(idx);
+        if let Some(entry) = registered {
+            self.registered
+                .insert(idx, (entry.source, entry.own_family));
         }
         if let Ok(slots) = self.catalogue_slots.get_mut() {
             slots.clear();
@@ -2952,8 +2978,15 @@ impl<'a> Fonts<'a> {
                 face,
                 FontReportEntry {
                     requested: family.to_string(),
-                    step: if self.registered.contains(&idx) {
-                        FontStep::Registered
+                    step: if let Some((source, own_family)) = self.registered.get(&idx) {
+                        match (source, own_family) {
+                            // The machine's own face of the family is the
+                            // face Word draws (#439): the report gives it
+                            // the step an installed face gets, as the
+                            // native build does.
+                            (FontSource::System, true) => FontStep::Embedded,
+                            _ => FontStep::Registered,
+                        }
                     } else if stand_in.is_some() {
                         FontStep::OpenFallback
                     } else {
@@ -2972,8 +3005,11 @@ impl<'a> Fonts<'a> {
                 face,
                 FontReportEntry {
                     requested: family.to_string(),
-                    step: if self.registered.contains(&idx) {
-                        FontStep::Registered
+                    step: if let Some((source, own_family)) = self.registered.get(&idx) {
+                        match (source, own_family) {
+                            (FontSource::System, true) => FontStep::Embedded,
+                            _ => FontStep::Registered,
+                        }
                     } else {
                         FontStep::Generic
                     },
@@ -3133,7 +3169,10 @@ impl<'a> Fonts<'a> {
     }
 
     fn catalogue_step(id: FaceId) -> FontStep {
-        if system_override(id).is_some() {
+        // A machine's own face of the family is the family installed, and
+        // the report says so (#439): the wasm build finds the file the
+        // native build finds, and reads it itself.
+        if system_override(id).is_some() || registered::system_face(id.logical_family()) {
             FontStep::Explicit
         } else {
             FontStep::OpenFallback
@@ -3157,17 +3196,19 @@ impl<'a> Fonts<'a> {
 /// `requested` is `family` itself, ignoring case, spaces, hyphens and an
 /// `MT` or `PS MT` suffix (`Arial MT`, `Times New Roman PS MT`), or one of its metric-identical
 /// open twins the catalogue bundles (`Carlito` for Calibri).
+/// A family name folded for comparison: no case, spaces or hyphens, and
+/// no trailing "PS MT" or "MT" ("Times New Roman PS MT" and "Arial MT";
+/// never a lone "ps", for "Warps" is not "War").
+pub(crate) fn squash_family(s: &str) -> String {
+    let key = s.to_ascii_lowercase().replace([' ', '-'], "");
+    key.strip_suffix("psmt")
+        .or_else(|| key.strip_suffix("mt"))
+        .unwrap_or(&key)
+        .to_string()
+}
+
 fn names_family(requested: &str, family: &str) -> bool {
-    let squash = |s: &str| {
-        let key = s.to_ascii_lowercase().replace([' ', '-'], "");
-        // "Times New Roman PS MT" and "Arial MT": a trailing "PS MT" or
-        // "MT", never a lone "ps" ("Warps" is not "War").
-        key.strip_suffix("psmt")
-            .or_else(|| key.strip_suffix("mt"))
-            .unwrap_or(&key)
-            .to_string()
-    };
-    let (requested, family) = (squash(requested), squash(family));
+    let (requested, family) = (squash_family(requested), squash_family(family));
     let twins: &[&str] = match family.as_str() {
         "calibri" => &["carlito"],
         "cambria" => &["caladea"],
@@ -3352,11 +3393,12 @@ fn system_override(id: FaceId) -> Option<PathBuf> {
     found
 }
 
-pub(crate) fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
-    if !font_scope().has_system() {
-        return None;
-    }
-    let names: &[&str] = match id {
+/// The file names a catalogue slot answers to, in order (#439).
+///
+/// The npm build reads the machine's own folders and must look for the
+/// same files the native build looks for, in the same order.
+pub(super) fn slot_file_names(id: FaceId) -> &'static [&'static str] {
+    match id {
         FaceId::CarlitoRegular => &["Calibri.ttf", "calibri.ttf"],
         FaceId::CarlitoBold => &["Calibrib.ttf", "Calibri Bold.ttf", "calibrib.ttf"],
         FaceId::CarlitoItalic => &["Calibrii.ttf", "Calibri Italic.ttf", "calibrii.ttf"],
@@ -3380,7 +3422,7 @@ pub(crate) fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
         FaceId::AptosDisplayRegular => &["AptosDisplay-Regular.ttf", "AptosDisplay.ttf"],
         FaceId::AptosDisplayBold => &["AptosDisplay-Bold.ttf"],
         FaceId::AptosDisplayItalic => &["AptosDisplay-Italic.ttf"],
-        FaceId::AptosDisplayBoldItalic => &["AptosDisplay-BoldItalic.ttf"],
+        FaceId::AptosDisplayBoldItalic => &["AptosDisplay-Bold-Italic.ttf"],
         FaceId::CalibriLightRegular => &["calibril.ttf", "Calibri Light.ttf", "CalibriL.ttf"],
         FaceId::CalibriLightItalic => &["calibrili.ttf", "Calibri Light Italic.ttf"],
         FaceId::VerdanaRegular => &["Verdana.ttf"],
@@ -3404,14 +3446,20 @@ pub(crate) fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
         FaceId::BookAntiquaItalic => &["Book Antiqua Italic.ttf", "palai.ttf"],
         FaceId::BookAntiquaBoldItalic => &["Book Antiqua Bold Italic.ttf", "palabi.ttf"],
         FaceId::Symbol => &["Symbol.ttf", "symbol.ttf"],
-    };
-    // Deliberately macOS-only: these overrides exist to match the
-    // Word-on-macOS oracles this converter is calibrated against. On other
-    // platforms no override is found, and the slot takes its embedded
-    // program, or an installed face (#196).
-    // Arial/Verdana/Georgia live in Supplemental; Calibri/Cambria/Aptos in
-    // DFonts. Symbol is DFonts/Microsoft only: Apple's `Symbol.ttf` (system
-    // or Supplemental on GitHub macOS runners) is not Word SymbolMT.
+    }
+}
+
+/// The folders a catalogue slot's own file names are looked for in, in
+/// order (#439).
+///
+/// Deliberately macOS-only: these overrides exist to match the
+/// Word-on-macOS oracles this converter is calibrated against. On other
+/// platforms no override is found, and the slot takes its embedded
+/// program, or an installed face (#196).
+/// Arial/Verdana/Georgia live in Supplemental; Calibri/Cambria/Aptos in
+/// DFonts. Symbol is DFonts/Microsoft only: Apple's `Symbol.ttf` (system
+/// or Supplemental on GitHub macOS runners) is not Word SymbolMT.
+pub(super) fn slot_dirs(id: FaceId) -> &'static [&'static str] {
     const WORD_DIRS: &[&str] = &[
         "/Applications/Microsoft Word.app/Contents/Resources/DFonts",
         "/Library/Fonts/Microsoft",
@@ -3431,14 +3479,48 @@ pub(crate) fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
         "/Applications/Microsoft Word.app/Contents/Resources/DFonts",
         "/Library/Fonts/Microsoft",
     ];
-    let dirs = match id {
+    match id {
         FaceId::Symbol => WORD_DIRS,
         FaceId::SerifRegular
         | FaceId::SerifBold
         | FaceId::SerifItalic
         | FaceId::SerifBoldItalic => INSTALLED_FIRST,
         _ => DIRS,
-    };
+    }
+}
+
+/// The catalogue slot a family name answers for, when it names one.
+pub(super) fn slot_for_family(key: &str, bold: bool, italic: bool) -> Option<FaceId> {
+    Fonts::mapped_face(key, bold, italic)
+}
+
+/// The key the resolver folds a family name into, so a family names the
+/// same catalogue slot in the npm build as in the native build.
+pub(super) fn slot_key(family: &str) -> String {
+    family_token(family)
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "")
+        .replace("mt", "")
+}
+
+/// The Word family names the catalogue has a slot for, each once.
+pub(super) fn slot_families() -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = Vec::new();
+    for id in FaceId::all() {
+        let family = id.logical_family();
+        if !out.contains(&family) {
+            out.push(family);
+        }
+    }
+    out
+}
+
+pub(crate) fn system_override_uncached(id: FaceId) -> Option<PathBuf> {
+    if !font_scope().has_system() {
+        return None;
+    }
+    let names = slot_file_names(id);
+    let dirs = slot_dirs(id);
     for dir in dirs {
         for name in names {
             let path = Path::new(dir).join(name);
@@ -3545,12 +3627,23 @@ pub(crate) fn installed_family_faces(family: &str) -> Vec<((bool, bool), Vec<u8>
 /// the system's and the user's font roots (`/usr/share/fonts` keeps its
 /// faces in nested folders such as `truetype/liberation2`). Read once per
 /// process on Linux.
+///
+/// The machine's font folders, in the order a render searches them.
 fn system_font_dirs() -> Vec<PathBuf> {
     if cfg!(target_os = "linux") {
         static DIRS: LazyLock<Vec<PathBuf>> =
             LazyLock::new(|| nested_font_dirs(&linux_font_roots()));
         return DIRS.clone();
     }
+    macos_font_dirs()
+}
+
+/// The machine's own font folders on macOS: the system's, Word for
+/// Mac's, and the supplemental ones.
+///
+/// The npm build reads the machine's folders itself, and asks for this
+/// list (#439).
+pub(super) fn macos_font_dirs() -> Vec<PathBuf> {
     [
         "/System/Library/Fonts/Supplemental",
         "/Library/Fonts",
@@ -3567,10 +3660,20 @@ fn system_font_dirs() -> Vec<PathBuf> {
 /// the system's, then the user's (`$XDG_DATA_HOME/fonts`, else
 /// `~/.local/share/fonts`, and the older `~/.fonts`).
 fn linux_font_roots() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from);
-    let data = std::env::var_os("XDG_DATA_HOME")
+    linux_font_roots_from(
+        std::env::var_os("HOME").as_deref(),
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+    )
+}
+
+/// Linux's font roots, from the home and the data folder the caller
+/// gives (#439).
+pub(super) fn linux_font_roots_from(
+    home: Option<&std::ffi::OsStr>,
+    xdg: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let home = home.filter(|h| !h.is_empty()).map(PathBuf::from);
+    let data = xdg
         .filter(|d| !d.is_empty())
         .map(PathBuf::from)
         .or_else(|| home.as_ref().map(|h| h.join(".local").join("share")));
@@ -3583,12 +3686,19 @@ fn linux_font_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// How deep the walk of the font roots goes (#439): the npm build
+/// walks the same roots, and the bounds travel with the policy.
+pub(crate) const FONT_DIR_MAX_DEPTH: usize = 8;
+
+/// How many folders the walk of the font roots takes at most (#439).
+pub(crate) const FONT_DIR_MAX_DIRS: usize = 4096;
+
 /// `roots`, then every folder under them, breadth first and sorted within
 /// each folder. Symbolic links are not followed, and the walk stops at 8
 /// levels and 4096 folders, so a deep or looping tree stays bounded.
 pub(crate) fn nested_font_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
-    const MAX_DEPTH: usize = 8;
-    const MAX_DIRS: usize = 4096;
+    const MAX_DEPTH: usize = FONT_DIR_MAX_DEPTH;
+    const MAX_DIRS: usize = FONT_DIR_MAX_DIRS;
     let mut dirs: Vec<PathBuf> = roots.to_vec();
     let mut level: Vec<PathBuf> = roots.to_vec();
     for _ in 0..MAX_DEPTH {
@@ -3617,9 +3727,14 @@ pub(crate) fn nested_font_dirs(roots: &[PathBuf]) -> Vec<PathBuf> {
 
 /// Word for Mac's cloud-font cache, where Office 365 keeps the families
 /// it downloaded.
-fn cloud_font_root() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .and_then(|home| cloud_font_dir(Path::new(&home), "x"))
+pub(super) fn cloud_font_root() -> Option<PathBuf> {
+    cloud_font_root_from(std::env::var_os("HOME").as_deref())
+}
+
+/// Word for Mac's cloud-font cache, in the home the caller gives (#439).
+pub(super) fn cloud_font_root_from(home: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    home.filter(|h| !h.is_empty())
+        .and_then(|home| cloud_font_dir(Path::new(home), "x"))
         .and_then(|dir| dir.parent().map(Path::to_path_buf))
 }
 
@@ -4029,21 +4144,48 @@ fn scope_tag() -> &'static str {
 /// `$XDG_DATA_HOME/jubarte/fonts` or `~/.local/share/jubarte/fonts`,
 /// `%APPDATA%\jubarte\fonts`). Fonts live there, not in the binary.
 pub(crate) fn user_font_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("JUBARTE_FONT_DIR").filter(|d| !d.is_empty()) {
+    user_font_dir_from(
+        std::env::var_os("JUBARTE_FONT_DIR").as_deref(),
+        if cfg!(target_os = "windows") {
+            Some("win32")
+        } else if cfg!(target_os = "linux") {
+            Some("linux")
+        } else {
+            Some("darwin")
+        },
+        std::env::var_os("HOME").as_deref(),
+        std::env::var_os("APPDATA").as_deref(),
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+    )
+}
+
+/// jubarte's own font folder, from the values the caller gives (#439).
+pub(super) fn user_font_dir_from(
+    font_dir: Option<&std::ffi::OsStr>,
+    platform: Option<&str>,
+    home: Option<&std::ffi::OsStr>,
+    app_data: Option<&std::ffi::OsStr>,
+    xdg: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if let Some(dir) = font_dir.filter(|d| !d.is_empty()) {
         return Some(PathBuf::from(dir));
     }
-    if cfg!(target_os = "windows") {
-        return std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("jubarte").join("fonts"));
-    }
-    let home = PathBuf::from(std::env::var_os("HOME")?);
-    let data = if cfg!(target_os = "macos") {
-        home.join("Library/Application Support")
-    } else {
-        std::env::var_os("XDG_DATA_HOME")
+    match platform {
+        Some("win32") => app_data
+            .filter(|a| !a.is_empty())
+            .map(|a| PathBuf::from(a).join("jubarte").join("fonts")),
+        Some("linux") => xdg
             .filter(|d| !d.is_empty())
-            .map_or_else(|| home.join(".local/share"), PathBuf::from)
-    };
-    Some(data.join("jubarte").join("fonts"))
+            .map(PathBuf::from)
+            .or_else(|| {
+                home.filter(|h| !h.is_empty())
+                    .map(|h| PathBuf::from(h).join(".local").join("share"))
+            })
+            .map(|data| data.join("jubarte").join("fonts")),
+        _ => home
+            .filter(|h| !h.is_empty())
+            .map(|h| PathBuf::from(h).join("Library/Application Support/jubarte/fonts")),
+    }
 }
 
 /// A family name folded for comparison: full-width Latin to ASCII (the
@@ -4175,7 +4317,7 @@ const CJK_FAMILIES: &[(&[&str], &[&str])] = &[
     ),
 ];
 
-fn cjk_file_stems(family: &str) -> &'static [&'static str] {
+pub(crate) fn cjk_file_stems(family: &str) -> &'static [&'static str] {
     let key = fold_family(family);
     CJK_FAMILIES
         .iter()
@@ -4226,11 +4368,15 @@ pub(crate) fn cjk_dirs() -> Vec<PathBuf> {
     if !font_scope().has_system() {
         return Vec::new();
     }
-    CJK_DIRS
-        .iter()
-        .map(PathBuf::from)
+    macos_cjk_dirs()
+        .into_iter()
         .chain(windows_font_dirs())
         .collect()
+}
+
+/// The folders Word for Mac keeps its East Asian faces in (#439).
+pub(super) fn macos_cjk_dirs() -> Vec<PathBuf> {
+    CJK_DIRS.iter().map(PathBuf::from).collect()
 }
 
 /// Every folder an East Asian family is looked for in: [`cjk_dirs`], then
@@ -4266,12 +4412,25 @@ fn windows_fonts_dir(dir: &Path) -> bool {
 }
 
 fn windows_font_dirs_from(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
-    let set = |key: &str| env(key).filter(|v| !v.is_empty()).map(PathBuf::from);
-    let root = set("WINDIR")
-        .or_else(|| set("SystemRoot"))
+    windows_font_dirs_from_values(
+        env("WINDIR").as_deref(),
+        env("SystemRoot").as_deref(),
+        env("LOCALAPPDATA").as_deref(),
+    )
+}
+
+/// Windows' font folders, from the values the caller gives (#439).
+pub(super) fn windows_font_dirs_from_values(
+    windows_dir: Option<&std::ffi::OsStr>,
+    system_root: Option<&std::ffi::OsStr>,
+    local_app_data: Option<&std::ffi::OsStr>,
+) -> Vec<PathBuf> {
+    let set = |value: Option<&std::ffi::OsStr>| value.filter(|v| !v.is_empty()).map(PathBuf::from);
+    let root = set(windows_dir)
+        .or_else(|| set(system_root))
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let mut dirs = vec![root.join("Fonts")];
-    dirs.extend(set("LOCALAPPDATA").map(|d| d.join("Microsoft").join("Windows").join("Fonts")));
+    dirs.extend(set(local_app_data).map(|d| d.join("Microsoft").join("Windows").join("Fonts")));
     dirs
 }
 
@@ -4363,7 +4522,7 @@ fn scan_cjk_family_faces_with(
 /// One face of a TrueType collection as a standalone sfnt: the face's
 /// table directory with its tables copied after it (PDF `FontFile2`
 /// cannot hold a collection).
-fn ttc_face_bytes(ttc: &[u8], index: u32) -> Option<Vec<u8>> {
+pub(crate) fn ttc_face_bytes(ttc: &[u8], index: u32) -> Option<Vec<u8>> {
     let u32_at = |at: usize| -> Option<u32> {
         ttc.get(at..at + 4)
             .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
@@ -4429,7 +4588,7 @@ pub(crate) fn add_script_fallback(embedded: &mut EmbeddedFonts, key: &str, famil
     if faces.is_empty() {
         faces = families
             .iter()
-            .map(|family| registered::registered_faces(family))
+            .map(|family| registered_faces_by_style(family))
             .find(|faces| !faces.is_empty())
             .unwrap_or_default();
     }
@@ -4458,7 +4617,7 @@ pub(crate) fn add_math_fallback(embedded: &mut EmbeddedFonts) {
         // A face a caller registered under "Cambria Math" answers here
         // (#436): the disk keeps priority, and the document's own copy
         // wins over both.
-        for ((bold, italic), bytes) in registered::registered_faces(FAMILY) {
+        for ((bold, italic), bytes) in registered_faces_by_style(FAMILY) {
             embedded
                 .entry((FAMILY.to_string(), bold, italic))
                 .or_insert(bytes);
@@ -4493,9 +4652,9 @@ pub(crate) fn add_thaana_fallback(embedded: &mut EmbeddedFonts) {
     // A face a caller registered answers where an installed one would
     // (#436).
     if faces.is_empty() {
-        faces = registered::registered_faces("MV Boli");
+        faces = registered_faces_by_style("MV Boli");
         if faces.is_empty() {
-            faces = registered::registered_faces("Noto Sans Thaana");
+            faces = registered_faces_by_style("Noto Sans Thaana");
         }
     }
     for ((bold, italic), bytes) in faces {
@@ -5118,7 +5277,7 @@ pub(crate) fn add_cjk_fallbacks(embedded: &mut EmbeddedFonts) {
         // A face a caller registered under the Word family name answers
         // where Word's own file would (#436): the disk keeps priority.
         if faces.is_empty() {
-            faces = registered::registered_faces(family);
+            faces = registered_faces_by_style(family);
         }
         for ((bold, italic), bytes) in faces {
             embedded.insert((key.to_string(), bold, italic), bytes);
@@ -5161,7 +5320,7 @@ pub(crate) fn add_installed_faces(
         // A face a caller registered answers where an installed one
         // would (#436): the disk keeps priority.
         if faces.is_empty() {
-            faces = registered::registered_faces(name);
+            faces = registered_faces_by_style(name);
         }
         if faces.is_empty()
             && let Some(sub) = super::word_subst::word_name_substitute(name)
@@ -5181,7 +5340,7 @@ pub(crate) fn add_installed_faces(
         // A face a caller registered answers where an installed one
         // would (#436): the disk keeps priority.
         if faces.is_empty() {
-            faces = registered::registered_faces(&entry.name);
+            faces = registered_faces_by_style(&entry.name);
         }
         // Word's own stand-in for a family it knows beats the altName:
         // "Myriad Pro" with altName Arial is Segoe UI.
@@ -5200,11 +5359,15 @@ pub(crate) fn add_installed_faces(
             faces = cached_faces(alt, || installed_family_faces(alt));
         }
         // A face registered under the altName answers too ("MS Mincho"
-        // for the table's "ＭＳ 明朝") (#436).
+        // for the table's "ＭＳ 明朝") (#436). A catalogue family is no
+        // altName's answer, as the installed path above holds: the
+        // catalogue paints it, and a face of another family would not
+        // measure as the one Word draws (#439).
         if faces.is_empty()
             && let Some(alt) = entry.alt_name.as_deref()
+            && !catalogue_paints_family(alt)
         {
-            faces = registered::registered_faces(alt);
+            faces = registered_faces_by_style(alt);
         }
         // Then the script its sig claims (Faruma's Thaana → MV Boli),
         // unless the altName is a catalogue face Word draws instead.
@@ -5271,6 +5434,31 @@ pub(crate) fn add_stand_in_faces<'n>(
         };
         fonts.insert_stand_in(primary, line, widths_family, table);
     }
+}
+
+/// The catalogue slot's own program paints this family: the slot's Word
+/// family name carries it (#439).
+///
+/// The native build answers the same question from the file it loaded
+/// ([`catalogue_paints_family`]), which the wasm build has none of: this
+/// is the static answer, and the same one on a machine that has the file.
+pub(crate) fn slot_paints_family(family: &str) -> bool {
+    let norm = |s: &str| -> String {
+        s.chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .map(|c| c.to_ascii_lowercase())
+            .collect()
+    };
+    let want = norm(family);
+    if want.is_empty() {
+        return false;
+    }
+    let key = family
+        .to_ascii_lowercase()
+        .replace([' ', '-'], "")
+        .replace("mt", "");
+    Fonts::mapped_face(&key, false, false)
+        .is_some_and(|id| norm(id.logical_family()).starts_with(&want))
 }
 
 /// The catalogue slot for `family` really is that family, not a stand-in
@@ -5355,7 +5543,7 @@ fn avg_char_width(face: &ttf_parser::Face) -> Option<f32> {
 /// A name record's text: Unicode records as ttf-parser decodes them, and
 /// Macintosh Roman ones when plain ASCII. Apple's Futura.ttc names its
 /// family only in a Mac Roman record, which `to_string` leaves undecoded.
-fn name_text(n: &ttf_parser::name::Name) -> Option<String> {
+pub(crate) fn name_text(n: &ttf_parser::name::Name) -> Option<String> {
     n.to_string().or_else(|| {
         (n.platform_id == ttf_parser::PlatformId::Macintosh
             && n.encoding_id == 0

@@ -155,7 +155,9 @@ apply_jubarte_fonts() {
   local target=$1
   case "$target" in
     node|node-pdf)
-      cat npm/jubarte-fonts-node.js >> "npm/$target/jubarte_wasm.js"
+      # The machine's own fonts: the shared helpers first, then the node
+      # loader that reads the machine's font folders (#439).
+      cat npm/jubarte-system-fonts.js npm/jubarte-fonts-node.js >> "npm/$target/jubarte_wasm.js"
       ;;
     web|web-pdf)
       # The web build's default export is the wasm-bindgen init: the wrapper
@@ -165,7 +167,7 @@ apply_jubarte_fonts() {
 import re
 import sys
 
-built, template = sys.argv[1], sys.argv[2]
+built, shared, template = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(built, encoding="utf-8") as handle:
     javascript = handle.read()
 # wasm-bindgen exports the init as "export { initSync, __wbg_init as default };",
@@ -192,11 +194,13 @@ else:
     if match is None:
         sys.exit("jubarte-fonts: " + built + " has no default export to wrap")
     javascript = javascript[: match.start()] + "export default __jubarteFontPackInit(" + match.group(1) + ");" + javascript[match.end():]
+with open(shared, encoding="utf-8") as handle:
+    javascript = javascript.rstrip("\n") + "\n" + handle.read()
 with open(template, encoding="utf-8") as handle:
     javascript = javascript.rstrip("\n") + "\n" + handle.read()
 with open(built, "w", encoding="utf-8") as handle:
     handle.write(javascript)
-' "npm/$target/jubarte_wasm.js" npm/jubarte-fonts-web.js
+' "npm/$target/jubarte_wasm.js" npm/jubarte-system-fonts.js npm/jubarte-fonts-web.js
       ;;
   esac
 }

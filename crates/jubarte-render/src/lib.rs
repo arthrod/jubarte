@@ -54,4 +54,6 @@ pub mod convert;
 /// names they stand in for.
 pub mod registered;
 
-pub use registered::{clear_registered_fonts, register_font, registered_font_count};
+pub use registered::{
+    FontSource, clear_registered_fonts, register_font, register_font_at, registered_font_count,
+};

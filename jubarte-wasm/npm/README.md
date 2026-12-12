@@ -270,9 +270,14 @@ The documented rendering surface includes:
 - footnotes and selected fields.
 
 Rendering fidelity still depends on fonts and on document features.
-WebAssembly has no installed fonts: `docxToPdf` paints with the fonts a
-document embeds and the bundled Carlito and Liberation faces, so Chinese,
-Japanese or Korean text without an embedded font is not painted (see
+WebAssembly has no fonts of its own, and the npm builds ask the machine
+for them: the node build reads the machine's font folders — the native
+build's own list of folders — and the browser build asks the browser for
+its fonts with Local Font Access. A family Word draws on this machine is
+then drawn here with the same program. The font pack (`jubarte-fonts`)
+answers next and the faces compiled in last, so Chinese, Japanese or
+Korean text without an embedded font is painted only where the machine or
+the pack has the family (see
 [`KNOWN_ISSUES.md`](https://github.com/jandira-tech/jubarte/blob/v0.21.0/KNOWN_ISSUES.md), item 9).
 
 Supplemental font lookup can be configured with:
@@ -298,8 +303,16 @@ to leave the system, Word and cloud-font folders out of the search: a render
 then uses the fonts a document embeds, the faces compiled in and
 `JUBARTE_FONT_DIR` alone, so it depends on no font the machine happens to
 have. These variables, and `jubarte doctor` below, belong to the native
-command line and Rust crates; the WebAssembly packages search no folders
-and draw with the faces compiled in and the fonts a document embeds.
+command line and Rust crates. The node package reads the machine's own
+font folders, the same ones the native build reads, and honours
+`JUBARTE_SYSTEM_FONTS=off` as the native build does; in a process,
+`setSystemFonts({ systemFonts: false })` leaves them out as well. The
+browser package reads no folder: it asks the browser for its fonts with
+`requestLocalFonts()`, which a page calls from a user gesture, and a
+conversion registers them only where the `local-fonts` permission is
+granted; `init({ systemFonts: false })` leaves them out. A browser
+without the API, a refused permission and any failure are silent: the
+font pack answers.
 
 The Carlito and Liberation faces are compiled in by the crate's
 `embedded-fonts` feature. A build without it draws with the faces of the

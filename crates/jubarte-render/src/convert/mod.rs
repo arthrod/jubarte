@@ -39,7 +39,7 @@ mod comments;
 mod diff_render;
 mod drawing;
 mod fields;
-mod font;
+pub(crate) mod font;
 mod font_doctor;
 mod font_table;
 mod font_widths;
@@ -64,6 +64,7 @@ mod settings;
 mod shape_paint;
 mod shape_points;
 mod styles;
+pub mod system_fonts;
 mod table;
 mod table_widths;
 mod textbox;
@@ -114,6 +115,10 @@ pub use font::{
 };
 pub use font_doctor::{
     FontDoctor, FontStyle, ScriptFamily, SubstituteFamily, font_doctor, font_doctor_text,
+};
+pub use system_fonts::{
+    FontEnvironment, FontFaceFacts, FontSearchPolicy, fold_font_family, font_face_facts,
+    font_search_policy, normalize_font_name,
 };
 
 /// The catalogue faces alone (the machine's own, else the metric twins of
@@ -336,6 +341,104 @@ pub fn docx_to_pdf(docx: &[u8]) -> Result<Vec<u8>, ConvertError> {
 ///   machine without the family or its open substitute).
 pub fn docx_to_pdf_with(docx: &[u8], options: PdfOptions) -> Result<Vec<u8>, ConvertError> {
     Ok(docx_to_pdf_report(docx, options)?.pdf)
+}
+
+/// One font family a document asks for (#439).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct FontNeed {
+    /// The family name, as the document writes it.
+    pub family: String,
+    /// The document asks for the family bold.
+    pub bold: bool,
+    /// The document asks for the family italic.
+    pub italic: bool,
+}
+
+/// The font families a DOCX asks for (#439).
+///
+/// The font table's rows and their `w:altName`s, the styles, the theme
+/// (its major and minor faces, the East Asian and complex-script ones
+/// too), the runs' `w:rFonts` slots, the numbering and the other
+/// stories: every family a page can be painted in.
+///
+/// The npm/WASM build asks for this list before it looks for the
+/// machine's own fonts, so it reads only the families the document
+/// names.
+pub fn document_font_families(docx: &[u8]) -> Result<Vec<FontNeed>, ConvertError> {
+    crate::admission::admit_package(docx)
+        .map_err(|err| ConvertError::OpenPackage(err.to_string()))?;
+    let normalized = crate::strict_translation::strict_to_transitional_docx(docx)
+        .map_err(|err| ConvertError::OpenPackage(err.to_string()))?;
+    let pkg =
+        PartFs::open(&normalized).map_err(|err| ConvertError::OpenPackage(format!("{err:?}")))?;
+    let main = pkg
+        .main_document_part()
+        .or_else(|| {
+            pkg.part_bytes("word/document.xml")
+                .map(|_| "word/document.xml".to_string())
+        })
+        .ok_or(ConvertError::MissingDocument)?;
+    let table = font_table::load_font_table(&pkg);
+    let mut out: Vec<FontNeed> = Vec::new();
+    let mut add = |family: &str, bold: bool, italic: bool| {
+        if family.is_empty()
+            || out.iter().any(|need| {
+                need.family.eq_ignore_ascii_case(family)
+                    && need.bold == bold
+                    && need.italic == italic
+            })
+        {
+            return;
+        }
+        out.push(FontNeed {
+            family: family.to_string(),
+            bold,
+            italic,
+        });
+    };
+    // The font table's rows, and the name each row answers to.
+    for entry in table.iter() {
+        add(&entry.name, false, false);
+        if let Some(alt) = entry.alt_name.as_deref() {
+            add(alt, false, false);
+        }
+    }
+    let document = pkg.part_string(&main).unwrap_or_default();
+    for (family, bold, italic) in styles::rfont_needs(&document) {
+        add(&family, bold, italic);
+    }
+    for family in rfont_names(&document) {
+        add(&family, false, false);
+    }
+    // The styles and the theme: the theme's major and minor faces, with
+    // the East Asian and complex-script ones.
+    for part in ["word/styles.xml", "word/theme/theme1.xml"] {
+        let Some(text) = pkg.part_string(part) else {
+            continue;
+        };
+        for (family, bold, italic) in styles::rfont_needs(&text) {
+            add(&family, bold, italic);
+        }
+        for family in rfont_names(&text) {
+            add(&family, false, false);
+        }
+    }
+    // The headers, footers, notes and comments paint too.
+    for text in story_parts_xml(&pkg, &main) {
+        for (family, bold, italic) in styles::rfont_needs(&text) {
+            add(&family, bold, italic);
+        }
+        for family in rfont_names(&text) {
+            add(&family, false, false);
+        }
+    }
+    // Numbering names the fonts of its bullets in its own part.
+    if let Some(text) = pkg.part_string("word/numbering.xml") {
+        for family in rfont_names(&text) {
+            add(&family, false, false);
+        }
+    }
+    Ok(out)
 }
 
 /// Render a DOCX package to PDF and return the font-resolution report for
@@ -1084,6 +1187,11 @@ mod cjk_fallback_cascade_tests;
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/registered_font_tests.rs"]
 mod registered_font_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/system_font_tests.rs"]
+mod system_font_tests;
 
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
