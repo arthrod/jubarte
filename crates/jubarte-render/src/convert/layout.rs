@@ -36,6 +36,34 @@ pub(super) struct FloatWrap {
     pub(super) from: f32,
 }
 
+/// The index of the line's last run that holds ink: Word ends a line's
+/// underline and strike there, and the whitespace that ends the line is
+/// not decorated (#434).
+fn line_ink_at(line: &[TextRun]) -> Option<usize> {
+    line.iter()
+        .rposition(|r| r.text.chars().any(|c| !is_wrap_space(c)))
+}
+
+/// The width of a run's ink: the advance of its first `ink_n` characters,
+/// the way Word decorates a line only to its ink (#434).
+fn ink_run_width(
+    run: &TextRun,
+    ink_n: usize,
+    shaped_len: usize,
+    advs: &[f32],
+    scale: f32,
+    w: f32,
+) -> f32 {
+    if ink_n == 0 {
+        0.0
+    } else if ink_n >= shaped_len {
+        w
+    } else {
+        let adv: f32 = advs.iter().take(ink_n).map(|a| *a * scale).sum();
+        adv + run.style.track * ink_n.saturating_sub(1) as f32
+    }
+}
+
 /// `top` after its effective space-before, `h` its real line box, and the
 /// full `before` a jump below a float would otherwise apply twice.
 /// `single` is the first line's single-spaced height: the step a line
@@ -164,6 +192,10 @@ pub(super) struct Layout<'a> {
     /// github underline ran ~46pt past the table when xml:space
     /// padding on an underlined hyperlink was kept).
     pub(super) clip_right: Option<f32>,
+    /// Word ends a line’s underline and strike at the line’s last ink:
+    /// the whitespace that ends the line is not decorated (#434). Set
+    /// while the run at or after that ink is painted.
+    decor_ends_at_ink: bool,
     /// Text-box overflow hides a whole line, including its picture and marks.
     pub(super) textbox_floor: Option<f32>,
     /// Last emitted paragraph style. Empty `w:br type=page` after
@@ -367,6 +399,7 @@ impl<'a> Layout<'a> {
             margin_r0: page.margin_r,
             placed_comments: HashSet::new(),
             clip_right: None,
+            decor_ends_at_ink: false,
             textbox_floor: None,
             last_style_id: String::new(),
             nested_depth: 0,
@@ -2128,7 +2161,7 @@ impl<'a> Layout<'a> {
                     } else {
                         indent
                     };
-                self.paint_line_with_tabs(line, x, y);
+                self.paint_line_with_tabs(line, x, y, true);
                 y -= (line_box - ascent).max(1.0);
             }
             self.tab_stops = saved_stops;
@@ -3261,7 +3294,7 @@ impl<'a> Layout<'a> {
                 self.paint_justified_line(line, x, baseline, justify_left);
             } else {
                 self.tab_shift = if shifted { extra } else { 0.0 };
-                self.paint_line_with_tabs(line, x, baseline);
+                self.paint_line_with_tabs(line, x, baseline, true);
                 self.tab_shift = 0.0;
             }
             self.paint_line_number(baseline);
@@ -4507,10 +4540,23 @@ impl<'a> Layout<'a> {
         dest.max(x)
     }
 
-    fn paint_line_with_tabs(&mut self, line: &[TextRun], mut x: f32, y: f32) -> f32 {
+    fn paint_line_with_tabs(
+        &mut self,
+        line: &[TextRun],
+        mut x: f32,
+        y: f32,
+        ends_line: bool,
+    ) -> f32 {
+        // Word ends a line's underline and strike at the line's last ink
+        // (#434): the run that holds it, and the whitespace-only runs
+        // after it, are decorated to their ink only. `ends_line` is false
+        // for a slice that does not end the line (the head of a justified
+        // line with a tab: ink follows it).
+        let ink_at = if ends_line { line_ink_at(line) } else { None };
         let mut i = 0;
         while i < line.len() {
             let run = &line[i];
+            self.decor_ends_at_ink = ink_at.is_some_and(|at| i >= at);
             if !run.text.contains('\t') {
                 if let Some((end, col)) = self.stacked_col_width(line, i) {
                     let mut num_end = i;
@@ -4526,11 +4572,13 @@ impl<'a> Layout<'a> {
                         .map(|r| self.run_width_pt(r, &r.text))
                         .sum();
                     let mut xn = x + (col - nw) * 0.5;
-                    for stacked in &line[i..num_end] {
+                    for (k, stacked) in line[i..num_end].iter().enumerate() {
+                        self.decor_ends_at_ink = ink_at.is_some_and(|at| i + k >= at);
                         xn = self.paint_run(stacked, xn, y);
                     }
                     let mut xd = x + (col - dw) * 0.5;
-                    for stacked in &line[num_end..end] {
+                    for (k, stacked) in line[num_end..end].iter().enumerate() {
+                        self.decor_ends_at_ink = ink_at.is_some_and(|at| num_end + k >= at);
                         xd = self.paint_run(stacked, xd, y);
                     }
                     x += col;
@@ -4571,6 +4619,7 @@ impl<'a> Layout<'a> {
             }
             i += 1;
         }
+        self.decor_ends_at_ink = false;
         x
     }
 
@@ -4862,23 +4911,27 @@ impl<'a> Layout<'a> {
         // is kept for wrap, but Word underlines ink only (x2=488.9) not
         // through the pad to clip_right 540.
         //
-        // Scoped to cells on purpose. `clip_right` is set only while painting
-        // inside one, and outside a cell there is no clip to run into: Word
-        // does carry a revision mark through generator padding, so a body
-        // `w:ins` of `fresh` + 12 spaces underlines the whole pad. Trimming
-        // there collapsed the mark to the tight width.
-        let ink_w = if self.clip_right.is_none() || self.ul_trail_space {
+        // Outside a cell Word ends a line's mark at the line's last ink
+        // (#434): the space at a wrap point and the padding before the
+        // paragraph mark are not decorated. `decor_ends_at_ink` is set
+        // while the run at or after that ink is painted, and then only
+        // its own ink is decorated. `w:compat/w:ulTrailSpace` keeps the
+        // trailing whitespace decorated, as Word does (probe p6: an
+        // inserted "fresh" + 12 spaces underlines the whole pad, to 132).
+        let ink_w = if self.ul_trail_space {
             w
-        } else {
+        } else if self.clip_right.is_some() {
             let ink_n = run.text.trim_end().chars().count();
-            if ink_n == 0 {
-                0.0
-            } else if ink_n >= shaped.len() {
-                w
-            } else {
-                let adv: f32 = advs.iter().take(ink_n).map(|a| *a * scale).sum();
-                adv + run.style.track * ink_n.saturating_sub(1) as f32
-            }
+            ink_run_width(run, ink_n, shaped.len(), &advs, scale, w)
+        } else if self.decor_ends_at_ink {
+            let ink_n = run
+                .text
+                .trim_end_matches(|c: char| is_wrap_space(c) && c != '\t')
+                .chars()
+                .count();
+            ink_run_width(run, ink_n, shaped.len(), &advs, scale, w)
+        } else {
+            w
         };
         let ink_w = self.clip_width(x, ink_w);
         if let Some(tint) = run.style.tint {
@@ -5013,7 +5066,7 @@ impl<'a> Layout<'a> {
         // none, the line is its tabs: they go to their stops with their
         // leaders (air_pollution_permit_form's text box of dotted lines).
         if gaps == 0 && line.iter().any(|r| r.text.contains('\t')) {
-            self.paint_line_with_tabs(line, x, y);
+            self.paint_line_with_tabs(line, x, y, true);
             return;
         }
         let pad = if gaps > 0 {
@@ -5039,7 +5092,12 @@ impl<'a> Layout<'a> {
             tail.push(line[k].with_text(&line[k].text[at + 1..]));
         }
         tail.extend_from_slice(&line[k + 1..]);
-        let x = self.paint_line_with_tabs(&head, x, y);
+        // The head is not the line's end while the tail holds ink: only
+        // then does the head's trailing whitespace end the line (#434).
+        let tail_has_ink = tail
+            .iter()
+            .any(|r| r.text.chars().any(|c| !is_wrap_space(c)));
+        let x = self.paint_line_with_tabs(&head, x, y, !tail_has_ink);
         let stop = next_tab_stop(
             x - self.tab_shift,
             self.flow_left(),
@@ -5060,7 +5118,7 @@ impl<'a> Layout<'a> {
                 None => (0.0, 0.0),
             };
             let x = self.advance_tab(x, y, after_w, decimal_w, &line[k].style);
-            self.paint_line_with_tabs(&tail, x, y);
+            self.paint_line_with_tabs(&tail, x, y, true);
         }
     }
 
@@ -5121,6 +5179,13 @@ impl<'a> Layout<'a> {
         };
         let joined: String = line.iter().map(|r| r.text.as_str()).collect();
         let last_ink = joined.rfind(|c: char| !is_wrap_space(c));
+        // Word ends a line's underline and strike at the line's last ink
+        // (#434): the pieces past it are not decorated. A line with no ink
+        // at all is whitespace to its end.
+        let past_ink = |at: usize| match last_ink {
+            Some(end) => at > end,
+            None => true,
+        };
         let mut idx = 0usize;
         for run in line {
             let start = x;
@@ -5128,17 +5193,21 @@ impl<'a> Layout<'a> {
             // the letters at body size and drops the bar (inline-symbol-runs
             // is justified, so its superscript fraction became "p+14").
             if run.math.is_some() || run.pic.is_some() {
+                self.decor_ends_at_ink = false;
                 x = self.paint_run(run, x, y);
                 idx += run.text.len();
                 self.place_run_comments(run, start, y, x - start);
                 continue;
             }
             let mut word = String::new();
+            let mut word_at = idx;
             for ch in run.text.chars() {
                 if ch == ' ' {
                     if !word.is_empty() {
+                        self.decor_ends_at_ink = past_ink(word_at);
                         x = self.paint_run(&piece(run, std::mem::take(&mut word)), x, y);
                     }
+                    self.decor_ends_at_ink = past_ink(idx);
                     x = self.paint_run(&piece(run, " ".into()), x, y);
                     if last_ink.is_some_and(|end| idx < end) {
                         // Word's underline and strike run through the
@@ -5147,17 +5216,22 @@ impl<'a> Layout<'a> {
                         x += pad;
                     }
                 } else {
+                    if word.is_empty() {
+                        word_at = idx;
+                    }
                     word.push(ch);
                 }
                 idx += ch.len_utf8();
             }
             if !word.is_empty() {
+                self.decor_ends_at_ink = past_ink(word_at);
                 x = self.paint_run(&piece(run, word), x, y);
             }
             // The pieces are new runs without the run's comments: place
             // them over the run's stretched extent.
             self.place_run_comments(run, start, y, x - start);
         }
+        self.decor_ends_at_ink = false;
     }
 
     pub(super) fn decorate_run(&mut self, x: f32, y: f32, w: f32, style: &RunStyle) {
@@ -10022,7 +10096,7 @@ impl<'a> Layout<'a> {
                 0.0
             };
             self.tab_shift = shift;
-            self.paint_line_with_tabs(runs, x0 + shift, y);
+            self.paint_line_with_tabs(runs, x0 + shift, y, true);
             self.tab_shift = 0.0;
             self.tab_stops = saved;
             return;
