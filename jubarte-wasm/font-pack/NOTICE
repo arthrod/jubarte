@@ -1,0 +1,12 @@
+Jubarte font pack
+Copyright 2026 Jandira Technologies, LLC
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+The code in it - the manifest, the loader and the documentation - is
+Jandira's.
+
+This version ships no font binary: its manifest lists no font and its fonts
+folder is empty. The fonts it will carry (Noto Sans JP, Noto Serif JP,
+Noto Sans TC, Lato and STIX Two Math) keep their own licence, the SIL Open
+Font License 1.1, and will be listed with their copyright holders and the
+licence text in this package's THIRD_PARTY_NOTICES.md when they are added.

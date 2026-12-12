@@ -28,6 +28,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
+use crate::registered;
+
 /// `w:noBreakHyphen` in run text: the line breaker never splits at it.
 pub(crate) const NO_BREAK_HYPHEN: char = '\u{2011}';
 
@@ -407,6 +409,9 @@ pub enum FontStep {
     Generic,
     /// Unknown family; evidence-table last resort (Cambria).
     Unknown,
+    /// A face registered at runtime under the requested family name
+    /// (#436): the program the caller supplied.
+    Registered,
 }
 
 impl FontStep {
@@ -424,6 +429,7 @@ impl FontStep {
             Self::OpenFallback => "open_fallback",
             Self::Generic => "generic",
             Self::Unknown => "unknown",
+            Self::Registered => "registered",
         }
     }
 }
@@ -468,6 +474,7 @@ impl FontReportEntry {
             FontStep::Embedded | FontStep::Explicit | FontStep::AltName | FontStep::Theme => false,
             FontStep::OpenFallback => !self.physical_is_requested_family(),
             FontStep::WordSubstitution | FontStep::Generic | FontStep::Unknown => true,
+            FontStep::Registered => !self.physical_is_requested_family(),
         }
     }
 
@@ -2180,7 +2187,18 @@ fn system_program(id: FaceId) -> Option<Face<'static>> {
 /// A face installed on this machine for the slot: its own family's face
 /// of the slot's style, else its open substitute's ([`open_substitute`]).
 fn host_program(id: FaceId) -> Option<Face<'static>> {
-    host_program_with(id, &|family| installed_family_faces(family))
+    host_program_with(id, &|family| {
+        let mut faces = installed_family_faces(family);
+        // A face a caller registered answers where an installed one
+        // would (#436): the disk keeps priority.
+        if faces.is_empty() {
+            faces = registered::registered_faces(family)
+                .into_iter()
+                .map(|((bold, italic), bytes)| ((bold, italic), bytes.to_vec()))
+                .collect();
+        }
+        faces
+    })
 }
 
 /// [`host_program`] over `faces`, a family's installed faces by style.
@@ -2288,6 +2306,9 @@ pub(crate) struct Fonts<'a> {
     /// The faces in `extra` that stand in for a family the catalogue has no
     /// slot for, and whether that style is faked on them.
     stand_ins: HashMap<u16, bool>,
+    /// The faces in `extra` a caller registered at runtime (#436): their
+    /// program says so, and the report names them as the source.
+    registered: HashSet<u16>,
 }
 
 impl<'a> Fonts<'a> {
@@ -2297,6 +2318,7 @@ impl<'a> Fonts<'a> {
             extra_index: HashMap::new(),
             catalogue_slots: Mutex::new(HashMap::new()),
             stand_ins: HashMap::new(),
+            registered: HashSet::new(),
         }
     }
 
@@ -2305,17 +2327,36 @@ impl<'a> Fonts<'a> {
     pub(crate) fn for_document(embedded: &'a EmbeddedFonts) -> Self {
         let mut fonts = Self::new();
         for ((family, bold, italic), bytes) in embedded {
-            fonts.insert_embedded(family, *bold, *italic, bytes.as_ref());
+            // A face a caller registered keeps the family name it was
+            // registered under: the program it holds is that program's.
+            let registered = registered::family_of(bytes);
+            fonts.insert_face(family, *bold, *italic, bytes.as_ref(), registered.as_ref());
         }
         fonts
     }
 
+    /// A face of the document that is not a registered one (the tests
+    /// use it; a conversion's faces come from the embedded map).
+    #[cfg(test)]
     pub(crate) fn insert_embedded(
         &mut self,
         family: &str,
         bold: bool,
         italic: bool,
         bytes: &'a [u8],
+    ) {
+        self.insert_face(family, bold, italic, bytes, None);
+    }
+
+    /// One face of the document, with the family name and style it was
+    /// registered under when it came from the runtime registry (#436).
+    fn insert_face(
+        &mut self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        bytes: &'a [u8],
+        registered: Option<&(String, bool, bool)>,
     ) {
         // PDF FontFile2 carries TrueType outlines only: a CFF face (an .otf
         // or a CFF .odttf) would reach the writer unembeddable. Such a family
@@ -2338,7 +2379,20 @@ impl<'a> Fonts<'a> {
         let Ok(idx) = u16::try_from(self.extra.len()) else {
             return;
         };
+        if let Some((name, reg_bold, reg_italic)) = registered {
+            // A registered face stands in for the Word family it was
+            // registered under: Word lays that family out with the family's
+            // own advances, and the catalogue stand-ins do the same (#362).
+            face.measure_family_advances(super::font_widths::advances(
+                name,
+                *reg_bold,
+                *reg_italic,
+            ));
+        }
         self.extra.push(face);
+        if registered.is_some() {
+            self.registered.insert(idx);
+        }
         if let Ok(slots) = self.catalogue_slots.get_mut() {
             slots.clear();
         }
@@ -2705,7 +2759,9 @@ impl<'a> Fonts<'a> {
                 face,
                 FontReportEntry {
                     requested: family.to_string(),
-                    step: if stand_in.is_some() {
+                    step: if self.registered.contains(&idx) {
+                        FontStep::Registered
+                    } else if stand_in.is_some() {
                         FontStep::OpenFallback
                     } else {
                         FontStep::Embedded
@@ -2723,7 +2779,11 @@ impl<'a> Fonts<'a> {
                 face,
                 FontReportEntry {
                     requested: family.to_string(),
-                    step: FontStep::Generic,
+                    step: if self.registered.contains(&idx) {
+                        FontStep::Registered
+                    } else {
+                        FontStep::Generic
+                    },
                     physical: self.get(face).pdf_name().to_string(),
                     bold,
                     italic,
@@ -4164,13 +4224,22 @@ pub(crate) const DEVANAGARI_FALLBACK: &str = "@devanagari";
 /// the first of `families` installed (Word 16 probe scripts 1001: Calibri's
 /// Thai is Leelawadee UI, its Devanagari Mangal).
 pub(crate) fn add_script_fallback(embedded: &mut EmbeddedFonts, key: &str, families: &[&str]) {
-    let faces = cached_faces(key, || {
+    let mut faces = cached_faces(key, || {
         families
             .iter()
             .map(|family| installed_family_faces(family))
             .find(|faces| !faces.is_empty())
             .unwrap_or_default()
     });
+    // A face a caller registered answers where an installed one would
+    // (#436).
+    if faces.is_empty() {
+        faces = families
+            .iter()
+            .map(|family| registered::registered_faces(family))
+            .find(|faces| !faces.is_empty())
+            .unwrap_or_default();
+    }
     for ((bold, italic), bytes) in faces {
         embedded.insert((key.to_string(), bold, italic), bytes);
     }
@@ -4193,6 +4262,14 @@ pub(crate) fn add_math_fallback(embedded: &mut EmbeddedFonts) {
             ttf_parser::Face::parse(bytes, 0)
                 .is_ok_and(|face| face.tables().glyf.is_some() && face.tables().math.is_some())
         };
+        // A face a caller registered under "Cambria Math" answers here
+        // (#436): the disk keeps priority, and the document's own copy
+        // wins over both.
+        for ((bold, italic), bytes) in registered::registered_faces(FAMILY) {
+            embedded
+                .entry((FAMILY.to_string(), bold, italic))
+                .or_insert(bytes);
+        }
         if !embedded
             .iter()
             .any(|((family, _, _), bytes)| family == FAMILY && serves(bytes))
@@ -4212,7 +4289,7 @@ pub(crate) fn add_math_fallback(embedded: &mut EmbeddedFonts) {
 /// missing: MV Boli from Office's cloud fonts (fixtures_500 0003fc93's
 /// Faruma), else the system's Noto Sans Thaana.
 pub(crate) fn add_thaana_fallback(embedded: &mut EmbeddedFonts) {
-    let faces = cached_faces(THAANA_FALLBACK, || {
+    let mut faces = cached_faces(THAANA_FALLBACK, || {
         let faces = installed_family_faces("MV Boli");
         if faces.is_empty() {
             installed_family_faces("Noto Sans Thaana")
@@ -4220,6 +4297,14 @@ pub(crate) fn add_thaana_fallback(embedded: &mut EmbeddedFonts) {
             faces
         }
     });
+    // A face a caller registered answers where an installed one would
+    // (#436).
+    if faces.is_empty() {
+        faces = registered::registered_faces("MV Boli");
+        if faces.is_empty() {
+            faces = registered::registered_faces("Noto Sans Thaana");
+        }
+    }
     for ((bold, italic), bytes) in faces {
         embedded.insert((THAANA_FALLBACK.to_string(), bold, italic), bytes);
     }
@@ -4836,7 +4921,13 @@ pub(crate) fn add_cjk_fallbacks(embedded: &mut EmbeddedFonts) {
             &["msjh", "msjhbd"][..],
         ),
     ] {
-        for ((bold, italic), bytes) in cached_faces(key, || cjk_family_faces(family, stems)) {
+        let mut faces = cached_faces(key, || cjk_family_faces(family, stems));
+        // A face a caller registered under the Word family name answers
+        // where Word's own file would (#436): the disk keeps priority.
+        if faces.is_empty() {
+            faces = registered::registered_faces(family);
+        }
+        for ((bold, italic), bytes) in faces {
             embedded.insert((key.to_string(), bold, italic), bytes);
         }
     }
@@ -4874,6 +4965,11 @@ pub(crate) fn add_installed_faces(
         // A family runs name but the table omits (015beda9 has no table
         // part; Word still draws its Segoe UI) loads like a table family.
         let mut faces = cached_faces(name, || installed_family_faces(name));
+        // A face a caller registered answers where an installed one
+        // would (#436): the disk keeps priority.
+        if faces.is_empty() {
+            faces = registered::registered_faces(name);
+        }
         if faces.is_empty()
             && let Some(sub) = super::word_subst::word_name_substitute(name)
         {
@@ -4889,6 +4985,11 @@ pub(crate) fn add_installed_faces(
             continue;
         }
         let mut faces = cached_faces(&entry.name, || installed_family_faces(&entry.name));
+        // A face a caller registered answers where an installed one
+        // would (#436): the disk keeps priority.
+        if faces.is_empty() {
+            faces = registered::registered_faces(&entry.name);
+        }
         // Word's own stand-in for a family it knows beats the altName:
         // "Myriad Pro" with altName Arial is Segoe UI.
         if faces.is_empty()
@@ -4904,6 +5005,13 @@ pub(crate) fn add_installed_faces(
             && !catalogue_paints_family(alt)
         {
             faces = cached_faces(alt, || installed_family_faces(alt));
+        }
+        // A face registered under the altName answers too ("MS Mincho"
+        // for the table's "ＭＳ 明朝") (#436).
+        if faces.is_empty()
+            && let Some(alt) = entry.alt_name.as_deref()
+        {
+            faces = registered::registered_faces(alt);
         }
         // Then the script its sig claims (Faruma's Thaana → MV Boli),
         // unless the altName is a catalogue face Word draws instead.

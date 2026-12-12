@@ -87,6 +87,41 @@ case "$HOME$repo_logical$repo_physical" in
 esac
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$repo_logical=jubarte-redlines --remap-path-prefix=$repo_physical=jubarte-redlines"
 
+# The font pack (jubarte-wasm/font-pack) is an optional dependency of the
+# npm package: the built JavaScript loads it when it is installed. Only the
+# builds with the renderer can register a font, so only they get the loader
+# (the full build and the pdf one, in each kind). The slim and redlines
+# builds have no renderer, and their JavaScript must not change.
+apply_font_pack() {
+  local target=$1
+  case "$target" in
+    node|node-pdf)
+      cat npm/font-pack-node.js >> "npm/$target/jubarte_wasm.js"
+      ;;
+    web|web-pdf)
+      # The web build's default export is the wasm-bindgen init: the wrapper
+      # takes it and hands back an init that loads the pack. The built file
+      # keeps its own exports; only the default one is wrapped.
+      python3 -c '
+import re
+import sys
+
+built, template = sys.argv[1], sys.argv[2]
+with open(built, encoding="utf-8") as handle:
+    javascript = handle.read()
+match = re.search(r"^export default ([A-Za-z_$][\w$]*);?$", javascript, re.M)
+if match is None:
+    sys.exit("font-pack: " + built + " has no default export to wrap")
+javascript = javascript[: match.start()] + "export default __jubarteFontPackInit(" + match.group(1) + ");" + javascript[match.end():]
+with open(template, encoding="utf-8") as handle:
+    javascript = javascript.rstrip("\n") + "\n" + handle.read()
+with open(built, "w", encoding="utf-8") as handle:
+    handle.write(javascript)
+' "npm/$target/jubarte_wasm.js" npm/font-pack-web.js
+      ;;
+  esac
+}
+
 # The wasm-pack arguments of each target. `node` and `web` are the full
 # builds (default features: every layer and the PDF renderer). `slim` is
 # every layer except the renderer, fonts included (plan T5.1). `redlines` is
@@ -116,6 +151,7 @@ build_target() {
   for f in jubarte_wasm.js jubarte_wasm.d.ts jubarte_wasm_bg.wasm jubarte_wasm_bg.wasm.d.ts; do
     cp "$out/$f" "npm/$target/"
   done
+  apply_font_pack "$target"
 }
 for target in "${TARGETS[@]}"; do
   build_target "$target"

@@ -49,3 +49,9 @@ pub(crate) use jubarte_opc::{
 
 /// DOCX to PDF and PNG, with Word-faithful layout.
 pub mod convert;
+
+/// A runtime font source: font programs registered under the Word family
+/// names they stand in for.
+pub mod registered;
+
+pub use registered::{clear_registered_fonts, register_font, registered_font_count};
