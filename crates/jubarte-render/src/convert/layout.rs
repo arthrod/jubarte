@@ -9653,12 +9653,21 @@ impl<'a> Layout<'a> {
             // Horizontal rules hang below their edge, except the last
             // row's bottom rule, which its box already holds.
             let segs = [
-                (cb.top, true, true, x, y2, x2 - x, 0.0),
-                (cb.bottom, true, !last_row, x, y, x2 - x, 0.0),
-                (cb.left, false, false, x, y, 0.0, y2 - y),
-                (cb.right, false, false, x2, y, 0.0, y2 - y),
+                (cb.top, cb.lines.top, true, true, x, y2, x2 - x, 0.0),
+                (
+                    cb.bottom,
+                    cb.lines.bottom,
+                    true,
+                    !last_row,
+                    x,
+                    y,
+                    x2 - x,
+                    0.0,
+                ),
+                (cb.left, cb.lines.left, false, false, x, y, 0.0, y2 - y),
+                (cb.right, cb.lines.right, false, false, x2, y, 0.0, y2 - y),
             ];
-            for (edge, horiz, hang, mut fx, mut fy, mut fw, mut fh) in segs {
+            for (edge, line, horiz, hang, mut fx, mut fy, mut fw, mut fh) in segs {
                 let Some((color, thick)) = edge else {
                     continue;
                 };
@@ -9670,6 +9679,20 @@ impl<'a> Layout<'a> {
                 } else {
                     fx = v_start(fx, thick);
                     fw = thick;
+                }
+                // A dotted rule paints marks of its width on a pitch of
+                // twice that width, as Word does (#431).
+                if line == BorderLine::Dotted {
+                    self.dotted_rule(Rule {
+                        x: fx,
+                        y: fy,
+                        w: fw,
+                        h: fh,
+                        horiz,
+                        thick,
+                        color,
+                    });
+                    continue;
                 }
                 self.current().ops.push(Op::FillRect {
                     x: fx,
@@ -9733,22 +9756,79 @@ impl<'a> Layout<'a> {
         };
         // A horizontal rule hangs below its edge, inside the row whose
         // pitch it adds to (0005052e 288dpi scan).
+        // Each edge keeps the line style it names (#431): a dotted rule
+        // paints marks, the rim around it keeps its bar.
+        let (t_line, b_line, l_line, r_line) = match borders {
+            Some(b) => (
+                if first_row {
+                    b.lines.top
+                } else {
+                    b.lines.inside_h
+                },
+                if last_row {
+                    b.lines.bottom
+                } else {
+                    b.lines.inside_h
+                },
+                if first_col {
+                    b.lines.left
+                } else {
+                    b.lines.inside_v
+                },
+                if last_col {
+                    b.lines.right
+                } else {
+                    b.lines.inside_v
+                },
+            ),
+            None => (
+                BorderLine::Single,
+                BorderLine::Single,
+                BorderLine::Single,
+                BorderLine::Single,
+            ),
+        };
         let segs = [
-            (top, x, y2 - t_th, x2 - x, t_th, t_th),
+            (top, t_line, true, x, y2 - t_th, x2 - x, t_th, t_th),
             // The last row holds the table's bottom rule inside its box.
             (
                 bottom,
+                b_line,
+                true,
                 x,
                 if last_row { y } else { y - b_th },
                 x2 - x,
                 b_th,
                 b_th,
             ),
-            (left, v_start(x, l_th), y, l_th, y2 - y, l_th),
-            (right, v_start(x2, r_th), y, r_th, y2 - y, r_th),
+            (left, l_line, false, v_start(x, l_th), y, l_th, y2 - y, l_th),
+            (
+                right,
+                r_line,
+                false,
+                v_start(x2, r_th),
+                y,
+                r_th,
+                y2 - y,
+                r_th,
+            ),
         ];
-        for (on, fx, fy, fw, fh, thick) in segs {
+        for (on, line, horiz, fx, fy, fw, fh, thick) in segs {
             if !on {
+                continue;
+            }
+            // A dotted rule paints marks of its width on a pitch of
+            // twice that width, as Word does (#431).
+            if line == BorderLine::Dotted {
+                self.dotted_rule(Rule {
+                    x: fx,
+                    y: fy,
+                    w: fw,
+                    h: fh,
+                    horiz,
+                    thick,
+                    color,
+                });
                 continue;
             }
             self.current().ops.push(Op::FillRect {
@@ -9759,6 +9839,38 @@ impl<'a> Layout<'a> {
                 color,
             });
         }
+    }
+
+    /// A dotted rule: marks of the rule's width on a pitch of twice that
+    /// width, as Word paints them (its own squares are 0.48pt on a
+    /// 0.96pt pitch for sz=4, #431). The room the rule reserves is the
+    /// one of a solid rule of the same width.
+    fn dotted_rule(&mut self, rule: Rule) {
+        let Rule {
+            x,
+            y,
+            w,
+            h,
+            horiz,
+            thick,
+            color,
+        } = rule;
+        // One stroke with a dash pattern: a mark of the rule's width and
+        // a gap as long, as Word paints them (#431).
+        let (x1, y1, x2, y2) = if horiz {
+            (x, y + thick * 0.5, x + w, y + thick * 0.5)
+        } else {
+            (x + thick * 0.5, y, x + thick * 0.5, y + h)
+        };
+        self.current().ops.push(Op::DashLine {
+            x1,
+            y1,
+            x2,
+            y2,
+            width: thick,
+            color,
+            dash: (thick, thick),
+        });
     }
 
     /// A header/footer line starts from the left margin on Word's 1/300in

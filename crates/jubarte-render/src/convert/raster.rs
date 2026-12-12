@@ -273,6 +273,34 @@ fn paint_op<'f>(
                 pixmap.stroke_path(&path, &paint_for(*c), &stroke_for(*width), ts, None);
             }
         }
+        Op::DashLine {
+            x1,
+            y1,
+            x2,
+            y2,
+            width,
+            color: c,
+            dash,
+        } => {
+            // The marks of a dotted rule, one stroke each (#431).
+            let (dx, dy) = (x2 - x1, y2 - y1);
+            let len = (dx * dx + dy * dy).sqrt();
+            let (on, off) = dash;
+            if len > 0.0 && *on > 0.0 {
+                let (ux, uy) = (dx / len, dy / len);
+                let mut at = 0.0_f32;
+                while at < len {
+                    let end = (at + on).min(len);
+                    if let Some(path) = polygon(
+                        &[(x1 + ux * at, y1 + uy * at), (x1 + ux * end, y1 + uy * end)],
+                        false,
+                    ) {
+                        pixmap.stroke_path(&path, &paint_for(*c), &stroke_for(*width), ts, None);
+                    }
+                    at += on + off;
+                }
+            }
+        }
         Op::FillRect {
             x,
             y,

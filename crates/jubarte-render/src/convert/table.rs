@@ -525,11 +525,33 @@ pub(super) fn table_block(
             let borders = match parse_tc_border_spec(dom, cell) {
                 Some([top, bottom, left, right]) => {
                     let inherit = row_borders.or(table_borders).map(at).unwrap_or_default();
+                    // The cell's own edge wins; the ones it leaves unnamed
+                    // keep the row's or the table's rule, with that rule's
+                    // line style (#431).
+                    let pick = |own: Option<Option<BorderEdge>>,
+                                fallback: Option<([f32; 3], f32)>,
+                                line: BorderLine| {
+                        match own {
+                            None => (fallback, line),
+                            Some(None) => (None, BorderLine::Single),
+                            Some(Some(e)) => (Some((e.color, e.width)), e.line),
+                        }
+                    };
+                    let (top, top_line) = pick(top, inherit.top, inherit.lines.top);
+                    let (bottom, bottom_line) = pick(bottom, inherit.bottom, inherit.lines.bottom);
+                    let (left, left_line) = pick(left, inherit.left, inherit.lines.left);
+                    let (right, right_line) = pick(right, inherit.right, inherit.lines.right);
                     Some(CellBorders {
-                        top: top.unwrap_or(inherit.top),
-                        bottom: bottom.unwrap_or(inherit.bottom),
-                        left: left.unwrap_or(inherit.left),
-                        right: right.unwrap_or(inherit.right),
+                        top,
+                        bottom,
+                        left,
+                        right,
+                        lines: CellBorderLines {
+                            top: top_line,
+                            bottom: bottom_line,
+                            left: left_line,
+                            right: right_line,
+                        },
                     })
                 }
                 None => row_borders.map(at),
@@ -830,6 +852,12 @@ pub(super) fn table_block(
             TblBorders {
                 left: b.right,
                 right: b.left,
+                // The line styles mirror with the edges (#431).
+                lines: TblBorderLines {
+                    left: b.lines.right,
+                    right: b.lines.left,
+                    ..b.lines
+                },
                 ..b
             }
         } else {

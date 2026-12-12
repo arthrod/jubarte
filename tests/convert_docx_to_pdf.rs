@@ -55973,3 +55973,172 @@ fn a_frame_keeps_its_own_width_round_the_inside_rules() {
         );
     }
 }
+
+/// A one-row, two-cell table whose row height is exact (36pt), so the
+/// rule between its cells has a known length.
+fn dotted_table_docx(tbl_borders: &str, cell_borders: [&str; 2]) -> Vec<u8> {
+    let cell = |w: u32, b: &str| {
+        format!("<w:tc><w:tcPr><w:tcW w:w=\"{w}\" w:type=\"dxa\"/>{b}</w:tcPr><w:p/></w:tc>")
+    };
+    let body = format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/>\
+           <w:tblLayout w:type=\"fixed\"/><w:tblBorders>{tbl_borders}</w:tblBorders></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>\
+         <w:tr><w:trPr><w:trHeight w:val=\"720\" w:hRule=\"exact\"/></w:trPr>\
+           {}{}</w:tr></w:tbl><w:p/>\
+         <w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+             w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>",
+        cell(3000, cell_borders[0]),
+        cell(3000, cell_borders[1])
+    );
+    minimal_docx_body(&body)
+}
+
+/// The dashed rules the page strokes: the dash array, the stroke's
+/// width and the line's ends.
+fn pdf_dash_rules(pdf: &[u8]) -> Vec<(Vec<f32>, f32, f32, f32, f32, f32)> {
+    let hay = String::from_utf8_lossy(pdf);
+    let mut out = Vec::new();
+    for line in hay.lines() {
+        let Some(at) = line.find('[') else { continue };
+        let Some(end) = line.find("] 0 d") else {
+            continue;
+        };
+        if !line.contains(" l S") {
+            continue;
+        }
+        let dash: Vec<f32> = line[at + 1..end]
+            .split_whitespace()
+            .filter_map(|p| p.parse().ok())
+            .collect();
+        let nums: Vec<f32> = line[end + 5..]
+            .split_whitespace()
+            .filter_map(|p| p.parse().ok())
+            .collect();
+        if dash.len() == 2 && nums.len() >= 8 {
+            out.push((dash, nums[0], nums[4], nums[5], nums[6], nums[7]));
+        }
+    }
+    out
+}
+
+#[test]
+fn a_dotted_inside_rule_between_cells_is_painted_as_dots() {
+    // Word 16 (corpus 61e3967518, page 4): a dotted table rule paints
+    // marks of the rule's width on a pitch of twice that width (Word's
+    // own squares are 0.48pt on a 0.96pt pitch for sz=4), not one solid
+    // bar (#431).
+    let borders = "<w:top w:val=\"none\"/><w:left w:val=\"none\"/>\
+                   <w:bottom w:val=\"none\"/><w:right w:val=\"none\"/>\
+                   <w:insideH w:val=\"none\"/>\
+                   <w:insideV w:val=\"dotted\" w:sz=\"4\" w:space=\"0\" w:color=\"auto\"/>";
+    let pdf = docx_to_pdf(&dotted_table_docx(borders, ["", ""])).expect("dotted insideV");
+    let rules = pdf_dash_rules(&pdf);
+    assert!(
+        !rules.is_empty(),
+        "the dotted rule is stroked with a dash pattern"
+    );
+    for (dash, width, x1, y1, x2, y2) in &rules {
+        // A mark of the rule's width, then a gap as long: the dash array
+        // is [w w] and the stroke is that wide.
+        assert_eq!(dash.len(), 2, "the dash array is [w w]: {dash:?}");
+        assert!(
+            (dash[0] - 0.5).abs() < 0.02,
+            "the mark is {}pt long, not 0.5: {dash:?}",
+            dash[0]
+        );
+        assert!(
+            (dash[1] - 0.5).abs() < 0.02,
+            "the gap is {}pt long, not 0.5: {dash:?}",
+            dash[1]
+        );
+        assert!(
+            (width - 0.5).abs() < 0.02,
+            "the stroke is {width}pt wide, not 0.5"
+        );
+        // The rule stands upright and runs the row's height.
+        assert!((x1 - x2).abs() < 0.01, "the rule stands upright");
+        assert!(
+            ((y2 - y1).abs() - 36.0).abs() < 0.6,
+            "the rule runs {}pt, not the row's 36pt",
+            (y2 - y1).abs()
+        );
+    }
+    // The rule is not one solid bar.
+    let boxes = pdf_fill_boxes(&pdf, 0.0, 0.0, 0.0);
+    assert!(
+        !boxes
+            .iter()
+            .any(|(_, _, bw, bh)| (bw - 0.5).abs() < 0.05 && *bh > 20.0),
+        "the dotted rule paints one solid bar: {boxes:?}"
+    );
+}
+
+#[test]
+fn a_dotted_cell_bottom_is_painted_as_dots() {
+    // The same rule on a cell's own edge (w:tcBorders): a cell 150pt
+    // wide paints about 150 marks (#431).
+    let cell = "<w:tcBorders><w:bottom w:val=\"dotted\" w:sz=\"4\" w:space=\"0\" \
+                w:color=\"auto\"/></w:tcBorders>";
+    let borders = "<w:top w:val=\"none\"/><w:left w:val=\"none\"/>\
+                   <w:bottom w:val=\"none\"/><w:right w:val=\"none\"/>\
+                   <w:insideH w:val=\"none\"/><w:insideV w:val=\"none\"/>";
+    let pdf = docx_to_pdf(&dotted_table_docx(borders, [cell, ""])).expect("dotted cell bottom");
+    let rules = pdf_dash_rules(&pdf);
+    assert!(
+        !rules.is_empty(),
+        "the dotted cell bottom is stroked with a dash pattern"
+    );
+    for (dash, width, x1, y1, x2, y2) in &rules {
+        assert_eq!(dash.len(), 2, "the dash array is [w w]: {dash:?}");
+        assert!(
+            (dash[0] - 0.5).abs() < 0.02 && (dash[1] - 0.5).abs() < 0.02,
+            "a mark of the rule's width and a gap as long: {dash:?}"
+        );
+        assert!(
+            (width - 0.5).abs() < 0.02,
+            "the stroke is {width}pt wide, not 0.5"
+        );
+        // The rule lies flat and runs the cell's width.
+        assert!((y1 - y2).abs() < 0.01, "the rule lies flat");
+        assert!(
+            ((x2 - x1).abs() - 150.0).abs() < 0.6,
+            "the rule runs {}pt, not the cell's 150pt",
+            (x2 - x1).abs()
+        );
+    }
+    let boxes = pdf_fill_boxes(&pdf, 0.0, 0.0, 0.0);
+    assert!(
+        !boxes
+            .iter()
+            .any(|(_, _, bw, bh)| *bw > 100.0 && (bh - 0.5).abs() < 0.05),
+        "the dotted cell bottom paints one solid bar: {boxes:?}"
+    );
+}
+
+#[test]
+fn a_single_cell_border_is_painted_solid_as_before() {
+    // The guard: a single rule keeps painting as one solid bar (#431).
+    let cell = "<w:tcBorders><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"0\" \
+                w:color=\"auto\"/></w:tcBorders>";
+    let borders = "<w:top w:val=\"none\"/><w:left w:val=\"none\"/>\
+                   <w:bottom w:val=\"none\"/><w:right w:val=\"none\"/>\
+                   <w:insideH w:val=\"none\"/><w:insideV w:val=\"none\"/>";
+    let pdf = docx_to_pdf(&dotted_table_docx(borders, [cell, ""])).expect("single cell bottom");
+    let boxes = pdf_fill_boxes(&pdf, 0.0, 0.0, 0.0);
+    let bars: Vec<&(f32, f32, f32, f32)> = boxes
+        .iter()
+        .filter(|(_, _, bw, bh)| *bw > 100.0 && (bh - 0.5).abs() < 0.05)
+        .collect();
+    assert_eq!(bars.len(), 1, "one solid bar, as before: {boxes:?}");
+    assert!(
+        (bars[0].2 - 150.0).abs() < 0.5,
+        "the bar is {}pt wide, not the cell's 150pt: {boxes:?}",
+        bars[0].2
+    );
+    assert!(
+        pdf_dash_rules(&pdf).is_empty(),
+        "a single rule paints no dash pattern: {boxes:?}"
+    );
+}
