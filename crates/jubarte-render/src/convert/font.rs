@@ -1167,6 +1167,32 @@ const fn scaled(
         win_ascent,
         win_descent,
         typo_metrics: false,
+        east_asian: false,
+    }
+}
+
+/// scaled() for a family Word lays out with an East Asian face: its line
+/// is 1.3 times its hhea box, the extra split above and below the text
+/// (as Face::from_bytes reads it).
+const fn cjk(
+    upem: u16,
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    run_descent: i16,
+    win_ascent: u16,
+    win_descent: u16,
+) -> FamilyLine {
+    FamilyLine {
+        upem,
+        ascent,
+        descent,
+        line_gap,
+        run_descent,
+        win_ascent,
+        win_descent,
+        typo_metrics: false,
+        east_asian: true,
     }
 }
 
@@ -1211,6 +1237,26 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
     const OPEN_SANS: FamilyLine = line(2189, -600, 0, -600, 2189, 600);
     // The line is 2458 units (1.2 em is 2457.6): 461 below the baseline.
     const HELVETICA: FamilyLine = line(1997, -461, 0, -348, 1946, 461);
+    // Word's East Asian families, read from the files Word draws on (its
+    // own DFonts): MS Gothic and MS Mincho (upem 256, hhea 220 / -36 / 0,
+    // OS/2 typo 220 / -36 / 0, win 220 / 36), Yu Gothic and Yu Mincho
+    // (upem 2048, hhea 1802 / -455 / 1024, typo 1802 / -246 / 1024, win
+    // 2017 / 619 and 2038 / 598), Yu Gothic UI (2210 / -514 / 0, typo
+    // 1491 / -431 / 269, win 2210 / 514), Meiryo (2171 / -901 / 0, typo
+    // 1798 / -250 / 1024, win 2171 / 901), Microsoft JhengHei (2203 /
+    // -521 / 0, typo 1823 / -225 / 0, win 2203 / 521) and MingLiU (upem
+    // 1024, 820 / -204 / 204, typo 820 / -204 / 204, win 820 / 204).
+    // None of them sets USE_TYPO_METRICS, so a run keeps the typographic
+    // descender where the file has one and hhea's otherwise.
+    const MS_GOTHIC: FamilyLine = cjk(256, 220, -36, 0, -36, 220, 36);
+    const MS_MINCHO: FamilyLine = cjk(256, 220, -36, 0, -36, 220, 36);
+    const YU_GOTHIC: FamilyLine = cjk(2048, 1802, -455, 1024, -246, 2017, 619);
+    const YU_GOTHIC_LIGHT: FamilyLine = cjk(2048, 1802, -455, 1024, -246, 2026, 610);
+    const YU_GOTHIC_UI: FamilyLine = cjk(2048, 2210, -514, 0, -431, 2210, 514);
+    const MEIRYO: FamilyLine = cjk(2048, 2171, -901, 0, -250, 2171, 901);
+    const YU_MINCHO: FamilyLine = cjk(2048, 1802, -455, 1024, -246, 2038, 598);
+    const JHENGHEI: FamilyLine = cjk(2048, 2203, -521, 0, -225, 2203, 521);
+    const MINGLIU: FamilyLine = cjk(1024, 820, -204, 204, -204, 820, 204);
     Some(match family_token(family).to_ascii_lowercase().as_str() {
         "palatino" => line(1685, -568, 0, -568, 2403, 989),
         "palatino linotype" => line(2150, -613, 0, -582, 2150, 613),
@@ -1262,8 +1308,57 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
         "libre baskerville" => scaled(1000, 970, -270, 0, -270, 970, 270),
         "dm sans" => scaled(1000, 992, -310, 0, -310, 992, 310),
         "amatic sc" => scaled(1000, 1016, -245, 0, -245, 1016, 245),
+        // The East Asian families Word lays out with a face of their own.
+        "ms gothic" | "ms pgothic" | "ms ui gothic" | "ＭＳ ゴシック" | "ＭＳ Ｐゴシック" => {
+            MS_GOTHIC
+        }
+        "ms mincho" | "ms pmincho" | "ＭＳ 明朝" | "ＭＳ ０明朝" => MS_MINCHO,
+        "yu gothic" | "游ゴシック" => YU_GOTHIC,
+        "yu gothic ui" => YU_GOTHIC_UI,
+        "yu gothic light" | "游ゴシック light" => YU_GOTHIC_LIGHT,
+        "meiryo" | "メイリオ" => MEIRYO,
+        "yu mincho" | "游明朝" => YU_MINCHO,
+        "microsoft jhenghei" | "微軟正黑體" => JHENGHEI,
+        "pmingliu" | "mingliu" | "新細明體" | "細明體" => MINGLIU,
         _ => return None,
     })
+}
+
+/// The line of the Word family a registered program stands in for, where
+/// the program is another family's: Word lays the text out with the
+/// family's line, not the program's (#436).
+fn registered_stand_in_line(family: &str, bytes: &[u8]) -> Option<FamilyLine> {
+    let line = stand_in_family_line(family)?;
+    // The program is the family's own: it keeps its own line.
+    if program_families(bytes)
+        .iter()
+        .any(|own| names_family(family, own))
+    {
+        return None;
+    }
+    Some(line)
+}
+
+/// The families a program carries in its name table: the family (ID 1)
+/// and the typographic family (ID 16).
+fn program_families(bytes: &[u8]) -> Vec<String> {
+    let Ok(face) = ttf_parser::Face::parse(bytes, 0) else {
+        return Vec::new();
+    };
+    let mut families = Vec::new();
+    for id in [
+        ttf_parser::name_id::FAMILY,
+        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+    ] {
+        for name in face.names() {
+            if name.name_id == id
+                && let Some(text) = name_text(&name)
+            {
+                families.push(text);
+            }
+        }
+    }
+    families
 }
 
 /// The vertical tables of the family a slot's embedded program stands in
@@ -1287,6 +1382,10 @@ struct FamilyLine {
     /// OS/2 USE_TYPO_METRICS: the first line's ascent is the line less its
     /// descent, the Windows box aside.
     typo_metrics: bool,
+    /// An East Asian face (OS/2 code pages 932/936/949/950/1361): Word
+    /// gives it a line 1.3 times its hhea box, the extra split above and
+    /// below the text (as Face::from_bytes reads it).
+    east_asian: bool,
 }
 
 /// Parsed metrics + cmap for one bundled, system-overlaid or embedded face.
@@ -1411,6 +1510,18 @@ impl<'a> Face<'a> {
         } else {
             win_ascent + (self.line_height - win_total)
         };
+        // Word gives an East Asian face a line 1.3 times its hhea box, the
+        // extra split above and below the text (as Face::from_bytes reads
+        // it).
+        if family.east_asian {
+            let top = f32::from(family.ascent);
+            let bottom = descent;
+            let half = (top + bottom) * 0.3 / 2.0;
+            self.line_height = (top + bottom + 2.0 * half) * scale;
+            self.line_descent = (bottom + half) * scale;
+            self.paint_ascent = (top + half) * scale;
+            self.east_asian = true;
+        }
     }
 
     /// Measure as the slot's own face does, in this program's units:
@@ -2144,6 +2255,8 @@ pub(crate) fn open_substitute_for(family: &str) -> &'static str {
 pub(crate) struct Sources<'a> {
     /// The file Word draws on this machine.
     pub(super) system: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
+    /// A face a caller registered for the slot's family (#436).
+    pub(super) registered: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
     /// The slot's embedded program.
     pub(super) embedded: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
     /// A face installed on this machine.
@@ -2153,13 +2266,14 @@ pub(crate) struct Sources<'a> {
 /// The first face a source has for `id`; `None` when none does.
 pub(crate) fn face_from_sources(id: FaceId, sources: &Sources<'_>) -> Option<Face<'static>> {
     (sources.system)(id)
+        .or_else(|| (sources.registered)(id))
         .or_else(|| (sources.embedded)(id))
         .or_else(|| (sources.host)(id))
 }
 
 /// Where a catalogue slot's face comes from; the first source that has
 /// one wins. `None` when none does.
-fn load_slot(id: FaceId) -> Option<Face<'static>> {
+pub(crate) fn load_slot(id: FaceId) -> Option<Face<'static>> {
     load_slot_with(id, &Face::embedded)
 }
 
@@ -2173,10 +2287,49 @@ fn load_slot_with(
         id,
         &Sources {
             system: &system_program,
+            registered: &registered_program,
             embedded,
             host: &host_program,
         },
     )
+}
+
+/// A face a caller registered for the slot's own family (#436).
+///
+/// It answers where an installed one would, so the disk keeps priority:
+/// a file on this machine keeps the slot. It answers before the slot's
+/// embedded program, so a registered family replaces the engine's own
+/// stand-in for it (the wasm build embeds one, and the pack's face is
+/// the better one). The program keeps its own glyphs, and the run is
+/// measured with the family's own advances, as Word measures it (#362).
+pub(crate) fn registered_program(id: FaceId) -> Option<Face<'static>> {
+    let family = id.logical_family();
+    let registered = registered::registered_faces(family);
+    if registered.is_empty() {
+        return None;
+    }
+    // The disk keeps priority: a file on this machine keeps the slot.
+    if !installed_family_faces(family).is_empty() {
+        return None;
+    }
+    let style = (id.is_bold_style(), id.is_italic_style());
+    registered
+        .into_iter()
+        .find(|((bold, italic), _)| (*bold, *italic) == style)
+        .and_then(|((_, _), bytes)| program_face(id, bytes.to_vec()))
+        .map(|mut face| {
+            if let Some(line) = id.family_line() {
+                face.measure_family_line(&line);
+            }
+            if let Some(family) = id.stand_in_family() {
+                face.measure_family_advances(super::font_widths::advances(
+                    family,
+                    id.is_bold_style(),
+                    id.is_italic_style(),
+                ));
+            }
+            face
+        })
 }
 
 /// The system file Word draws for the slot ([`system_override`]).
@@ -2388,6 +2541,13 @@ impl<'a> Fonts<'a> {
                 *reg_bold,
                 *reg_italic,
             ));
+            // And with the family's own line, where the table knows it: a
+            // program of another family (Noto Serif JP for MS Mincho) has
+            // another family's line, and Word lays the text out with the
+            // family's (#436).
+            if let Some(line) = registered_stand_in_line(name, bytes) {
+                face.measure_family_line(&line);
+            }
         }
         self.extra.push(face);
         if registered.is_some() {
@@ -5059,6 +5219,11 @@ pub(crate) fn add_stand_in_faces<'n>(
         let Some((line, line_family)) = fonts.stand_in_line(primary, table) else {
             continue;
         };
+        // An East Asian family keeps the face Word paints it with (the CJK
+        // fallback): a catalogue program has no glyph for its text.
+        if line.east_asian {
+            continue;
+        }
         if !seen.insert(primary.to_ascii_lowercase())
             || fonts.embedded_index(&line_family, false, false).is_some()
         {

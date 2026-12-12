@@ -566,13 +566,14 @@ jobs:
       # pytest, jsonschema and pyrefly for the skill scripts: hash-verified
       # wheels only, never a build (SonarCloud S8541, S8544; #313).
       - run: uv pip install --no-build --require-hashes -r scripts/ci-skill-requirements.txt
-      - name: skill packaging and release script tests
+      - name: skill packaging and release script tests, and the font pack's build
         run: >-
           PYTHONPATH=scripts python3 -m pytest -q
           scripts/test_check_skill_package.py scripts/test_check_skill_release.py
           scripts/test_gen_market_manifests.py scripts/test_package_skill.py
           scripts/test_skill_docs.py scripts/test_skill_release_workflow.py
           scripts/test_sync_skill.py scripts/test_pin_marketplace.py
+          jubarte-wasm/jubarte-fonts/test_build_fonts.py
       # Type check (pyrefly.toml) of the skill stack's Python: its scripts
       # and their tests (CodeRabbit Type-Safety gate, #313).
       - name: skill scripts type check
@@ -703,6 +704,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
+      # The font pack's programs are a build output: build-npm.sh makes
+      # them with uv before it packs them.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - name: build the eight targets
         run: jubarte-wasm/build-npm.sh
       # The stamp names this commit, and no built file names a home (#1480).

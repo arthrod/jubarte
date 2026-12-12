@@ -511,6 +511,7 @@ fn without_the_embedded_programs_an_installed_substitute_fills_the_slot() {
             id,
             &font::Sources {
                 system: &|_| None,
+                registered: &|_| None,
                 embedded: &|_| None,
                 host: &|id| font::host_program_with(id, &host),
             },
@@ -546,6 +547,7 @@ fn the_sources_answer_in_order_and_the_first_face_wins() {
     let only = |id: FaceId| (id == FaceId::MonoBold).then(|| Face::bundled(id));
     let sources = font::Sources {
         system: &none,
+        registered: &none,
         embedded: &only,
         host: &only,
     };
@@ -553,6 +555,7 @@ fn the_sources_answer_in_order_and_the_first_face_wins() {
     assert!(font::face_from_sources(FaceId::MonoRegular, &sources).is_none());
     let sources = font::Sources {
         system: &only,
+        registered: &none,
         embedded: &only,
         host: &|id| (id == FaceId::MonoBold).then(|| Face::bundled(FaceId::MonoRegular)),
     };

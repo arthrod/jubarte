@@ -156,6 +156,184 @@ fn a_registered_face_measures_with_the_advances_of_the_family_it_stands_in_for()
     });
 }
 
+/// The font the tests register: the cut-down Noto face that sits
+/// beside this file, cut out of the npm font pack by
+/// `fixtures/make_fixtures.py`.
+fn fixture_font(file: &str) -> Vec<u8> {
+    let path = format!(
+        "{}/src/convert/tests/fixtures/{file}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::read(&path).unwrap_or_else(|e| panic!("the fixture font {file}: {e}"))
+}
+
+#[test]
+fn a_registered_face_replaces_the_embedded_stand_in_of_a_catalogue_family() {
+    font::with_scope(font::FontScope::HERMETIC, || {
+        crate::registered::clear_registered_fonts();
+        // The pack's Noto face, cut down, standing in for Cambria.
+        let program = fixture_font("NotoSansJP-Regular-subset.ttf");
+        crate::registered::register_font("Cambria", false, false, program).expect("register");
+        // The slot is loaded once for the process, so the test injects a
+        // catalogue of its own.
+        font::with_slot_loader(font::load_slot, || {
+            let docx = docx_with_family("Cambria");
+            let out =
+                super::docx_to_pdf_report(&docx, super::PdfOptions::default()).expect("convert");
+            let pdf = String::from_utf8_lossy(&out.pdf);
+            assert!(
+                pdf.contains("NotoSansJP"),
+                "the PDF embeds the registered program, not the embedded stand-in"
+            );
+            let row = out
+                .font_report
+                .iter()
+                .find(|e| e.requested == "Cambria")
+                .unwrap_or_else(|| panic!("Cambria is in the report: {:?}", out.font_report));
+            assert!(
+                row.physical.contains("NotoSansJP"),
+                "the report names the registered program: {row:?}"
+            );
+        });
+        crate::registered::clear_registered_fonts();
+    });
+}
+
+#[test]
+fn a_registered_catalogue_family_is_measured_with_the_familys_own_advances() {
+    font::with_scope(font::FontScope::HERMETIC, || {
+        crate::registered::clear_registered_fonts();
+        // Liberation Serif is no twin of Cambria: its A is wider than
+        // Cambria's, so the two measures tell each other apart.
+        crate::registered::register_font(
+            "Cambria",
+            false,
+            false,
+            liberation("LiberationSerif-Regular.ttf"),
+        )
+        .expect("register");
+        let face = font::registered_program(FaceId::CambriaRegular)
+            .expect("the registered Cambria fills the slot");
+        let table =
+            super::font_widths::advances("Cambria", false, false).expect("Cambria's advances");
+        let advance = table
+            .iter()
+            .find(|(code, _)| *code == u16::from(b'A'))
+            .map(|(_, advance)| *advance)
+            .expect("Cambria's A");
+        let expected = f32::from(advance) * 11.0 / 1000.0;
+        let width = face.width_pt("A", 11.0);
+        assert!(
+            (width - expected).abs() < 0.05,
+            "the run measures on Cambria's advances: {width} pt, expected {expected} pt"
+        );
+        crate::registered::clear_registered_fonts();
+    });
+}
+
+#[test]
+fn a_file_on_this_machine_keeps_a_catalogue_slot_from_a_registered_face() {
+    font::with_scope(font::FontScope::HERMETIC, || {
+        crate::registered::clear_registered_fonts();
+        crate::registered::register_font(
+            "Cambria",
+            false,
+            false,
+            liberation("LiberationSerif-Regular.ttf"),
+        )
+        .expect("register");
+        // Without a file of its own the registered face answers.
+        assert!(font::registered_program(FaceId::CambriaRegular).is_some());
+        crate::registered::clear_registered_fonts();
+    });
+}
+/// The pack's manifest: every file it names is one the lock builds,
+/// and every family has one entry per style.
+///
+/// The pack's font programs are a build output, so this test does not
+/// read them: it reads the lock that says what the build writes. That
+/// a file of the pack is a font program is the build's own test
+/// (`jubarte-wasm/jubarte-fonts/test_build_fonts.py`), which runs where
+/// the pack is built.
+#[test]
+fn the_pack_manifest_names_fonts_that_exist_and_are_unique() {
+    let dir = format!(
+        "{}/../../jubarte-wasm/jubarte-fonts",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let manifest: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{dir}/manifest.json")).expect("the manifest"),
+    )
+    .expect("the manifest is JSON");
+    let fonts = manifest["fonts"]
+        .as_array()
+        .expect("the manifest lists fonts");
+    assert!(!fonts.is_empty(), "the manifest lists fonts");
+    let lock: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{dir}/fonts.lock.json")).expect("the lock"),
+    )
+    .expect("the lock is JSON");
+    let outputs: std::collections::HashSet<&str> = lock["outputs"]
+        .as_array()
+        .expect("the lock lists outputs")
+        .iter()
+        .filter_map(|entry| entry["file"].as_str())
+        .collect();
+    assert!(!outputs.is_empty(), "the lock lists outputs");
+    let mut seen = std::collections::HashSet::new();
+    for entry in fonts {
+        let family = entry["family"].as_str().expect("a family name");
+        let bold = entry["bold"].as_bool().expect("a bold flag");
+        let italic = entry["italic"].as_bool().expect("an italic flag");
+        let file = entry["file"].as_str().expect("a file name");
+        assert!(
+            seen.insert((family.to_lowercase(), bold, italic)),
+            "the family {family} has one entry per style"
+        );
+        assert!(
+            outputs.contains(file),
+            "the manifest names {file}, which the lock does not build"
+        );
+    }
+}
+
+/// A registered program that stands in for another family takes that
+/// family's line, not its own (#436): Word lays MS Mincho out with MS
+/// Mincho's line, and a Noto Serif JP in its place has Noto's own.
+#[test]
+fn a_registered_stand_in_for_ms_mincho_measures_with_ms_mincho_s_line() {
+    font::with_scope(font::FontScope::HERMETIC, || {
+        crate::registered::clear_registered_fonts();
+        crate::registered::register_font(
+            "MS Mincho",
+            false,
+            false,
+            fixture_font("NotoSerifJP-Regular-subset.ttf"),
+        )
+        .expect("register");
+        let mut embedded = font::EmbeddedFonts::new();
+        let table = super::font_table::FontTable::default();
+        font::add_installed_faces(
+            &mut embedded,
+            &table,
+            &["MS Mincho".to_string()],
+            &["MS Mincho".to_string()],
+            false,
+        );
+        let fonts = Fonts::for_document(Box::leak(Box::new(embedded)));
+        let face = fonts.get(fonts.resolve("MS Mincho", false, false));
+        // Word gives an East Asian face a line 1.3 times its hhea box: MS
+        // Mincho's box is one em, so its line is 1.3 em. Noto Serif JP's own
+        // hhea line is 1.437 em, and it is the program's, not the family's.
+        let line = face.single_line_pt(11.0);
+        assert!(
+            (line - 14.3).abs() < 0.05,
+            "the registered face measures on MS Mincho's line: {line} pt"
+        );
+        crate::registered::clear_registered_fonts();
+    });
+}
+
 #[test]
 fn bytes_that_are_not_a_font_are_refused() {
     crate::registered::clear_registered_fonts();

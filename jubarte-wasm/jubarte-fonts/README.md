@@ -4,7 +4,7 @@ SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
 SPDX-License-Identifier: Apache-2.0
 -->
 
-# jubarte-font-pack
+# jubarte-fonts
 
 The fonts the jubarte DOCX engine's renderer needs to draw the documents
 Microsoft Word draws.
@@ -32,14 +32,14 @@ const pdf = jubarte.docxToPdf(docxBytes);
 The pack can also be loaded by hand, in Node:
 
 ```js
-const pack = require("jubarte-font-pack");
+const pack = require("jubarte-fonts");
 for (const font of pack.fonts()) {
   jubarte.registerFont(font.family, font.bold, font.italic, font.bytes);
 }
 ```
 
 `fonts()` returns one `{family, bold, italic, bytes}` entry per font the
-manifest lists, and an empty array when the manifest lists none.
+manifest lists.
 
 ## The manifest
 
@@ -49,7 +49,7 @@ manifest lists, and an empty array when the manifest lists none.
 {
   "version": "0.1.0",
   "fonts": [
-    { "family": "MS Gothic", "bold": false, "italic": false, "file": "fonts/NotoSansJP-Regular.ttf" }
+    { "family": "MS Mincho", "bold": false, "italic": false, "file": "fonts/NotoSerifJP-Regular.ttf" }
   ]
 }
 ```
@@ -64,22 +64,34 @@ Each entry names:
 | `file` | the font file, relative to the package folder |
 
 A file is registered under the family name, so Word's own fonts are drawn
-with the pack's stand-ins: a document that asks for `MS Gothic` is drawn
-with the pack's `MS Gothic`.
+with the pack's stand-ins: a document that asks for `MS Mincho` is drawn
+with the pack's `MS Mincho`.
 
-## The fonts this pack will carry
-
-None ship yet: this version is the pack's skeleton, its manifest lists no
-font, and `fonts/` is empty. These are the families it will carry, and
-the Word family each stands in for:
+## The fonts this pack carries
 
 | Font | Word family it stands in for |
 | --- | --- |
-| Noto Sans JP | `MS Gothic`, `Yu Gothic`, `Yu Gothic Light` |
-| Noto Serif JP | `MS Mincho`, `Yu Mincho` |
-| Noto Sans TC | `Microsoft JhengHei` |
-| Lato | `Lato` |
-| STIX Two Math | `Cambria Math` |
+| Noto Sans JP | `MS Gothic`, `MS PGothic`, `MS UI Gothic`, `Yu Gothic`, `Yu Gothic UI`, `Meiryo` |
+| Noto Sans JP (light) | `Yu Gothic Light` |
+| Noto Serif JP | `MS Mincho`, `MS PMincho`, `Yu Mincho` |
+| Noto Sans TC | `Microsoft JhengHei`, `PMingLiU`, `MingLiU` |
+| Lato | `Lato` (and `Lato Light`) |
+| Montserrat | `Montserrat` |
+| Roboto | `Roboto` |
+
+## Building the fonts
+
+The programs in `fonts/` are a build output, not source: they are not in
+git. `build_fonts.py` makes them from the pinned google/fonts sources —
+`fonts.lock.json` names the commit, and what every face is made of — and
+each family's licence lands beside it:
+
+```
+uv run --script jubarte-wasm/jubarte-fonts/build_fonts.py
+```
+
+`--check` verifies the files that are there against the lock, and builds
+nothing.
 
 ## Licence
 
@@ -87,10 +99,11 @@ The package holds two kinds of thing, under two licences:
 
 - **the code** — the manifest, the loader and these pages — is under the
   [Apache License 2.0](LICENSE), © Jandira Technologies, LLC;
-- **the font binaries**, when they arrive, are under the
+- **the font binaries** are under the
   [SIL Open Font License 1.1](https://scripts.sil.org/OFL), and keep their
-  own copyright notices. They will be listed, with the licence text, in this
-  package's `THIRD_PARTY_NOTICES.md`.
+  own copyright notices. They are listed, with their sources and the
+  licence text, in this package's
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and each family keeps
+  its licence in `fonts/OFL-<family>.txt`.
 
-This version ships no font binary, so it carries no third-party notice yet.
 See [NOTICE](NOTICE).

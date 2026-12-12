@@ -5,12 +5,12 @@
 // web-pdf). build-npm.sh appends this file to the built JavaScript and
 // wraps its default export, so the pack loads once the instance is ready.
 //
-// The pack (jubarte-font-pack) is optional: a missing pack, a broken one or
+// The pack (jubarte-fonts) is optional: a missing pack, a broken one or
 // a font that will not register is not an error, and never a rejection of
 // init(). The engine then draws with the fonts it embeds.
 
 // The pack beside this package, in node_modules.
-const __jubarteFontPackDefault = new URL("../../jubarte-font-pack/manifest.json", import.meta.url);
+const __jubarteFontPackDefault = new URL("../../jubarte-fonts/manifest.json", import.meta.url);
 
 /** The base a relative pack location resolves against. */
 function __jubarteFontPackBase() {

@@ -24,7 +24,7 @@ function fontPath(file) {
   const full = path.resolve(__dirname, file);
   const inside = path.relative(__dirname, full);
   if (inside.startsWith("..") || path.isAbsolute(inside)) {
-    throw new Error(`jubarte-font-pack: ${file} points outside the package`);
+    throw new Error(`jubarte-fonts: ${file} points outside the package`);
   }
   return full;
 }
