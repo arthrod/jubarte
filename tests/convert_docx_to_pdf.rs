@@ -54160,7 +54160,11 @@ fn a_label_wider_than_its_hang_tabs_the_text_to_the_next_stop() {
 fn a_table_row_that_ends_a_page_keeps_the_room_of_its_closing_rule() {
     // A 12pt exact line and a 6pt table rule (sz=48) leave the row's
     // content ending at 721pt, a point above the 720pt bottom margin:
-    // the content fits, the rule that closes the row does not.
+    // the content fits, the rule that closes the row does not. The
+    // table's top rule is 0.5pt wide (sz=4) and keeps its own width
+    // since #430: the rim no longer takes the bottom rule's 6pt, so the
+    // row would start 5.5pt higher, and the paragraph above is 110 twips
+    // (5.5pt) taller to keep the same scenario.
     let cell = "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"exact\"/></w:pPr><w:r><w:t>Q</w:t><w:br/><w:t>Z</w:t></w:r></w:p>";
     let body = format!(
         concat!(
@@ -54179,7 +54183,7 @@ fn a_table_row_that_ends_a_page_keeps_the_room_of_its_closing_rule() {
             "</w:tc></w:tr>",
             "</w:tbl>"
         ),
-        after = 12_100,
+        after = 12_210,
         cell = cell
     );
     let footer = "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"240\" w:lineRule=\"exact\"/></w:pPr><w:r><w:t>Foot</w:t></w:r></w:p>";
@@ -55815,5 +55819,157 @@ fn a_merged_cell_that_fits_is_painted_where_it_is() {
     for (text, want) in [("M01", 156.00), ("M04", 120.00)] {
         let got = probe_baseline(&pdf, text);
         assert!((got - want).abs() < 0.5, "{text} at {got}, Word {want}");
+    }
+}
+
+/// A two-column, four-row table whose `tblBorders` name a top of `top_sz`
+/// eighths of a point, a bottom of `bottom_sz`, a left and a right of
+/// their own and an insideH of `inside_h_sz`. With `prex`, the three
+/// rows under the header carry a `tblPrEx` that names their top, bottom
+/// and insideH rules as none (#430).
+fn tbl_border_probe_docx(
+    top_sz: u32,
+    bottom_sz: u32,
+    left_sz: u32,
+    right_sz: u32,
+    inside_h_sz: u32,
+    prex: bool,
+) -> Vec<u8> {
+    let pre = if prex {
+        "<w:tblPrEx><w:tblBorders>\
+         <w:top w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>\
+         <w:bottom w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>\
+         <w:insideH w:val=\"none\" w:sz=\"0\" w:space=\"0\" w:color=\"auto\"/>\
+         </w:tblBorders></w:tblPrEx>"
+    } else {
+        ""
+    };
+    let cell = |t: &str| {
+        format!(
+            "<w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>\
+             <w:p><w:r><w:t>{t}</w:t></w:r></w:p></w:tc>"
+        )
+    };
+    let mut rows = format!("<w:tr>{}{}</w:tr>", cell("Head A"), cell("Head B"));
+    for i in 0..3 {
+        rows.push_str(&format!(
+            "<w:tr>{pre}{}{}</w:tr>",
+            cell(&format!("Row {i}")),
+            cell("x")
+        ));
+    }
+    let body = format!(
+        "<w:p><w:r><w:t>Above</w:t></w:r></w:p>\
+         <w:tbl><w:tblPr><w:tblW w:w=\"6000\" w:type=\"dxa\"/>\
+         <w:tblBorders>\
+         <w:top w:val=\"single\" w:sz=\"{top_sz}\" w:space=\"0\" w:color=\"auto\"/>\
+         <w:bottom w:val=\"single\" w:sz=\"{bottom_sz}\" w:space=\"0\" w:color=\"auto\"/>\
+         <w:left w:val=\"single\" w:sz=\"{left_sz}\" w:space=\"0\" w:color=\"auto\"/>\
+         <w:right w:val=\"single\" w:sz=\"{right_sz}\" w:space=\"0\" w:color=\"auto\"/>\
+         <w:insideH w:val=\"single\" w:sz=\"{inside_h_sz}\" w:space=\"0\" w:color=\"auto\"/>\
+         </w:tblBorders><w:tblLayout w:type=\"fixed\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"3000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>\
+         {rows}</w:tbl>\
+         <w:p><w:r><w:t>Below</w:t></w:r></w:p>\
+         <w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+         w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>"
+    );
+    minimal_docx_body(&body)
+}
+
+/// The thickness of the table's top rule: the highest black box it paints.
+fn top_rule_thickness(pdf: &[u8]) -> f32 {
+    let boxes = pdf_fill_boxes(pdf, 0.0, 0.0, 0.0);
+    let top = boxes
+        .iter()
+        .max_by(|a, b| (a.1 + a.3).total_cmp(&(b.1 + b.3)))
+        .unwrap_or_else(|| panic!("the table paints no rule: {boxes:?}"));
+    top.3
+}
+
+#[test]
+fn a_table_top_rule_keeps_its_own_width_when_the_bottom_is_thinner() {
+    // #430: a table whose top rule is 1pt and whose bottom rule is 0.5pt
+    // draws its top rule 1pt thick and holds its first row's text half a
+    // point lower than a table whose top rule is 0.5pt. The rim took the
+    // width of whichever edge was parsed last, so the top rule came out
+    // 0.5pt and the header stood half a point too high.
+    let thick = docx_to_pdf(&tbl_border_probe_docx(8, 4, 0, 0, 8, false)).expect("convert 1pt top");
+    let thin =
+        docx_to_pdf(&tbl_border_probe_docx(4, 4, 0, 0, 8, false)).expect("convert 0.5pt top");
+    assert!(
+        (top_rule_thickness(&thick) - 1.0).abs() <= 0.05,
+        "the top rule is {}pt thick, not 1pt",
+        top_rule_thickness(&thick)
+    );
+    let head_thick = probe_baseline(&thick, "Head A");
+    let head_thin = probe_baseline(&thin, "Head A");
+    assert!(
+        (head_thin - head_thick - 0.5).abs() <= 0.05,
+        "the header stands at {head_thick} under a 1pt top rule and {head_thin} under a 0.5pt one"
+    );
+}
+
+#[test]
+fn a_rule_only_the_upper_row_asks_for_still_takes_its_room() {
+    // #430: the rows under the header ask for no rule of their own, but
+    // the rule the header draws above them keeps its room: the row below
+    // stands as far under the rule as the header stands under the top
+    // rule. The lower row's pitch lost the width, so every row under the
+    // header stood a point too high.
+    let with = docx_to_pdf(&tbl_border_probe_docx(8, 4, 0, 0, 8, true)).expect("convert with rows");
+    let without =
+        docx_to_pdf(&tbl_border_probe_docx(8, 4, 0, 0, 8, false)).expect("convert without");
+    let row_with = probe_baseline(&with, "Row 0");
+    let row_without = probe_baseline(&without, "Row 0");
+    assert!(
+        (row_with - row_without).abs() <= 0.05,
+        "the first row stands at {row_with} under the exception and {row_without} without it"
+    );
+}
+
+#[test]
+fn a_table_rim_of_one_width_is_drawn_as_before() {
+    // The guard: a table whose rim is all one width draws and places
+    // exactly as it did before #430.
+    let pdf = docx_to_pdf(&tbl_border_probe_docx(4, 4, 0, 0, 4, false)).expect("convert one width");
+    assert_eq!(top_rule_thickness(&pdf), 0.5);
+    for (text, want) in [("Head A", 683.52), ("Row 0", 667.68)] {
+        let got = probe_baseline(&pdf, text);
+        assert!((got - want).abs() < 0.001, "{text} at {got}, not {want}");
+    }
+}
+
+#[test]
+fn a_frame_keeps_its_own_width_round_the_inside_rules() {
+    // 0011e415: a 2.25pt frame round 0.5pt inside rules keeps both
+    // widths. The rim's edges are one width and the inside rules
+    // another, and #430 leaves that as it was.
+    let pdf = docx_to_pdf(&tbl_border_probe_docx(18, 18, 18, 18, 4, false))
+        .expect("convert the framed table");
+    // The horizontal rules only: the frame's verticals are taller than
+    // they are wide.
+    let mut levels: Vec<(f32, f32)> = Vec::new();
+    for b in pdf_fill_boxes(&pdf, 0.0, 0.0, 0.0) {
+        if b.2 <= b.3 {
+            continue;
+        }
+        if !levels.iter().any(|(y, _)| (y - b.1).abs() < 0.05) {
+            levels.push((b.1, b.3));
+        }
+    }
+    levels.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert_eq!(
+        levels.len(),
+        5,
+        "the frame, three inside rules and the bottom: {levels:?}"
+    );
+    for (i, want) in [2.25, 0.5, 0.5, 0.5, 2.25].into_iter().enumerate() {
+        assert!(
+            (levels[i].1 - want).abs() < 0.05,
+            "rule {i} is {}pt thick, not {want}: {levels:?}",
+            levels[i].1
+        );
     }
 }

@@ -382,8 +382,14 @@ fn light_shading_sheet() -> StyleSheet {
                 inside_h: false,
                 inside_v: false,
                 color: parse_hex_color("4F81BD").unwrap(),
-                width: 1.0,
-                outer_width: 1.0,
+                widths: TblBorderWidths {
+                    top: 1.0,
+                    bottom: 1.0,
+                    left: 1.0,
+                    right: 1.0,
+                    inside_h: 1.0,
+                    inside_v: 1.0,
+                },
             }),
         },
     );

@@ -648,6 +648,22 @@ pub(super) struct TblStyle {
     pub(super) borders: Option<TblBorders>,
 }
 
+/// The width of every `w:tblBorders` edge, in points. Word Quartz
+/// paints a border as a filled hairline of the width its own edge names
+/// (sz=4 → 0.5pt), not a stroked path, and each edge keeps the width it
+/// names (#430): a 1pt top rule round a 0.5pt bottom one draws both at
+/// their own. The rim keeps its 2.25pt frame round the 0.5pt inside
+/// rules (0011e415).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct TblBorderWidths {
+    pub(super) top: f32,
+    pub(super) bottom: f32,
+    pub(super) left: f32,
+    pub(super) right: f32,
+    pub(super) inside_h: f32,
+    pub(super) inside_v: f32,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TblBorders {
     pub(super) top: bool,
@@ -657,12 +673,55 @@ pub(super) struct TblBorders {
     pub(super) inside_h: bool,
     pub(super) inside_v: bool,
     pub(super) color: [f32; 3],
-    /// `w:sz` eighths of a point. Word Quartz paints this as a filled
-    /// hairline (sz=4 → 0.5pt), not a stroked path. The inside rules'.
-    pub(super) width: f32,
-    /// The rim's (top/bottom/left/right) width, when it differs from the
-    /// inside rules' (0011e415: a 2.25pt frame round 0.5pt dotted rules).
-    pub(super) outer_width: f32,
+    /// Each edge's own width.
+    pub(super) widths: TblBorderWidths,
+}
+
+impl TblBorders {
+    /// The edge named `local` (`top`, `bottom`, `left`, `right`,
+    /// `insideH`, `insideV`): whether it paints, and how wide.
+    pub(super) fn edge(&self, local: &str) -> (bool, f32) {
+        match local {
+            "top" => (self.top, self.widths.top),
+            "bottom" => (self.bottom, self.widths.bottom),
+            "left" => (self.left, self.widths.left),
+            "right" => (self.right, self.widths.right),
+            "insideH" => (self.inside_h, self.widths.inside_h),
+            "insideV" => (self.inside_v, self.widths.inside_v),
+            _ => (false, 0.0),
+        }
+    }
+
+    /// Set the edge named `local`: whether it paints, and how wide.
+    pub(super) fn set_edge(&mut self, local: &str, on: bool, width: f32) {
+        match local {
+            "top" => {
+                self.top = on;
+                self.widths.top = width;
+            }
+            "bottom" => {
+                self.bottom = on;
+                self.widths.bottom = width;
+            }
+            "left" => {
+                self.left = on;
+                self.widths.left = width;
+            }
+            "right" => {
+                self.right = on;
+                self.widths.right = width;
+            }
+            "insideH" => {
+                self.inside_h = on;
+                self.widths.inside_h = width;
+            }
+            "insideV" => {
+                self.inside_v = on;
+                self.widths.inside_v = width;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Per-cell `w:tcBorders`. `Some` means the cell restated edges (even
@@ -1194,9 +1253,12 @@ pub(super) const FOOTNOTE_SEP_W: f32 = 144.0;
 #[derive(Clone)]
 pub(super) struct TableGeom {
     pub(super) row_min: Vec<f32>,
-    /// The widest bottom border a cell of the row above restates: Word
-    /// draws it on the shared edge even under a `top=nil` cell and stacks
-    /// it into this row's pitch (0090ba78's 315-twip rows step 16.32pt).
+    /// The widest bottom rule the row above draws under itself: the one
+    /// a cell of it restates, or the table's insideH when it does not.
+    /// Word draws it on the shared edge even under a `top=nil` cell and
+    /// stacks it into this row's pitch (0090ba78's 315-twip rows step
+    /// 16.32pt); #430 keeps that room when the row below asks for no
+    /// rule of its own.
     pub(super) bottom_above: Vec<f32>,
     pub(super) row_exact: Vec<bool>,
     /// `w:trPr/w:cantSplit`: Word keeps the row on one page.
