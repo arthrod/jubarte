@@ -889,6 +889,7 @@ fn row_exception_edges_use_outer_width_only_at_the_table_rim() {
             inside_h: 1.0,
             inside_v: 1.0,
         },
+        lines: TblBorderLines::default(),
     };
     for first_row in [false, true] {
         for last_row in [false, true] {

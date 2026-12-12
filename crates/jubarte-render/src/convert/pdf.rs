@@ -43,6 +43,18 @@ pub(crate) enum Op {
         width: f32,
         color: [f32; 3],
     },
+    /// A stroked line with a dash pattern: a dotted rule paints its
+    /// marks with one, a mark and a gap as long (#431).
+    DashLine {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        width: f32,
+        color: [f32; 3],
+        /// The mark and the gap after it, in points.
+        dash: (f32, f32),
+    },
     FillRect {
         x: f32,
         y: f32,
@@ -314,7 +326,7 @@ impl Op {
             | Op::Jpeg { y, .. }
             | Op::Rgb { y, .. }
             | Op::Watermark { y, .. } => *y += dy,
-            Op::Line { y1, y2, .. } => {
+            Op::Line { y1, y2, .. } | Op::DashLine { y1, y2, .. } => {
                 *y1 += dy;
                 *y2 += dy;
             }
@@ -844,6 +856,29 @@ pub(crate) fn emit<P: std::borrow::Borrow<Page>>(
                     let _ = writeln!(
                         stream,
                         "{w:.2} w {r:.3} {g:.3} {b:.3} RG {x1:.2} {y1:.2} m {x2:.2} {y2:.2} l S",
+                        w = width,
+                        r = color[0],
+                        g = color[1],
+                        b = color[2],
+                    );
+                }
+                Op::DashLine {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    width,
+                    color,
+                    dash,
+                } => {
+                    // The dash pattern holds for the stroke that follows,
+                    // so it is reset behind it.
+                    let _ = writeln!(
+                        stream,
+                        "[{on:.2} {off:.2}] 0 d {w:.2} w {r:.3} {g:.3} {b:.3} RG \
+                         {x1:.2} {y1:.2} m {x2:.2} {y2:.2} l S [] 0 d",
+                        on = dash.0,
+                        off = dash.1,
                         w = width,
                         r = color[0],
                         g = color[1],

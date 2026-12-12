@@ -394,8 +394,9 @@ pub(super) struct PageSetup {
 
 /// The `w:val` line family of a page border edge. Art borders and the
 /// rarer compound lines paint as `Single`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum BorderLine {
+    #[default]
     Single,
     Double,
     Dotted,
@@ -664,6 +665,19 @@ pub(super) struct TblBorderWidths {
     pub(super) inside_v: f32,
 }
 
+/// The line style of every `w:tblBorders` edge (#431). A dotted edge
+/// paints marks of its width on a pitch of twice that width, as Word
+/// does; the others keep painting as one bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TblBorderLines {
+    pub(super) top: BorderLine,
+    pub(super) bottom: BorderLine,
+    pub(super) left: BorderLine,
+    pub(super) right: BorderLine,
+    pub(super) inside_h: BorderLine,
+    pub(super) inside_v: BorderLine,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TblBorders {
     pub(super) top: bool,
@@ -675,9 +689,24 @@ pub(super) struct TblBorders {
     pub(super) color: [f32; 3],
     /// Each edge's own width.
     pub(super) widths: TblBorderWidths,
+    /// Each edge's own line style (#431).
+    pub(super) lines: TblBorderLines,
 }
 
 impl TblBorders {
+    /// The line style of the edge named `local` (#431).
+    pub(super) fn line(&self, local: &str) -> BorderLine {
+        match local {
+            "top" => self.lines.top,
+            "bottom" => self.lines.bottom,
+            "left" => self.lines.left,
+            "right" => self.lines.right,
+            "insideH" => self.lines.inside_h,
+            "insideV" => self.lines.inside_v,
+            _ => BorderLine::Single,
+        }
+    }
+
     /// The edge named `local` (`top`, `bottom`, `left`, `right`,
     /// `insideH`, `insideV`): whether it paints, and how wide.
     pub(super) fn edge(&self, local: &str) -> (bool, f32) {
@@ -689,6 +718,19 @@ impl TblBorders {
             "insideH" => (self.inside_h, self.widths.inside_h),
             "insideV" => (self.inside_v, self.widths.inside_v),
             _ => (false, 0.0),
+        }
+    }
+
+    /// Set the line style of the edge named `local` (#431).
+    pub(super) fn set_line(&mut self, local: &str, line: BorderLine) {
+        match local {
+            "top" => self.lines.top = line,
+            "bottom" => self.lines.bottom = line,
+            "left" => self.lines.left = line,
+            "right" => self.lines.right = line,
+            "insideH" => self.lines.inside_h = line,
+            "insideV" => self.lines.inside_v = line,
+            _ => {}
         }
     }
 
@@ -724,6 +766,30 @@ impl TblBorders {
     }
 }
 
+/// One painted rule: where it stands, how wide it is and in which
+/// colour. A dotted rule paints marks of its width on a pitch of twice
+/// that width (#431).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Rule {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    /// The rule runs along x (a horizontal rule) or along y.
+    pub(super) horiz: bool,
+    pub(super) thick: f32,
+    pub(super) color: [f32; 3],
+}
+
+/// The line style of a cell's own edges (#431).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CellBorderLines {
+    pub(super) top: BorderLine,
+    pub(super) bottom: BorderLine,
+    pub(super) left: BorderLine,
+    pub(super) right: BorderLine,
+}
+
 /// Per-cell `w:tcBorders`. `Some` means the cell restated edges (even
 /// when every side is none/sz=0) and table-level rules must not paint.
 #[derive(Clone, Copy, Default)]
@@ -732,6 +798,8 @@ pub(super) struct CellBorders {
     pub(super) bottom: Option<([f32; 3], f32)>,
     pub(super) left: Option<([f32; 3], f32)>,
     pub(super) right: Option<([f32; 3], f32)>,
+    /// Each edge's own line style (#431).
+    pub(super) lines: CellBorderLines,
 }
 
 pub(super) struct RawStyle {
