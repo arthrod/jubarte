@@ -16,9 +16,20 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
-/// One registered program: the Word family name (lower case), the style
-/// it answers for, and the program itself.
-type Registry = HashMap<(String, bool, bool), Arc<[u8]>>;
+/// One registered program: the family it answers for, the style, and
+/// the program itself.
+struct Registered {
+    /// The family name as the caller wrote it. The engine's own tables
+    /// name a family the way Word does, and a name folded into another
+    /// spelling names no row of them: the stand-in kept its own line,
+    /// and a line on a grid doubled (#438).
+    family: String,
+    bytes: Arc<[u8]>,
+}
+
+/// The registry's key: the family's name in lower case, so a caller and
+/// a document may name a family in any case.
+type Registry = HashMap<(String, bool, bool), Registered>;
 
 fn registry() -> &'static Mutex<Registry> {
     static REGISTRY: LazyLock<Mutex<Registry>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -46,7 +57,13 @@ pub fn register_font(family: &str, bold: bool, italic: bool, bytes: Vec<u8>) -> 
             "the bytes registered for {name} are not a font program"
         ));
     }
-    lock().insert((name.to_lowercase(), bold, italic), Arc::from(bytes));
+    lock().insert(
+        (name.to_lowercase(), bold, italic),
+        Registered {
+            family: name.to_string(),
+            bytes: Arc::from(bytes),
+        },
+    );
     Ok(())
 }
 
@@ -71,16 +88,20 @@ pub(crate) fn registered_faces(family: &str) -> FamilyFaces {
     lock()
         .iter()
         .filter(|((registered, _, _), _)| *registered == name)
-        .map(|((_, bold, italic), bytes)| ((*bold, *italic), Arc::clone(bytes)))
+        .map(|((_, bold, italic), entry)| ((*bold, *italic), Arc::clone(&entry.bytes)))
         .collect()
 }
 
 /// The family name and style the bytes were registered under, when they
 /// are a registered program's own bytes: the renderer knows a face it
 /// holds came from the registry by the program itself.
+///
+/// The name is the one the caller wrote: the engine's tables of a
+/// family's line and advances are keyed by the way Word spells the
+/// family, and a name folded into another spelling names no row (#438).
 pub(crate) fn family_of(bytes: &Arc<[u8]>) -> Option<(String, bool, bool)> {
     lock()
         .iter()
-        .find(|(_, registered)| Arc::ptr_eq(registered, bytes))
-        .map(|((name, bold, italic), _)| (name.clone(), *bold, *italic))
+        .find(|(_, entry)| Arc::ptr_eq(&entry.bytes, bytes))
+        .map(|((_, bold, italic), entry)| (entry.family.clone(), *bold, *italic))
 }

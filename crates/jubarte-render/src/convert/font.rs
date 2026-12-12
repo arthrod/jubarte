@@ -1168,12 +1168,17 @@ const fn scaled(
         win_descent,
         typo_metrics: false,
         east_asian: false,
+        avg_char_width: None,
     }
 }
 
 /// scaled() for a family Word lays out with an East Asian face: its line
 /// is 1.3 times its hhea box, the extra split above and below the text
 /// (as Face::from_bytes reads it).
+///
+/// The family's average character width (OS/2 xAvgCharWidth) is a
+/// fraction of its em: Word balances the spaces of a run on it (#438).
+/// It is `None` where the table does not know it.
 const fn cjk(
     upem: u16,
     ascent: i16,
@@ -1193,6 +1198,7 @@ const fn cjk(
         win_descent,
         typo_metrics: false,
         east_asian: true,
+        avg_char_width: None,
     }
 }
 
@@ -1248,8 +1254,21 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
     // 1024, 820 / -204 / 204, typo 820 / -204 / 204, win 820 / 204).
     // None of them sets USE_TYPO_METRICS, so a run keeps the typographic
     // descender where the file has one and hhea's otherwise.
-    const MS_GOTHIC: FamilyLine = cjk(256, 220, -36, 0, -36, 220, 36);
-    const MS_MINCHO: FamilyLine = cjk(256, 220, -36, 0, -36, 220, 36);
+    //
+    // MS Gothic and MS Mincho are monospaced: their average character
+    // width is half an em, and Word balances the spaces of a run on it
+    // (Word 16 probe sp1: "MS Mincho 0.5em"; d4f0fde34b's Word PDF
+    // steps MS Gothic's spaces 5.25pt at 10.56pt, half an em). The
+    // others' average is not measured yet, and their own program's
+    // stands in for it.
+    const MS_GOTHIC: FamilyLine = FamilyLine {
+        avg_char_width: Some(0.5),
+        ..cjk(256, 220, -36, 0, -36, 220, 36)
+    };
+    const MS_MINCHO: FamilyLine = FamilyLine {
+        avg_char_width: Some(0.5),
+        ..cjk(256, 220, -36, 0, -36, 220, 36)
+    };
     const YU_GOTHIC: FamilyLine = cjk(2048, 1802, -455, 1024, -246, 2017, 619);
     const YU_GOTHIC_LIGHT: FamilyLine = cjk(2048, 1802, -455, 1024, -246, 2026, 610);
     const YU_GOTHIC_UI: FamilyLine = cjk(2048, 2210, -514, 0, -431, 2210, 514);
@@ -1257,7 +1276,10 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
     const YU_MINCHO: FamilyLine = cjk(2048, 1802, -455, 1024, -246, 2038, 598);
     const JHENGHEI: FamilyLine = cjk(2048, 2203, -521, 0, -225, 2203, 521);
     const MINGLIU: FamilyLine = cjk(1024, 820, -204, 204, -204, 820, 204);
-    Some(match family_token(family).to_ascii_lowercase().as_str() {
+    // The rows are written in lower case, and the fold is Unicode's:
+    // a family name may hold letters outside ASCII (the full-width ＭＳ
+    // of ＭＳ ゴシック), and those fold too.
+    Some(match family_token(family).to_lowercase().as_str() {
         "palatino" => line(1685, -568, 0, -568, 2403, 989),
         "palatino linotype" => line(2150, -613, 0, -582, 2150, 613),
         "tahoma" => line(2049, -423, 0, -423, 2049, 423),
@@ -1309,10 +1331,12 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
         "dm sans" => scaled(1000, 992, -310, 0, -310, 992, 310),
         "amatic sc" => scaled(1000, 1016, -245, 0, -245, 1016, 245),
         // The East Asian families Word lays out with a face of their own.
-        "ms gothic" | "ms pgothic" | "ms ui gothic" | "ＭＳ ゴシック" | "ＭＳ Ｐゴシック" => {
+        // The full-width ＭＳ folds to ｍｓ, so the rows are written that
+        // way.
+        "ms gothic" | "ms pgothic" | "ms ui gothic" | "ｍｓ ゴシック" | "ｍｓ ｐゴシック" => {
             MS_GOTHIC
         }
-        "ms mincho" | "ms pmincho" | "ＭＳ 明朝" | "ＭＳ ０明朝" => MS_MINCHO,
+        "ms mincho" | "ms pmincho" | "ｍｓ 明朝" | "ｍｓ ０明朝" => MS_MINCHO,
         "yu gothic" | "游ゴシック" => YU_GOTHIC,
         "yu gothic ui" => YU_GOTHIC_UI,
         "yu gothic light" | "游ゴシック light" => YU_GOTHIC_LIGHT,
@@ -1386,6 +1410,10 @@ struct FamilyLine {
     /// gives it a line 1.3 times its hhea box, the extra split above and
     /// below the text (as Face::from_bytes reads it).
     east_asian: bool,
+    /// The family's own average character width (OS/2 xAvgCharWidth), as
+    /// a fraction of its em: Word balances the spaces of a run on it
+    /// (#438). `None` where the table does not know it.
+    avg_char_width: Option<f32>,
 }
 
 /// Parsed metrics + cmap for one bundled, system-overlaid or embedded face.
@@ -1521,6 +1549,11 @@ impl<'a> Face<'a> {
             self.line_descent = (bottom + half) * scale;
             self.paint_ascent = (top + half) * scale;
             self.east_asian = true;
+        }
+        // The family's own average character width, where the table knows
+        // it: Word balances the spaces of a run on it (#438).
+        if let Some(em) = family.avg_char_width {
+            self.avg_char_width = em;
         }
     }
 
