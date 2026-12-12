@@ -1,0 +1,15 @@
+Jubarte fonts
+Copyright 2026 Jandira Technologies, LLC
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE)
+for its code, and under the SIL Open Font License, Version 1.1, for the font
+programs it ships (see the fonts/OFL-<family>.txt files and
+THIRD_PARTY_NOTICES.md).
+
+The code in it - the manifest, the loader and the documentation - is
+Jandira's.
+
+The font programs are the work of their own authors: Lato,
+Montserrat, Roboto, Noto Sans JP, Noto Serif JP and Noto Sans TC. Each keeps
+its own copyright notice and licence; the notices list them, with their
+sources, in this package's THIRD_PARTY_NOTICES.md.

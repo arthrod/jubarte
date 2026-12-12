@@ -1079,3 +1079,13 @@ mod embedded_only_tests;
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/cjk_fallback_cascade_tests.rs"]
 mod cjk_fallback_cascade_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/registered_font_tests.rs"]
+mod registered_font_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/east_asian_at_least_grid_tests.rs"]
+mod east_asian_at_least_grid_tests;

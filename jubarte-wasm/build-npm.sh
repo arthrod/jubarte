@@ -71,6 +71,65 @@ if [ -n "${RUSTFLAGS:-}${CARGO_ENCODED_RUSTFLAGS:-}" ]; then
   exit 1
 fi
 
+# The font files the pack manifest names and the pack does not have, one per
+# line. The pack (jubarte-fonts) is the folder the npm package loads its
+# fonts from; the files are a build output and are not in git.
+font_pack_missing() {
+  python3 - "jubarte-fonts" <<'PY'
+import json
+import os
+import sys
+
+pack = sys.argv[1]
+with open(os.path.join(pack, "manifest.json"), encoding="utf-8") as handle:
+    manifest = json.load(handle)
+missing = []
+for entry in manifest.get("fonts", []):
+    # Several families can stand for one file: name it once.
+    if entry["file"] in missing:
+        continue
+    if not os.path.isfile(os.path.join(pack, entry["file"])):
+        missing.append(entry["file"])
+for name in missing:
+    print(name)
+PY
+}
+
+# The font pack must be whole before the npm package is assembled: the
+# package loads the pack, and a manifest whose font files are missing is an
+# incomplete package. The font files are a build output (they are not in
+# git): build_fonts.py makes them from the pinned google/fonts sources the
+# pack lock names. A build that fails is fatal, not a warning.
+ensure_font_pack() {
+  local missing
+  missing=$(font_pack_missing)
+  if [ -z "$missing" ]; then
+    return 0
+  fi
+  echo "jubarte-fonts: building the font files the manifest names and the pack lacks:"
+  echo "$missing" | sed 's/^/  /'
+  if ! command -v uv >/dev/null 2>&1; then
+    echo "ERROR: uv is not on PATH, and the font pack must be built before the npm" >&2
+    echo "       package is packed (its font files are a build output, not in git)." >&2
+    echo "       Install uv (https://docs.astral.sh/uv/), or build the pack by hand:" >&2
+    echo "         uv run --script jubarte-fonts/build_fonts.py" >&2
+    exit 1
+  fi
+  if ! uv run --script "jubarte-fonts/build_fonts.py"; then
+    echo "ERROR: the font pack could not be built (the command above failed)." >&2
+    echo "       The npm package would ship a manifest whose fonts are missing." >&2
+    exit 1
+  fi
+  local still
+  still=$(font_pack_missing)
+  if [ -n "$still" ]; then
+    echo "ERROR: the font pack was built, but these files are still missing:" >&2
+    echo "$still" | sed 's/^/  /' >&2
+    exit 1
+  fi
+}
+ensure_font_pack
+
 # Every panic location keeps its source path: the engine crate's (a path
 # dependency outside this workspace), each registry crate's and the
 # toolchain's. Remap the home directory and this checkout away so the package
@@ -86,6 +145,61 @@ case "$HOME$repo_logical$repo_physical" in
     ;;
 esac
 export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=$HOME=~ --remap-path-prefix=$repo_logical=jubarte-redlines --remap-path-prefix=$repo_physical=jubarte-redlines"
+
+# The font pack (jubarte-wasm/jubarte-fonts) is an optional dependency of the
+# npm package: the built JavaScript loads it when it is installed. Only the
+# builds with the renderer can register a font, so only they get the loader
+# (the full build and the pdf one, in each kind). The slim and redlines
+# builds have no renderer, and their JavaScript must not change.
+apply_jubarte_fonts() {
+  local target=$1
+  case "$target" in
+    node|node-pdf)
+      cat npm/jubarte-fonts-node.js >> "npm/$target/jubarte_wasm.js"
+      ;;
+    web|web-pdf)
+      # The web build's default export is the wasm-bindgen init: the wrapper
+      # takes it and hands back an init that loads the pack. The built file
+      # keeps its own exports; only the default one is wrapped.
+      python3 -c '
+import re
+import sys
+
+built, template = sys.argv[1], sys.argv[2]
+with open(built, encoding="utf-8") as handle:
+    javascript = handle.read()
+# wasm-bindgen exports the init as "export { initSync, __wbg_init as default };",
+# and older builds as a plain "export default init;". Wrap whichever the
+# build carries.
+default, keep = None, []
+match = re.search(r"^export \{([^}]*)\};$", javascript, re.M)
+if match is not None:
+    for name in match.group(1).split(","):
+        name = name.strip()
+        if not name:
+            continue
+        if name.endswith(" as default"):
+            default = name.split(" as ")[0].strip()
+        else:
+            keep.append(name)
+    if default is None:
+        match = None
+if match is not None:
+    rest = ("export { " + ", ".join(keep) + " };\n") if keep else ""
+    javascript = javascript[: match.start()] + rest + "export default __jubarteFontPackInit(" + default + ");" + javascript[match.end():]
+else:
+    match = re.search(r"^export default ([A-Za-z_$][\w$]*);?$", javascript, re.M)
+    if match is None:
+        sys.exit("jubarte-fonts: " + built + " has no default export to wrap")
+    javascript = javascript[: match.start()] + "export default __jubarteFontPackInit(" + match.group(1) + ");" + javascript[match.end():]
+with open(template, encoding="utf-8") as handle:
+    javascript = javascript.rstrip("\n") + "\n" + handle.read()
+with open(built, "w", encoding="utf-8") as handle:
+    handle.write(javascript)
+' "npm/$target/jubarte_wasm.js" npm/jubarte-fonts-web.js
+      ;;
+  esac
+}
 
 # The wasm-pack arguments of each target. `node` and `web` are the full
 # builds (default features: every layer and the PDF renderer). `slim` is
@@ -116,6 +230,7 @@ build_target() {
   for f in jubarte_wasm.js jubarte_wasm.d.ts jubarte_wasm_bg.wasm jubarte_wasm_bg.wasm.d.ts; do
     cp "$out/$f" "npm/$target/"
   done
+  apply_jubarte_fonts "$target"
 }
 for target in "${TARGETS[@]}"; do
   build_target "$target"

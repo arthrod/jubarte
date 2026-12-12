@@ -1,0 +1,336 @@
+{
+  "//": "SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC; SPDX-License-Identifier: Apache-2.0",
+  "version": "0.1.0",
+  "fonts": [
+    {
+      "family": "MS Gothic",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "MS Gothic",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "MS PGothic",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "MS PGothic",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "MS UI Gothic",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "MS UI Gothic",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "ＭＳ ゴシック",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "ＭＳ ゴシック",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "ＭＳ Ｐゴシック",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "ＭＳ Ｐゴシック",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "Yu Gothic",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "Yu Gothic",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "游ゴシック",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "游ゴシック",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "Yu Gothic UI",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "Yu Gothic UI",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "Meiryo",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "Meiryo",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "メイリオ",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Regular.ttf"
+    },
+    {
+      "family": "メイリオ",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Bold.ttf"
+    },
+    {
+      "family": "Yu Gothic Light",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Light.ttf"
+    },
+    {
+      "family": "游ゴシック Light",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansJP-Light.ttf"
+    },
+    {
+      "family": "MS Mincho",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Regular.ttf"
+    },
+    {
+      "family": "MS Mincho",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Bold.ttf"
+    },
+    {
+      "family": "MS PMincho",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Regular.ttf"
+    },
+    {
+      "family": "MS PMincho",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Bold.ttf"
+    },
+    {
+      "family": "ＭＳ 明朝",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Regular.ttf"
+    },
+    {
+      "family": "ＭＳ 明朝",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Bold.ttf"
+    },
+    {
+      "family": "ＭＳ ０明朝",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Regular.ttf"
+    },
+    {
+      "family": "ＭＳ ０明朝",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Bold.ttf"
+    },
+    {
+      "family": "Yu Mincho",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Regular.ttf"
+    },
+    {
+      "family": "Yu Mincho",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Bold.ttf"
+    },
+    {
+      "family": "游明朝",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Regular.ttf"
+    },
+    {
+      "family": "游明朝",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSerifJP-Bold.ttf"
+    },
+    {
+      "family": "Microsoft JhengHei",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansTC-Regular.ttf"
+    },
+    {
+      "family": "Microsoft JhengHei",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansTC-Bold.ttf"
+    },
+    {
+      "family": "微軟正黑體",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansTC-Regular.ttf"
+    },
+    {
+      "family": "微軟正黑體",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansTC-Bold.ttf"
+    },
+    {
+      "family": "PMingLiU",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansTC-Regular.ttf"
+    },
+    {
+      "family": "PMingLiU",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansTC-Bold.ttf"
+    },
+    {
+      "family": "MingLiU",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/NotoSansTC-Regular.ttf"
+    },
+    {
+      "family": "MingLiU",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/NotoSansTC-Bold.ttf"
+    },
+    {
+      "family": "Lato",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/Lato-Regular.ttf"
+    },
+    {
+      "family": "Lato",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/Lato-Bold.ttf"
+    },
+    {
+      "family": "Lato",
+      "bold": false,
+      "italic": true,
+      "file": "fonts/Lato-Italic.ttf"
+    },
+    {
+      "family": "Lato",
+      "bold": true,
+      "italic": true,
+      "file": "fonts/Lato-BoldItalic.ttf"
+    },
+    {
+      "family": "Lato Light",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/Lato-Light.ttf"
+    },
+    {
+      "family": "Montserrat",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/Montserrat-Regular.ttf"
+    },
+    {
+      "family": "Roboto",
+      "bold": false,
+      "italic": false,
+      "file": "fonts/Roboto-Regular.ttf"
+    },
+    {
+      "family": "Montserrat",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/Montserrat-Bold.ttf"
+    },
+    {
+      "family": "Roboto",
+      "bold": true,
+      "italic": false,
+      "file": "fonts/Roboto-Bold.ttf"
+    },
+    {
+      "family": "Montserrat",
+      "bold": false,
+      "italic": true,
+      "file": "fonts/Montserrat-Italic.ttf"
+    },
+    {
+      "family": "Roboto",
+      "bold": false,
+      "italic": true,
+      "file": "fonts/Roboto-Italic.ttf"
+    },
+    {
+      "family": "Montserrat",
+      "bold": true,
+      "italic": true,
+      "file": "fonts/Montserrat-BoldItalic.ttf"
+    },
+    {
+      "family": "Roboto",
+      "bold": true,
+      "italic": true,
+      "file": "fonts/Roboto-BoldItalic.ttf"
+    }
+  ]
+}
