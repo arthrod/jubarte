@@ -407,8 +407,10 @@ pub(super) fn cell_right_rule(cell: &TableCell, borders: Option<TblBorders>, nco
         return cb.right.map_or(0.0, |(_, w)| w);
     }
     match borders {
-        Some(b) if cell.col + cell.colspan.max(1) >= ncols && b.right => b.outer_width.max(0.24),
-        Some(b) if cell.col + cell.colspan.max(1) < ncols && b.inside_v => b.width.max(0.24),
+        Some(b) if cell.col + cell.colspan.max(1) >= ncols && b.right => b.widths.right.max(0.24),
+        Some(b) if cell.col + cell.colspan.max(1) < ncols && b.inside_v => {
+            b.widths.inside_v.max(0.24)
+        }
         _ => 0.0,
     }
 }
@@ -418,8 +420,8 @@ pub(super) fn cell_left_rule(cell: &TableCell, borders: Option<TblBorders>) -> f
         return cb.left.map_or(0.0, |(_, w)| w);
     }
     match borders {
-        Some(b) if cell.col == 0 && b.left => b.outer_width.max(0.24),
-        Some(b) if cell.col > 0 && b.inside_v => b.width.max(0.24),
+        Some(b) if cell.col == 0 && b.left => b.widths.left.max(0.24),
+        Some(b) if cell.col > 0 && b.inside_v => b.widths.inside_v.max(0.24),
         _ => 0.0,
     }
 }

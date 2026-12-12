@@ -788,10 +788,23 @@ pub(super) fn table_block(
         .and_then(|row| row.first())
         // The edge rule pulls by the cell margin alone, not the spacing.
         .map_or(tbl_pad_l, |cell| cell.pad_l - 2.0 * tbl_spacing);
+    // The rule under each row, which the row below keeps room for even
+    // when that row asks for none (#430): the row above's own bottom
+    // rule, or the table's insideH when the row does not restate its
+    // borders. Word keeps the rule's width in the pitch, so the lower
+    // row's text stands as far below the rule as the header's stands
+    // below the top rule.
+    let inside_h_rule = table_borders
+        .as_ref()
+        .filter(|b| b.inside_h)
+        .map_or(0.0, |b| b.widths.inside_h);
     let bottom_above: Vec<f32> = std::iter::once(0.0)
         .chain(rows.iter().map(|row| {
             row.iter()
-                .filter_map(|cell| cell.borders.and_then(|cb| cb.bottom).map(|(_, w)| w))
+                .map(|cell| match cell.borders {
+                    Some(cb) => cb.bottom.map_or(0.0, |(_, w)| w),
+                    None => inside_h_rule,
+                })
                 .fold(0.0_f32, f32::max)
         }))
         .take(rows.len())
@@ -830,11 +843,13 @@ pub(super) fn table_block(
     let rules = direct_borders
         .or_else(|| tdef.as_ref().and_then(|t| t.borders))
         .map_or([0.0; 3], |b| {
+            // Each edge keeps its own width (#430): the table's top rule
+            // is 1pt while its bottom rule is 0.5pt.
             let on = |edge: bool, w: f32| if edge { w } else { 0.0 };
             [
-                on(b.top, b.outer_width),
-                on(b.inside_h, b.width),
-                on(b.bottom, b.outer_width),
+                on(b.top, b.widths.top),
+                on(b.inside_h, b.widths.inside_h),
+                on(b.bottom, b.widths.bottom),
             ]
         });
     let centred = matches!(tstyle.align, Align::Center);
