@@ -15,8 +15,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 /// Every file and folder allowed at the top of the repository.
 const TOP_LEVEL: &[&str] = &[
@@ -24,12 +25,16 @@ const TOP_LEVEL: &[&str] = &[
     ".claude-plugin",
     ".codex-plugin",
     ".config",
+    // the build context the root Dockerfile may read (#336)
+    ".dockerignore",
     ".editorconfig",
     ".gitattributes",
     ".github",
     ".gitignore",
     ".gitleaks.toml",
     ".gitmodules",
+    // the uvx launch MCP clients read from a checkout's root (#336)
+    ".mcp.json",
     ".shellcheckrc",
     "AGENTS.md",
     "CHANGELOG.md",
@@ -38,6 +43,9 @@ const TOP_LEVEL: &[&str] = &[
     "CONTRIBUTING.md",
     "Cargo.lock",
     "Cargo.toml",
+    // the MCP server image Glama and the Docker MCP Catalog build from the
+    // repository root (#336)
+    "Dockerfile",
     "GEMINI.md",
     "KNOWN_ISSUES.md",
     "LICENSE",
@@ -55,6 +63,8 @@ const TOP_LEVEL: &[&str] = &[
     "examples",
     "fuzz",
     "gemini-extension.json",
+    // the Glama directory's server record, at the root by its spec (#336)
+    "glama.json",
     "jubarte-mcp-ui",
     "jubarte-python",
     "jubarte-rust-inproc",
@@ -63,6 +73,10 @@ const TOP_LEVEL: &[&str] = &[
     "keys",
     // the skill packages' generator inputs and the .mcpb packager lockfile
     "packaging",
+    // the Claude directory's own plugin folder: the uvx launch, its icon,
+    // README and licence copies; the directory's validator times out on
+    // the whole repository (#336)
+    "plugins",
     "pyrefly.toml",
     "release_info",
     "ruff.toml",
@@ -164,7 +178,10 @@ const FOLDER_BUDGETS: &[(&str, u64)] = &[
     ("docs", 15 * MIB),
     ("release_info", 6 * MIB),
     ("examples", 5 * MIB),
-    ("scripts", 3 * MIB / 2),
+    // raised from 1.5 MiB for main's hash-pinned CI requirement locks
+    // (scripts/ci-*-requirements.txt, 0.1 MiB) and the benchmark profiler
+    // and numbering ledger with their tests (#2572, #2573)
+    ("scripts", 7 * MIB / 4),
     ("assets", 3 * MIB / 2),
     // the card bundle (document.html, 3.4 MiB) ships in the Python package
     ("jubarte-python", 11 * MIB / 2),
@@ -223,6 +240,132 @@ fn tracked_files() -> Option<Vec<(String, PathBuf)>> {
     )
 }
 
+/// The size git stores for each tracked file, by name: what a clone
+/// downloads. A checkout's own size depends on the platform (a Windows
+/// checkout writes CRLF line ends, a byte more per line), so the size
+/// tests read the stored blobs and give one answer everywhere. Staged
+/// content counts; a submodule (a commit, not a blob) does not.
+///
+/// `Ok(None)` only where there is no git checkout to read (`git ls-files`
+/// cannot run or refuses), the skip the module documents. Once the index
+/// is listed, a blob query that fails is an `Err`: a budget check must
+/// never pass because the sizes could not be read (CodeRabbit on
+/// arthrod/jubarte#444).
+fn stored_sizes() -> Result<Option<BTreeMap<String, u64>>, String> {
+    stored_sizes_in(&root())
+}
+
+fn stored_sizes_in(dir: &Path) -> Result<Option<BTreeMap<String, u64>>, String> {
+    let Ok(staged) = Command::new("git")
+        .args(["ls-files", "-s", "-z"])
+        .current_dir(dir)
+        .output()
+    else {
+        return Ok(None);
+    };
+    if !staged.status.success() {
+        return Ok(None);
+    }
+    // "<mode> <object> <stage>\t<name>"
+    let entries: Vec<(String, String)> = String::from_utf8_lossy(&staged.stdout)
+        .split('\0')
+        .filter_map(|entry| {
+            let (meta, name) = entry.split_once('\t')?;
+            let mut fields = meta.split(' ');
+            let mode = fields.next()?;
+            let object = fields.next()?;
+            (mode != "160000").then(|| (name.to_owned(), object.to_owned()))
+        })
+        .collect();
+    let mut child = Command::new("git")
+        .args(["cat-file", "--batch-check=%(objectname) %(objectsize)"])
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("git cat-file did not start: {error}"))?;
+    let input: String = entries
+        .iter()
+        .map(|(_, object)| format!("{object}\n"))
+        .collect();
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or("git cat-file has no standard input")?;
+    // Write from another thread: git answers while it reads, and a full
+    // pipe on either side would otherwise stall both.
+    let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let out = child
+        .wait_with_output()
+        .map_err(|error| format!("git cat-file failed: {error}"))?;
+    writer
+        .join()
+        .map_err(|_| "the git cat-file writer panicked".to_owned())?
+        .map_err(|error| format!("writing to git cat-file failed: {error}"))?;
+    if !out.status.success() {
+        return Err(format!("git cat-file exited with {}", out.status));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    if lines.len() != entries.len() {
+        return Err(format!(
+            "git cat-file answered {} of {} objects",
+            lines.len(),
+            entries.len()
+        ));
+    }
+    entries
+        .into_iter()
+        .zip(lines)
+        .map(|((name, _), line)| {
+            // "<object> <size>", or "<object> missing" for an absent blob.
+            let size = line
+                .rsplit_once(' ')
+                .and_then(|(_, size)| size.parse().ok())
+                .ok_or_else(|| format!("no stored size for {name}: {line}"))?;
+            Ok((name, size))
+        })
+        .collect::<Result<_, String>>()
+        .map(Some)
+}
+
+/// The sizes of an index whose blobs exist, and an error, never a skip,
+/// for an index entry whose blob is missing from the object store.
+#[test]
+fn a_failed_blob_query_is_an_error_not_a_skip() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let git = |args: &[&str]| {
+        let status = Command::new("git")
+            .args(args)
+            .current_dir(dir.path())
+            .stdout(Stdio::null())
+            .status()
+            .expect("git runs");
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    fs::write(dir.path().join("present.txt"), "twelve bytes").expect("write");
+    git(&["add", "present.txt"]);
+    let sizes = stored_sizes_in(dir.path())
+        .expect("the blob query succeeds")
+        .expect("a git checkout is read, not skipped");
+    assert_eq!(sizes.get("present.txt"), Some(&12));
+    git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        "100644,1111111111111111111111111111111111111111,missing.txt",
+    ]);
+    let error = stored_sizes_in(dir.path()).expect_err("a missing blob is an error");
+    assert!(error.contains("missing.txt"), "{error}");
+    let outside = tempfile::tempdir().expect("temporary directory");
+    assert_eq!(
+        stored_sizes_in(outside.path()).ok(),
+        Some(None),
+        "no checkout is the one skip"
+    );
+}
+
 fn under(name: &str, folders: &[&str]) -> bool {
     folders.iter().any(|folder| name.starts_with(folder))
 }
@@ -252,32 +395,31 @@ fn the_top_level_holds_only_listed_entries() {
 
 #[test]
 fn no_large_file_outside_the_listed_folders() {
-    let Some(files) = tracked_files() else { return };
-    let found: Vec<String> = files
+    let Some(sizes) = stored_sizes().expect("read staged Git blob sizes") else {
+        return;
+    };
+    let found: Vec<String> = sizes
         .iter()
         .filter(|(name, _)| !under(name, LARGE_FILES))
-        .filter_map(|(name, path)| {
-            let size = fs::metadata(path).ok()?.len();
-            (size > SIZE_LIMIT).then(|| format!("{name} ({} KiB)", size / 1024))
-        })
+        .filter(|&(_, &size)| size > SIZE_LIMIT)
+        .map(|(name, &size)| format!("{name} ({} KiB)", size / 1024))
         .collect();
     report("tracked files over 1 MiB outside LARGE_FILES", &found);
 }
 
 #[test]
 fn the_tree_stays_within_its_size_budgets() {
-    let Some(files) = tracked_files() else { return };
+    let Some(sizes) = stored_sizes().expect("read staged Git blob sizes") else {
+        return;
+    };
     let mut total = 0u64;
     let mut folders: BTreeMap<&str, u64> = BTreeMap::new();
-    for (name, path) in &files {
-        let Ok(meta) = fs::metadata(path) else {
-            continue;
-        };
+    for (name, &size) in &sizes {
         let folder = name
             .split_once('/')
             .map_or("(files at the root)", |(top, _)| top);
-        total += meta.len();
-        *folders.entry(folder).or_default() += meta.len();
+        total += size;
+        *folders.entry(folder).or_default() += size;
     }
     let mib = |bytes: u64| format!("{:.1} MiB", bytes as f64 / MIB as f64);
     let mut found: Vec<String> = folders

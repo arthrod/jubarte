@@ -25,6 +25,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     paths:
       - .github/workflows/docs.yml
       - src/**
@@ -68,6 +69,7 @@ on:
       - scripts/check_rtd.py
       - scripts/test_check_rtd.py
       - scripts/ci-requirements.txt
+      - scripts/ci-adoption-requirements.txt
   workflow_dispatch:
 
 # One run per PR (or branch): a new push cancels the PR's older run, and
@@ -89,6 +91,7 @@ env:
 
 jobs:
   drift:
+    if: github.event.action != 'closed'
     name: generated docs drift
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     steps:
@@ -124,19 +127,20 @@ jobs:
           workspaces: |
             .
             jubarte-wasm
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # The generator runs jubarte-wasm/cli/bin/jubarte-redlines.mjs against
       # that build. That CLI is ESM and engines-declares
       # node >= 18.3 (jubarte-wasm/cli/package.json); the self-hosted runner's
       # system node predates ESM (`import` is a SyntaxError), so a real node is
       # set up here instead of trusting the image.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - name: Regenerate and compare
         run: scripts/gen_docs.sh --check
 
   rtd:
+    if: github.event.action != 'closed'
     name: ReadTheDocs books (check_rtd.py, pinned mdBook)
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     steps:
@@ -157,7 +161,7 @@ jobs:
       - name: fetch the test documents kept outside git
         shell: bash
         run: python3 scripts/fetch_fixtures.py || python scripts/fetch_fixtures.py
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
           activate-environment: true
@@ -177,6 +181,7 @@ jobs:
           done
 
   claims:
+    if: github.event.action != 'closed'
     name: adoption claims (tests/adoption.rs)
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     steps:
@@ -201,9 +206,10 @@ jobs:
       # Blacksmith runners cannot reach the self-hosted mbx cache server.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: one test per adoption-page row, and the .doc reader
-        run: cargo test --release --test adoption --test legacy_doc_convert --test legacy_doc
+        run: cargo test --locked --release --test adoption --test legacy_doc_convert --test legacy_doc
 
   examples:
+    if: github.event.action != 'closed'
     name: side-by-side examples (examples/adoption)
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     needs: claims
@@ -228,16 +234,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch, pinned 2026-10-01
       # Blacksmith runners cannot reach the self-hosted mbx cache server.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: cargo build --release --bin jubarte
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: cargo build --locked --release --bin jubarte
       # The examples' input generators (make_input.py and the like) import
       # python-docx under `set -e`; 1.2.0 is the version the committed
       # evidence records (examples/adoption/*/versions.txt). A venv first on
-      # PATH makes it the `python3` every run.sh calls.
+      # PATH makes it the `python3` every run.sh calls. Hash-verified wheels
+      # only (SonarCloud S8541, S8544).
       - name: python-docx for the examples' input generators
         run: |
-          uv venv "$RUNNER_TEMP/adoption-py"
-          uv pip install --python "$RUNNER_TEMP/adoption-py" python-docx==1.2.0
+          uv venv --python 3.12 "$RUNNER_TEMP/adoption-py"
+          uv pip install --python "$RUNNER_TEMP/adoption-py" --no-build --require-hashes \
+            -r scripts/ci-adoption-requirements.txt
           echo "$RUNNER_TEMP/adoption-py/bin" >> "$GITHUB_PATH"
       - name: which replaced tools this runner has
         run: |
@@ -264,7 +272,7 @@ jobs:
           for dir in examples/adoption/*/; do
             [ -f "$dir/README.md" ] || { echo "::error::$dir has no README.md"; missing=1; }
             [ -f "$dir/run.sh" ] || { echo "::error::$dir has no run.sh"; missing=1; }
-            find "$dir" -mindepth 1 -maxdepth 1 -iname '*jubarte*' | grep -q . || { echo "::error::$dir has no jubarte output"; missing=1; }
+            [ -n "$(find "$dir" -mindepth 1 -maxdepth 1 -iname '*jubarte*' -print -quit)" ] || { echo "::error::$dir has no jubarte output"; missing=1; }
           done
           exit "$missing"
       # Rasters and replaced-tool outputs depend on the runner's fonts and

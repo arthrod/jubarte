@@ -70,6 +70,11 @@ skip = [
     { name = "syn" },
     # windows crates still mix 0.52 and 0.61.
     { name = "windows-sys" },
+    # windows-sys 0.101 brings windows-link 0.101 beside 0.61's 0.2. The
+    # fuzz graph resolves fresh (fuzz/Cargo.lock is not tracked) and takes
+    # 0.101 through anstream, fs-set-times, io-extras and winx; the root graph
+    # holds one version and warns "unnecessary-skip", as for getrandom.
+    { name = "windows-link" },
     # The Windows target triples pull a second windows-targets set beside
     # the host one in the binding workspaces (python, wasm, inproc, fuzz).
     # The root graph has one set, so cargo-deny warns "unnecessary-skip"
@@ -110,6 +115,10 @@ allow-build-scripts = [
     # zip 9.4.2 (fuzz graph) depends on this crate. Its build script only
     # sets rustc cfgs.
     "constant_time_eq",
+    # sha1 0.11 and sha2 0.11 (fuzz graph, resolved fresh) take 0.3.2,
+    # whose build script asks rustc which target features it knows and
+    # writes a macro to OUT_DIR. A rustc probe; nothing native.
+    "cpufeatures",
     "crc32fast",
     "crossbeam-deque",
     "crossbeam-epoch",

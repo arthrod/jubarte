@@ -14,6 +14,7 @@ on:
   push:
     branches: [main, pre-release]
   pull_request:
+    types: [opened, synchronize, reopened, closed]
 
 # Every job only reads the repo; anything not listed here is `none`.
 # One run per PR (or branch): a new push cancels the PR's older run, and
@@ -37,6 +38,7 @@ env:
 
 jobs:
   lint:
+    if: github.event.action != 'closed'
     name: fmt + clippy
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     steps:
@@ -145,6 +147,7 @@ jobs:
       # lints, tests and builds it against this engine.
 
   test:
+    if: github.event.action != 'closed'
     name: test (${{ matrix.os }})
     strategy:
       fail-fast: false
@@ -207,6 +210,7 @@ jobs:
           cargo test --lib --no-default-features --features slim
 
   coverage:
+    if: github.event.action != 'closed'
     name: coverage
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     # rust-toolchain.toml names stable; this job needs nightly.
@@ -279,6 +283,7 @@ jobs:
           python3 scripts/coverage_gate.py coverage.json metadata.json
 
   msrv:
+    if: github.event.action != 'closed'
     name: MSRV (1.94)
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     # rust-toolchain.toml names stable; without this the job would test
@@ -328,6 +333,7 @@ jobs:
       - run: cargo test --workspace --all-features --doc
 
   fuzz-smoke:
+    if: github.event.action != 'closed'
     name: fuzz smoke (60 s per target)
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     # rust-toolchain.toml names stable; the sanitizers need nightly.
@@ -385,15 +391,25 @@ jobs:
       # Exercise the shipped native allocator with C instrumentation and
       # mimalloc's ASan allocation hooks as well as Rust ASan. That needs
       # upstream clang, which the self-hosted Linux image does not carry
-      # (the native runs exited 127 once the build stopped timing out).
+      # (the native runs exited 127 once the build stopped timing out), and
+      # its compiler-rt headers: Ubuntu ships `sanitizer/asan_interface.h`
+      # in libclang-rt-N-dev, which `clang` alone does not pull in, and
+      # libmimalloc-sys stopped on the missing header (run 48685640862).
       - if: ${{ !cancelled() }}
+        name: upstream clang with the sanitizer headers
         run: |
-          if ! command -v clang >/dev/null || ! command -v clang++ >/dev/null; then
+          asan_header() {
+            printf '#include <sanitizer/asan_interface.h>\n' | clang -x c -fsyntax-only - 2>/dev/null
+          }
+          if ! command -v clang >/dev/null || ! command -v clang++ >/dev/null || ! asan_header; then
             SUDO=$([ "$(id -u)" = 0 ] || echo sudo)
             $SUDO apt-get update -qq
-            $SUDO apt-get install -y -qq --no-install-recommends clang
+            command -v clang >/dev/null || $SUDO apt-get install -y -qq --no-install-recommends clang
+            major=$(clang -dumpversion | cut -d. -f1)
+            $SUDO apt-get install -y -qq --no-install-recommends clang "libclang-rt-$major-dev"
           fi
           clang --version | head -1
+          asan_header || { echo "clang has no sanitizer/asan_interface.h" >&2; exit 1; }
       - if: ${{ !cancelled() }}
         run: bash scripts/fuzz-native.sh compare -max_total_time=60
       - if: ${{ !cancelled() }}
@@ -406,6 +422,7 @@ jobs:
           if-no-files-found: ignore
 
   package:
+    if: github.event.action != 'closed'
     name: publish dry run
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     steps:
@@ -431,8 +448,15 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       # Every crate packaged and verified from its tarball (plan T6.1), in a
       # fresh target directory so no earlier unpacked crate is reused.
+      # The self-hosted runners' CARGO_HOME replaces crates-io with a local
+      # mirror, and `cargo publish` refuses a replaced crates-io (run
+      # 48685640862). A publish dry run resolves against crates.io itself,
+      # so this step reads a CARGO_HOME of its own with no replacement; the
+      # toolchain still comes from rustup, which CARGO_HOME does not move.
       - name: publish dry run (all ten crates)
         run: |
+          export CARGO_HOME="$RUNNER_TEMP/cargo-home-crates-io"
+          mkdir -p "$CARGO_HOME"
           ver=$(cargo metadata --no-deps --format-version 1 \
             | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "jubarte"))')
           scripts/publish_crates.sh "$ver" --dry-run
@@ -441,17 +465,19 @@ jobs:
   # It reports and does not block until 1.0: a 0.x minor may break, and a
   # crate with no release yet has nothing to compare with.
   semver:
+    if: github.event.action != 'closed'
     name: semver check (report only)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable branch, pinned 2026-10-01
-      - uses: obi1kenobi/cargo-semver-checks-action@6b69fcf40e9b5fb17adeb57e4b6ecd020649a239 # v2.9
+      - uses: obi1kenobi/cargo-semver-checks-action@ca1782ea2c032f531b2c3fc696c447fa4962536d # v2.10
 
   python:
+    if: github.event.action != 'closed'
     name: python bindings
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     steps:
@@ -477,12 +503,21 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: jubarte-python
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # maturin, pytest and the MCP server's stack: hash-verified wheels
+      # only, never resolved or built at run time (SonarCloud S8541, S8544).
+      - name: hash-locked Python tools
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/python-ci"
+          uv pip install --python "$RUNNER_TEMP/python-ci" --no-build --require-hashes \
+            -r scripts/ci-python-requirements.txt
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/python-ci" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/python-ci/bin" >> "$GITHUB_PATH"
       - name: build the extension and run pytest
         working-directory: jubarte-python
         run: |
-          uv run --with maturin maturin develop --release
-          uv run --with pytest --with 'mcp>=2.2,<3' --with anyio pytest -q
+          maturin develop --release --uv
+          python -m pytest -q
       - name: test Word metrics and verify the committed summary
         shell: bash
         run: |
@@ -512,11 +547,12 @@ jobs:
       - name: build the sdist and compile it unpacked
         run: |
           out="$RUNNER_TEMP/sdist"
-          uvx maturin sdist --manifest-path jubarte-python/Cargo.toml --out "$out"
+          maturin sdist --manifest-path jubarte-python/Cargo.toml --out "$out"
           tar -xzf "$out"/*.tar.gz -C "$out"
           cargo check --locked --manifest-path "$(ls -d "$out"/jubarte_docx-*/)jubarte-python/Cargo.toml"
 
   convert-sweep-unit:
+    if: github.event.action != 'closed'
     name: convert-sweep unit
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     steps:
@@ -540,7 +576,7 @@ jobs:
       # Python 3.12 is the scripts' floor, so they are tested on it. The
       # runner's system Python is older; uv installs 3.12 and puts its venv
       # first on PATH, so every `python3` below is 3.12.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
           activate-environment: true
@@ -566,8 +602,8 @@ jobs:
       - run: python3 scripts/test_check_skill_dir.py
       - run: python3 scripts/test_deny_build_pins.py
       - run: python3 scripts/test_mcp_inventory.py
-      # pytest, jsonschema and pyrefly for the skill scripts: hash-verified
-      # wheels only, never a build (SonarCloud S8541, S8544; #313).
+      # pytest, jsonschema, pyrefly and coverage for the script tests:
+      # hash-verified wheels only, never a build (SonarCloud S8541, S8544; #313).
       - run: uv pip install --no-build --require-hashes -r scripts/ci-skill-requirements.txt
       - name: skill packaging and release script tests, and the font pack's build
         run: >-
@@ -607,12 +643,15 @@ jobs:
       - run: python3 scripts/check_npm_paths.py jubarte-wasm/cli
       - name: Oracle dependency and advisory record tests with coverage
         run: |
-          uv run --with coverage coverage run --branch --include='scripts/test_oracle_dependency.py' scripts/test_oracle_dependency.py
-          uv run --with coverage coverage report
+          python3 -m coverage run --branch --include='scripts/test_oracle_dependency.py' scripts/test_oracle_dependency.py
+          python3 -m coverage report
       - name: OpenSSF attestation script tests with coverage
         run: |
-          uv run --with coverage coverage run --branch --include='scripts/openssf_attest.py' scripts/test_openssf_attest.py
-          uv run --with coverage coverage report --fail-under=90
+          python3 -m coverage run --branch --include='scripts/openssf_attest.py' scripts/test_openssf_attest.py
+          python3 -m coverage report --fail-under=90
+      - name: Benchmark diagnostics and numbering ledger controls
+        run: |
+          PYTHONPATH=scripts python3 -m pytest -q scripts/test_profile_document.py scripts/test_numbering_ledger.py
       - run: python3 scripts/test_check_release_info.py
       - run: python3 scripts/test_library_readmes.py
       # The README gate itself, on every PR: docs.yml runs it only when its
@@ -638,7 +677,7 @@ jobs:
       - run: python3 scripts/test_gen_cli_docs_version.py
       # node:test needs node >= 18; the self-hosted runner's system node is
       # far older, so set one up.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - run: node --test scripts/bump-version.test.mjs scripts/bump-skill-version.test.mjs scripts/jubarte-fonts-node.test.mjs scripts/jubarte-fonts-web.test.mjs
@@ -649,6 +688,7 @@ jobs:
       - run: python3 scripts/test_check_pypi_metadata.py
 
   mcp-ui:
+    if: github.event.action != 'closed'
     name: MCP App view (tests and reproducible bundle)
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     timeout-minutes: 30
@@ -660,7 +700,7 @@ jobs:
       # runner's system node is far older. There is no pnpm action in this
       # workflow, so its version comes from the packageManager field via
       # corepack, which ships with the node this pinned action installs.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       - run: corepack enable
@@ -673,6 +713,7 @@ jobs:
   # The npm packages are not tracked: this job builds all eight targets as a
   # release does, and runs everything that reads them.
   wasm:
+    if: github.event.action != 'closed'
     name: npm packages (build, smoke, CLI tests)
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     timeout-minutes: 90
@@ -707,14 +748,18 @@ jobs:
         with:
           workspaces: jubarte-wasm
       # node:test and the ESM cli need node >= 18 (cli engines >= 18.3).
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
       # The font pack's programs are a build output: build-npm.sh makes
       # them with uv before it packs them.
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      # --no-opt: wasm-opt -O3 took over an hour for the eight targets on
+      # the shared runner, and the job hit its timeout (run 48685640862).
+      # These tests read what the code does, not how fast; the release
+      # builds with the pass.
       - name: build the eight targets
-        run: jubarte-wasm/build-npm.sh
+        run: jubarte-wasm/build-npm.sh --no-opt
       # The stamp names this commit, and no built file names a home (#1480).
       - run: scripts/check_engine_commit.sh
       - run: python3 scripts/check_npm_paths.py jubarte-wasm/npm
@@ -751,6 +796,7 @@ jobs:
   # known failures: the job fails until the round trip is exact
   # (docs/IDS_AND_MARKDOWN_ROUNDTRIP.md §0).
   roundtrip:
+    if: github.event.action != 'closed'
     name: md -> docx -> md, exact
     runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || vars.LINUX_RUNNER || 'self-hosted' }}
     timeout-minutes: 30
