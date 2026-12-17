@@ -13,7 +13,6 @@ pub(super) fn collect_hf_runs(
     text_w: f32,
     media: Option<(&PartFs, &str)>,
 ) -> Vec<TextRun> {
-    let header = dom.name_is(node, &W::hdr());
     // One footer/header <w:p> is one painted line. Flattening sd_2517's
     // "Smith Family Trust" + PAGE into one run list produced Trust106.
     // An empty top-level paragraph above the first line or below the last
@@ -166,11 +165,13 @@ pub(super) fn collect_hf_runs(
                         (pstyle.before - p.after).max(0.0)
                     };
                     first.para_gap = before + pstyle.after;
-                } else if header && pstyle.before_auto {
-                    // A header's first empty paragraph drops its HTML auto
-                    // space before at the header distance; an explicit
-                    // before stays (live Word, 006eedc2: 14pt auto gone,
-                    // 5pt explicit kept).
+                } else if pstyle.before_auto {
+                    // The first paragraph of a header or footer story drops
+                    // its HTML auto space before; an explicit before stays
+                    // (live Word, 006eedc2: 14pt auto gone, 5pt explicit
+                    // kept). A footer drops it too: the panel's footer band
+                    // is its line plus the auto space after, 27.92pt, and
+                    // not 41.92pt (#401).
                     first.para_gap = pstyle.after;
                 }
                 first.para_gap += border;

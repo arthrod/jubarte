@@ -6396,6 +6396,133 @@ fn a_left_text_frame_in_a_footer_takes_no_height() {
     );
 }
 
+/// Times New Roman 12: the #401 panel's footer paragraph mark and its body
+/// runs.
+const TNR_12: &str = "<w:rFonts w:ascii=\"Times New Roman\" w:hAnsi=\"Times New Roman\" \
+     w:cs=\"Times New Roman\"/><w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/>";
+
+/// A footer part holding `inner`.
+fn auto_space_footer(inner: &str) -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:ftr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+         {inner}</w:ftr>"
+    )
+}
+
+/// The body of a document whose default footer holds `inner`: `count` lines
+/// of `L000`-style text on an A4 page with the #401 panel's margins (bottom
+/// 1134 twips, footer 708 twips from the page bottom). Every line stands an
+/// exact 12pt box, so the pitch does not depend on the face.
+fn auto_space_body(count: usize) -> String {
+    let lines: String = (0..count)
+        .map(|i| {
+            format!(
+                "<w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"exact\"/>\
+                 <w:rPr>{TNR_12}</w:rPr></w:pPr>\
+                 <w:r><w:rPr>{TNR_12}</w:rPr><w:t>L{i:03}</w:t></w:r></w:p>"
+            )
+        })
+        .collect();
+    format!(
+        "{lines}<w:sectPr><w:footerReference w:type=\"default\" r:id=\"rIdF1\"/>\
+           <w:pgSz w:w=\"11906\" w:h=\"16838\"/>\
+           <w:pgMar w:top=\"1079\" w:right=\"850\" w:bottom=\"1134\" w:left=\"1440\" \
+             w:header=\"708\" w:footer=\"708\"/></w:sectPr>"
+    )
+}
+
+#[test]
+fn a_footer_with_auto_spacing_reserves_the_auto_space_after_only() {
+    // #401: the panel's footer holds one empty paragraph in BodyTextIndent:
+    // Times New Roman 12 with `w:before="100" w:beforeAutospacing="1"
+    // w:after="100" w:afterAutospacing="1"`. Word drops the HTML auto space
+    // before at the top of the footer story and keeps the auto space after
+    // (live Word 2026-12-11 on this page and footer: the band's height is the
+    // line plus the auto after, 13.92 + 14 = 27.92pt, so the floor stands
+    // 35.4 + 27.92 = 63.32pt above the page bottom and the body's last line
+    // may reach 778.6pt from the page top). We kept both, reserved 41.92pt
+    // and pushed a body line onto the next page.
+    let footer = auto_space_footer(&format!(
+        "<w:p><w:pPr><w:spacing w:before=\"100\" w:beforeAutospacing=\"1\" \
+         w:after=\"100\" w:afterAutospacing=\"1\" w:line=\"240\" w:lineRule=\"auto\"/>\
+         <w:rPr>{TNR_12}</w:rPr></w:pPr></w:p>"
+    ));
+    let pdf = docx_to_pdf(&hf_docx(
+        &auto_space_body(70),
+        &[("rIdF1", "footer", "footer1.xml")],
+        &[("word/footer1.xml", footer)],
+    ))
+    .expect("convert the auto-spaced footer");
+    // Word keeps 60 body lines on page one and opens page two with the next.
+    assert_eq!(
+        pdf_text_page(&pdf, "L059"),
+        Some(0),
+        "the footer's auto spacing must not push a body line off the page"
+    );
+    assert_eq!(
+        pdf_text_page(&pdf, "L060"),
+        Some(1),
+        "the next body line opens page two"
+    );
+    // The last line's baseline: 771.6pt from the page top in Word's PDF (the
+    // 60th 12pt box, 53.95 + 59 x 12 = 761.95, its baseline 9.65pt above the
+    // box's foot).
+    let (_, y) = pdf_glyph_text_xy(&pdf, "L059").expect("the last line paints");
+    assert!(
+        (841.9 - y - 771.6).abs() < 0.5,
+        "the body's foot stands 771.6pt from the page top; {}",
+        841.9 - y
+    );
+}
+
+#[test]
+fn a_footer_without_auto_spacing_keeps_its_foot() {
+    // The guard for #401: a footer paragraph that names no auto spacing keeps
+    // the room it reserves today. The plain paragraph's band is its line
+    // (13.8pt), below the bottom margin's 56.7pt, so the floor stays the
+    // margin and 60 body lines fit on page one. An explicit space after
+    // counts: 30pt of it puts the floor at 762.7pt and one line fewer.
+    let plain = auto_space_footer(&format!(
+        "<w:p><w:pPr><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/>\
+         <w:rPr>{TNR_12}</w:rPr></w:pPr></w:p>"
+    ));
+    let spaced = auto_space_footer(&format!(
+        "<w:p><w:pPr><w:spacing w:after=\"600\" w:line=\"240\" w:lineRule=\"auto\"/>\
+         <w:rPr>{TNR_12}</w:rPr></w:pPr></w:p>"
+    ));
+    let convert = |footer: String| {
+        docx_to_pdf(&hf_docx(
+            &auto_space_body(70),
+            &[("rIdF1", "footer", "footer1.xml")],
+            &[("word/footer1.xml", footer)],
+        ))
+        .expect("convert the footer")
+    };
+    let plain = convert(plain);
+    assert_eq!(
+        pdf_text_page(&plain, "L059"),
+        Some(0),
+        "the plain footer's band is its line only: 60 body lines fit"
+    );
+    let (_, y) = pdf_glyph_text_xy(&plain, "L059").expect("the last line paints");
+    assert!(
+        (841.9 - y - 771.6).abs() < 0.5,
+        "the body's foot stands 771.6pt from the page top; {}",
+        841.9 - y
+    );
+    let spaced = convert(spaced);
+    assert_eq!(
+        pdf_text_page(&spaced, "L058"),
+        Some(0),
+        "the explicit space after counts: 59 body lines fit"
+    );
+    assert_eq!(
+        pdf_text_page(&spaced, "L059"),
+        Some(1),
+        "the 60th body line opens page two"
+    );
+}
 #[test]
 fn page_break_before_after_an_overflowing_empty_paragraph_skips_no_page() {
     // fixtures_500 00a46f85: an empty Calibri 12 paragraph (after 6pt)
