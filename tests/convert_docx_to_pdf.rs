@@ -2009,6 +2009,104 @@ fn a_square_float_narrows_the_paragraphs_after_its_anchor() {
     }
 }
 
+/// A `w:br` with `w:clear` ends the line and starts the next one below
+/// the floats it clears (ECMA-376 17.3.3.1). The document anchors a
+/// 150pt x 60pt wrapSquare picture at the column's left and ends the
+/// paragraph with the break; the next paragraph is centred.
+fn clearing_break_docx(clear: Option<&str>, deleted: bool, picture: bool) -> Vec<u8> {
+    let img = blip(
+        "1905000",
+        "762000",
+        "<wp:anchor distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" simplePos=\"0\" \
+           relativeHeight=\"1\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\">\
+           <wp:simplePos x=\"0\" y=\"0\"/>\
+           <wp:positionH relativeFrom=\"column\"><wp:posOffset>0</wp:posOffset></wp:positionH>\
+           <wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>0</wp:posOffset></wp:positionV>\
+           <wp:wrapSquare wrapText=\"bothSides\"/>",
+        "</wp:anchor>",
+    );
+    let br = match clear {
+        Some(kind) => format!("<w:br w:type=\"textWrapping\" w:clear=\"{kind}\"/>"),
+        None => "<w:br w:type=\"textWrapping\"/>".to_string(),
+    };
+    let br = format!("<w:r>{br}</w:r>");
+    let br = if deleted {
+        format!("<w:del w:id=\"9\" w:author=\"Tester\">{br}</w:del>")
+    } else {
+        br
+    };
+    let anchor = if picture {
+        format!("<w:r>{img}</w:r>")
+    } else {
+        String::new()
+    };
+    let body = format!(
+        "<w:p><w:pPr><w:spacing w:after=\"240\"/></w:pPr>{anchor}{br}</w:p>\
+         <w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:t>Cleared</w:t></w:r></w:p>\
+         <w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>"
+    );
+    drawing_docx(&body)
+}
+
+#[test]
+fn a_clearing_break_starts_the_next_line_below_the_float() {
+    // Word's own PDF: a clearing break ends the line and the next line
+    // starts below the floats it clears, on the full column. We kept the
+    // line squeezed between them.
+    let pdf = docx_to_pdf(&clearing_break_docx(Some("all"), false, true)).expect("clear break");
+    let plain = docx_to_pdf(&clearing_break_docx(Some("all"), false, false)).expect("no float");
+    let (x, y) = pdf_glyph_text_xy(&pdf, "Cleared").expect("paints");
+    let (plain_x, _) = pdf_glyph_text_xy(&plain, "Cleared").expect("paints");
+    let (_, foot, _, _) = *pdf_image_boxes(&pdf).first().expect("the picture paints");
+    assert!(
+        (x - plain_x).abs() < 1.0,
+        "the line is centred on the full column; x={x} plain={plain_x}"
+    );
+    assert!(
+        y < foot - 4.0,
+        "the line starts below the picture's foot; y={y} foot={foot}"
+    );
+}
+
+#[test]
+fn a_clearing_break_in_deleted_content_clears_the_float_too() {
+    // Word lays deleted content out as usual with the markup shown, so a
+    // clearing break inside a w:del moves the next line the same way.
+    let pdf = docx_to_pdf(&clearing_break_docx(Some("all"), true, true)).expect("deleted break");
+    let live = docx_to_pdf(&clearing_break_docx(Some("all"), false, true)).expect("live break");
+    let plain = docx_to_pdf(&clearing_break_docx(Some("all"), true, false)).expect("no float");
+    let (x, y) = pdf_glyph_text_xy(&pdf, "Cleared").expect("paints");
+    let (live_x, live_y) = pdf_glyph_text_xy(&live, "Cleared").expect("paints");
+    let (plain_x, _) = pdf_glyph_text_xy(&plain, "Cleared").expect("paints");
+    let (_, foot, _, _) = *pdf_image_boxes(&pdf).first().expect("the picture paints");
+    assert!(
+        y < foot - 4.0,
+        "the deleted break clears the float too; y={y} foot={foot}"
+    );
+    assert!(
+        (x - plain_x).abs() < 1.0,
+        "the deleted break centres on the full column; x={x} plain={plain_x}"
+    );
+    assert!(
+        (x - live_x).abs() < 1.0 && (y - live_y).abs() < 1.0,
+        "the deleted break clears the float as the live one does; deleted=({x},{y}) live=({live_x},{live_y})"
+    );
+}
+
+#[test]
+fn a_clearing_break_without_a_float_breaks_like_a_plain_one() {
+    // Nothing to clear: the break ends the line like any other.
+    let cleared = docx_to_pdf(&clearing_break_docx(Some("all"), false, false)).expect("clear");
+    let plain = docx_to_pdf(&clearing_break_docx(None, false, false)).expect("plain");
+    let (x, y) = pdf_glyph_text_xy(&cleared, "Cleared").expect("paints");
+    let (plain_x, plain_y) = pdf_glyph_text_xy(&plain, "Cleared").expect("paints");
+    assert!(
+        (x - plain_x).abs() < 0.1 && (y - plain_y).abs() < 0.1,
+        "the break breaks like a plain one; cleared=({x},{y}) plain=({plain_x},{plain_y})"
+    );
+}
+
 #[test]
 fn at_least_lines_leave_the_grid_from_compat_15() {
     // fixtures_500 0085209e / 0062780d (compatibilityMode 15): atLeast
