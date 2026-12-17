@@ -539,7 +539,6 @@ pub(super) fn paragraph_block(
     // Word paints empty TitlePage/DocumentTitle with the style's rPr
     // (Arial 18 / exact 20 / after 24). Factory Calibri 11 stretched
     // DocumentTitle→date to 88pt and dropped the cover's 18pt spaces.
-    pstyle.empty_toc_field = para_is_empty_toc_field(dom, para);
     // The mark's own pPr/rPr sizes an empty line (fixtures_500 000b1b49:
     // TNR 10 marks under a Calibri 11 Normal are 17.25pt lines at 1.5).
     let mark_rpr = dom

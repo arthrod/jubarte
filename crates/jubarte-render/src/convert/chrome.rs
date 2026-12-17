@@ -1202,7 +1202,6 @@ fn first_para_align(dom: &Dom, root: NodeId) -> Align {
         chap_num: None,
         fill: None,
         list_jc_right: false,
-        empty_toc_field: false,
     };
     apply_ppr(dom, ppr, &mut style);
     style.align

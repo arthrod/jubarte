@@ -741,14 +741,17 @@ fn paragraph_alignment_uses_the_exact_text_measure_and_line_baseline() {
 
 #[test]
 fn empty_toc_and_trailing_break_mark_have_distinct_exact_line_heights() {
+    // An empty paragraph — and a paragraph that holds only an empty field,
+    // which Word lays out as one (Word 16 probes n1/n2, 2026-12-11: the
+    // field paragraph's line equals an empty paragraph's) — takes the
+    // line rule's own height. The compact 9pt line the field paragraph
+    // used to take (#411) is gone.
     let fonts = fonts();
     let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
     let mut style = exact_style();
-    style.empty_toc_field = true;
     lay.emit_paragraph_runs(&[], &style, false, FloatWrap::default());
-    assert_eq!(lay.y, 267.0);
+    assert_eq!(lay.y, 256.0);
     assert!(ink(&lay.pages).is_empty());
-    style.empty_toc_field = false;
     style.mark_run = Some(Rc::new(Defaults::word().run));
     lay.emit_paragraph_runs(
         &[TextRun::new("A\n", Defaults::word().run)],
@@ -756,13 +759,13 @@ fn empty_toc_and_trailing_break_mark_have_distinct_exact_line_heights() {
         false,
         FloatWrap::default(),
     );
-    assert_eq!(lay.y, 227.0);
+    assert_eq!(lay.y, 216.0);
     let actual = ink(&lay.pages);
     assert_eq!(
         actual.iter().map(|p| p.0.as_str()).collect::<Vec<_>>(),
         vec!["A"]
     );
-    assert_eq!(actual[0].2, 251.0);
+    assert_eq!(actual[0].2, 240.0);
 }
 
 #[test]
@@ -2706,11 +2709,11 @@ mod coverage_round_four_tests {
 
     #[test]
     fn nonempty_toc_result_keeps_exact_height_and_bidi_tabs_keep_their_stops() {
-        // TOC collapse applies only to blank lines; bidi must not reorder tabs.
+        // An empty field paragraph is an empty paragraph now (#411);
+        // bidi must not reorder tabs.
         let fonts = fonts();
         let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
         let mut style = exact_style();
-        style.empty_toc_field = true;
         style.bidi = true;
         style.tab_stops.push(TabStop {
             pos: 72.0,
