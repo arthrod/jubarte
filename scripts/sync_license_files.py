@@ -70,6 +70,7 @@ UI_MENTION = re.compile(r"MCP[ -]App[ -]view|MCP[ -]UI|Source Serif 4|jubarte-mc
 FONT_LICENSES = (
     "crates/jubarte-render/assets/fonts/LICENSE-Carlito",
     "crates/jubarte-render/assets/fonts/LICENSE-Liberation",
+    "crates/jubarte-render/assets/fonts/LICENSE-JubarteMath",
 )
 JANDIRA = "Jandira Technologies, LLC"
 MIT_TEXT = "Permission is hereby granted, free of charge"

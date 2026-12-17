@@ -17,7 +17,7 @@
 //! source fills hands out an absent face, never a panic, and the
 //! conversion refuses it with `FONT_UNAVAILABLE` before it writes a page.
 
-/// Whether this build carries the 16 embedded font programs (the
+/// Whether this build carries the 17 embedded font programs (the
 /// `embedded-fonts` feature). `jubarte doctor` reports it.
 pub const EMBEDDED_FONTS: bool = cfg!(feature = "embedded-fonts");
 
@@ -788,7 +788,7 @@ impl FaceId {
     }
 }
 
-/// The 16 embedded font programs, one static each: every alias of a
+/// The 17 embedded font programs, one static each: every alias of a
 /// face (Aptos, Verdana, Cambria, ...) shares its bytes and its one
 /// read-only data entry instead of re-including the file per arm.
 ///
@@ -829,6 +829,11 @@ mod embedded_fonts {
         include_bytes!("../../assets/fonts/LiberationMono-Italic.ttf");
     pub(super) static MONO_BOLD_ITALIC: &[u8] =
         include_bytes!("../../assets/fonts/LiberationMono-BoldItalic.ttf");
+    /// Jubarte Math (OFL-1.1), STIX Two Math in TrueType outlines: the face
+    /// equations take when the machine has no Cambria Math (#387).
+    /// `scripts/build_math_font.py` builds it.
+    pub(super) static JUBARTE_MATH: &[u8] =
+        include_bytes!("../../assets/fonts/JubarteMath-Regular.ttf");
 }
 
 impl FaceId {
@@ -4116,6 +4121,38 @@ pub(crate) fn add_script_fallback(embedded: &mut EmbeddedFonts, key: &str, famil
     for ((bold, italic), bytes) in faces {
         embedded.insert((key.to_string(), bold, italic), bytes);
     }
+}
+
+/// Word sets equations in Cambria Math. A machine without it (the npm
+/// package, which reads no machine fonts) gets Jubarte Math in its place,
+/// STIX Two Math in the TrueType outlines the PDF writer embeds:
+/// a face with a MATH table, its stretch variants and the math alphabets,
+/// where the Cambria slot's serif stand-in has none and paints no n-ary
+/// union (#387). A Cambria Math the machine, the document or Office's
+/// cloud cache lent is kept when the writer can embed it (TrueType
+/// outlines) and it has a MATH table; one that cannot serve gives way.
+/// Without embedded fonts, a slim build, nothing is added.
+pub(crate) fn add_math_fallback(embedded: &mut EmbeddedFonts) {
+    #[cfg(any(feature = "embedded-fonts", test))]
+    {
+        const FAMILY: &str = "cambria math";
+        let serves = |bytes: &[u8]| {
+            ttf_parser::Face::parse(bytes, 0)
+                .is_ok_and(|face| face.tables().glyf.is_some() && face.tables().math.is_some())
+        };
+        if !embedded
+            .iter()
+            .any(|((family, _, _), bytes)| family == FAMILY && serves(bytes))
+        {
+            embedded.retain(|(family, _, _), _| family != FAMILY);
+            embedded.insert(
+                (FAMILY.to_string(), false, false),
+                Arc::from(embedded_fonts::JUBARTE_MATH),
+            );
+        }
+    }
+    #[cfg(not(any(feature = "embedded-fonts", test)))]
+    let _ = embedded;
 }
 
 /// Loads the face Word paints Dhivehi in when the document's font is

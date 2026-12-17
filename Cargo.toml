@@ -206,8 +206,8 @@ perf-profile = [
 # Default-on for the binary; library consumers use `default-features = false`
 # and get no network code.
 self-update = ["cli", "jubarte-cli/self-update"]
-# The renderer's 16 embedded font programs (Carlito, Liberation Sans, Serif
-# and Mono, #196), forwarded down every layer that carries the renderer.
+# The renderer's 17 embedded font programs (Carlito, Liberation Sans, Serif
+# and Mono, and Jubarte Math, #196, #387), forwarded down every layer that carries the renderer.
 # `cli` alone does not turn them on: `--no-default-features --features
 # cli,fast-alloc` is the slim build (add `mcp` once layer 1 lands).
 # Its renders take their faces from the machine

@@ -30,8 +30,8 @@ workspace = true
 default = ["embedded-fonts"]
 # P0-LAB-01: compiled-out stage counters / coarse timers; forwarded down.
 perf-profile = ["jubarte-opc/perf-profile"]
-# The 16 embedded font programs (Carlito, Liberation Sans, Serif and
-# Mono: ~6.8 MB). With them a render never lacks a face: a machine that
+# The 17 embedded font programs (Carlito, Liberation Sans, Serif and
+# Mono, and Jubarte Math for equations: ~7.5 MB). With them a render never lacks a face: a machine that
 # has the file Word draws (Calibri, Arial, Times New Roman, Courier New)
 # still lends it first, for Word's metrics, and the embedded metric twin
 # stands in elsewhere, so two machines can lay a page out slightly

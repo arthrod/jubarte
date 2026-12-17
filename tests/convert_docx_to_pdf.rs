@@ -40373,6 +40373,135 @@ fn omml_ssup_paints_superscript_not_baseline() {
     );
 }
 
+/// The colour in force for the text object that draws `lit`.
+fn pdf_tj_colour(hay: &str, lit: &str) -> Option<String> {
+    let needle = format!("({lit}) Tj");
+    let at = hay.find(&needle)?;
+    let window = &hay[at.saturating_sub(200)..at];
+    let rg = window.rfind(" rg ")?;
+    let mut nums: Vec<&str> = window[..rg].split_whitespace().rev().take(3).collect();
+    nums.reverse();
+    Some(nums.join(" "))
+}
+
+/// The glyphs the page draws: the literal and the hex text objects.
+fn pdf_glyph_count(pdf: &[u8]) -> usize {
+    let streams = pdf_content_streams(pdf).concat();
+    streams.matches(") Tj").count() + streams.matches("> Tj").count()
+}
+
+/// The filled boxes of a colour, with their place: (x, y, w, h). Only
+/// the rules the colour operator fills directly count.
+fn pdf_fill_boxes(pdf: &[u8], r: f32, g: f32, b: f32) -> Vec<(f32, f32, f32, f32)> {
+    let needle = format!("{r:.3} {g:.3} {b:.3} rg ");
+    let hay = String::from_utf8_lossy(pdf);
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = hay[from..].find(&needle) {
+        let rest = &hay[from + rel + needle.len()..];
+        let end = rest.find(" re f").unwrap_or(0);
+        let head = rest[..end].trim();
+        let parts: Vec<f32> = head
+            .split_whitespace()
+            .filter_map(|p| p.parse().ok())
+            .collect();
+        if parts.len() == 4
+            && head.split_whitespace().count() == 4
+            && parts.iter().all(|v| v.is_finite())
+        {
+            out.push((parts[0], parts[1], parts[2], parts[3]));
+        }
+        from += rel + needle.len();
+    }
+    out
+}
+
+#[test]
+fn an_inserted_equation_is_inked_without_an_underline() {
+    // Word's PDF of the math phantom panel: an inserted equation is inked
+    // in the author's colour and never underlined, while the inserted
+    // prose around it is underlined. We underlined the equation too.
+    let body = "<w:p><w:ins w:id=\"1\" w:author=\"Ann\">\
+           <w:r><w:t>Inserted prose.</w:t></w:r></w:ins></w:p>\
+         <w:p><m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">\
+           <m:r><w:ins w:id=\"2\" w:author=\"Ann\"><m:t>a</m:t></w:ins></m:r>\
+           <m:r><w:ins w:id=\"3\" w:author=\"Ann\"><m:t>+</m:t></w:ins></m:r>\
+           <m:r><w:ins w:id=\"4\" w:author=\"Ann\"><m:t>b</m:t></w:ins></m:r>\
+         </m:oMath></w:p><w:sectPr/>";
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert inserted equation");
+    let streams = pdf_content_streams(&pdf).concat();
+    // The equation's operator wears the author's ink (Word's first
+    // author colour, D13438).
+    assert_eq!(
+        pdf_tj_colour(&streams, "+").as_deref(),
+        Some("0.820 0.204 0.220"),
+        "the inserted equation is not inked in the author's colour"
+    );
+    // Only the prose is underlined: the equation carries no rule.
+    let rules = pdf_fill_boxes(&pdf, 0.820, 0.204, 0.220);
+    let (_, baseline) = pdf_tj_xy(&streams, "+")[0];
+    assert!(
+        rules.iter().all(|&(_, y, _, _)| (y - baseline).abs() > 3.0),
+        "the inserted equation is underlined: {rules:?}"
+    );
+    assert_eq!(
+        rules.len(),
+        1,
+        "the inserted prose is underlined: {rules:?}"
+    );
+}
+
+#[test]
+fn a_phantom_that_shows_nothing_paints_no_glyphs_and_keeps_its_width() {
+    // Word's PDF of the math phantom panel: "a +       + b" — a phantom
+    // with m:show m:val="0" paints nothing but keeps the width of its
+    // content. We painted its content.
+    // The panel's own shape: every run of the equation carries the
+    // insertion, so the equation is laid out as one box.
+    let equation = |show: &str| {
+        format!(
+            "<w:p><m:oMath xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">\
+             <m:r><w:ins w:id=\"1\" w:author=\"Ann\"><m:t>a</m:t></w:ins></m:r>\
+             <m:r><w:ins w:id=\"2\" w:author=\"Ann\"><m:t>+</m:t></w:ins></m:r>\
+             <m:phant><m:phantPr>{show}<m:ctrlPr>\
+                 <w:ins w:id=\"3\" w:author=\"Ann\"/></m:ctrlPr></m:phantPr>\
+               <m:e><m:r><w:ins w:id=\"4\" w:author=\"Ann\"><m:t>xyz</m:t></w:ins></m:r></m:e>\
+             </m:phant>\
+             <m:r><w:ins w:id=\"5\" w:author=\"Ann\"><m:t>+</m:t></w:ins></m:r>\
+             <m:r><w:ins w:id=\"6\" w:author=\"Ann\"><m:t>b</m:t></w:ins></m:r>\
+           </m:oMath></w:p><w:sectPr/>"
+        )
+    };
+    let visible = docx_to_pdf(&minimal_docx_body(&equation(""))).expect("convert visible phantom");
+    let hidden = docx_to_pdf(&minimal_docx_body(&equation("<m:show m:val=\"0\"/>")))
+        .expect("convert hidden phantom");
+    // The visible phantom paints a, x, y, z and b; the hidden one only
+    // paints a and b.
+    assert_eq!(
+        pdf_glyph_count(&visible),
+        7,
+        "the visible phantom paints its content"
+    );
+    assert_eq!(
+        pdf_glyph_count(&hidden),
+        4,
+        "the hidden phantom paints its content"
+    );
+    // The hidden phantom keeps the width of its content: the operator
+    // after it stands where it stood.
+    let plus = |pdf: &[u8]| -> Vec<f32> {
+        pdf_tj_xy(&pdf_content_streams(pdf).concat(), "+")
+            .into_iter()
+            .map(|(x, _)| x)
+            .collect()
+    };
+    assert_eq!(
+        plus(&hidden),
+        plus(&visible),
+        "the hidden phantom does not keep its width"
+    );
+}
+
 #[test]
 fn w14_text_fill_paints_accent5_not_black() {
     // Strict01 Online Video run: w14:textFill accent5, no w:color.

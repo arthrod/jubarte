@@ -61,7 +61,7 @@ use only document-embedded and installed fonts.
 
 | Feature | What it adds |
 |---|---|
-| `embedded-fonts` | The 16 embedded font programs (Carlito, Liberation Sans, Serif and Mono, 6.8 MB). Without them a render takes its faces from the machine and refuses a family neither installed nor covered by an open substitute with `FONT_UNAVAILABLE`; `convert::font_doctor` says what the machine has. |
+| `embedded-fonts` | The 17 embedded font programs (Carlito, Liberation Sans, Serif and Mono, and Jubarte Math for equations, 7.5 MB). Without them a render takes its faces from the machine and refuses a family neither installed nor covered by an open substitute with `FONT_UNAVAILABLE`; `convert::font_doctor` says what the machine has. |
 | `perf-profile` | Forwards to `jubarte-opc/perf-profile`: stage counters and timers. Diagnostic only. |
 | `test-support` | Hidden helpers for jubarte's own tests; not a public API. |
 
@@ -109,8 +109,10 @@ the persistent font index (`off` disables it). `JUBARTE_SYSTEM_FONTS=off`
 skips the system, Word and cloud-font folders: a render then uses the
 embedded faces and `JUBARTE_FONT_DIR` alone.
 
-The crate bundles 16 font programs under `assets/fonts/`: Carlito and the
-Liberation Sans, Serif and Mono families, each in four styles. They are
+The crate bundles 17 font programs under `assets/fonts/`: Carlito and the
+Liberation Sans, Serif and Mono families, each in four styles, and Jubarte
+Math, STIX Two Math in TrueType outlines, for equations when the machine
+has no Cambria Math. They are
 compiled in by the `embedded-fonts` feature. A build without it takes each
 face the programs stood for from the machine instead, and refuses a family
 neither installed nor covered by its open substitute with

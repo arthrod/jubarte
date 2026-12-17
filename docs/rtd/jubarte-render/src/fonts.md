@@ -43,8 +43,8 @@ without an embedded font is not painted.
 
 ## The embedded faces are a feature
 
-The 16 embedded programs (Carlito, Liberation Sans, Liberation Serif and
-Liberation Mono, 6.8 MB) are behind the `embedded-fonts` feature;
+The 17 embedded programs (Carlito, Liberation Sans, Liberation Serif and
+Liberation Mono, and Jubarte Math for equations, 7.5 MB) are behind the `embedded-fonts` feature;
 `convert::EMBEDDED_FONTS` says whether this build carries them. A build
 without them (the slim Agent Skills binary) is smaller, and takes each
 catalogue slot's face from the machine instead, in this order:

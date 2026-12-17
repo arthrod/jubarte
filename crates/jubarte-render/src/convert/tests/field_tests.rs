@@ -495,7 +495,10 @@ fn omml_uniform_inner_insertions_lay_out_the_whole_equation() {
 </m:oMath></m:oMathPara></w:p>"#,
     );
     assert_eq!(runs.len(), 1, "all inserted glyphs share one math box");
-    assert!(runs[0].math.is_some() && runs[0].rev && runs[0].style.underline);
+    // Word never underlines an equation: the insertion inks it in the
+    // author's colour and leaves the underline to the prose around it
+    // (the math phantom panel's PDF).
+    assert!(runs[0].math.is_some() && runs[0].rev && !runs[0].style.underline);
     assert_eq!(
         runs[0].style.color,
         [209.0 / 255.0, 52.0 / 255.0, 56.0 / 255.0]

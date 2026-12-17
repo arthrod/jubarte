@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! What a render on this machine can draw with (#196): `jubarte doctor`'s
-//! report. The 16 embedded font programs are a build feature
+//! report. The 17 embedded font programs are a build feature
 //! (`embedded-fonts`, [`super::EMBEDDED_FONTS`]); a build without them
 //! takes its faces from the machine, and refuses a document whose family
 //! is neither installed nor covered by an open substitute
@@ -89,7 +89,7 @@ pub struct ScriptFamily {
 pub struct FontDoctor {
     /// Version of this JSON report contract.
     pub schema_version: u32,
-    /// Whether this build carries the 16 embedded font programs.
+    /// Whether this build carries the 17 embedded font programs.
     pub embedded: bool,
     /// The folders a render searches for an installed face, in order.
     /// Serialized lossily: a Unix folder name need not be UTF-8.

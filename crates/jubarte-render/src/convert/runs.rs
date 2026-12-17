@@ -1504,8 +1504,22 @@ fn emit_math_box_line(
     }
     let mut style = ctx.base.clone();
     math_text_style(&mut style);
+    // Word never underlines an equation: an inserted one is inked in the
+    // author's colour and nothing else, while the inserted prose around
+    // it is underlined. The author's own underline, if the run asks for
+    // one, stays.
+    let plain_rule = (
+        style.underline,
+        style.underline_double,
+        style.underline_wave,
+    );
     if mark != RevMark::None {
         apply_rev(&mut style, mark, ctx.authors.color(author));
+    }
+    if matches!(mark, RevMark::Ins | RevMark::MoveTo) {
+        style.underline = plain_rule.0;
+        style.underline_double = plain_rule.1;
+        style.underline_wave = plain_rule.2;
     }
     let mut run = TextRun::new(text, style);
     run.rev = mark != RevMark::None;

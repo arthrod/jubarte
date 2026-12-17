@@ -15,7 +15,7 @@ The library is `jubarte_edit`. It has no default features.
 | Feature | Adds |
 |---|---|
 | `render` | the layout pass, forwarded to jubarte-doc and jubarte-markdown: a plan's `update_fields` refreshes field results, and the report lists them (without it no field is updated), and reads get page markers |
-| `embedded-fonts` | forwards jubarte-render's `embedded-fonts`: the 16 embedded font programs. Without them a field update that lays the document out is refused with `FONT_UNAVAILABLE` when a family is on no source |
+| `embedded-fonts` | forwards jubarte-render's `embedded-fonts`: the 17 embedded font programs. Without them a field update that lays the document out is refused with `FONT_UNAVAILABLE` when a family is on no source |
 | `perf-profile` | stage counters and timers; forwards jubarte-opc's `perf-profile`. Diagnostic only |
 | `test-support` | helpers the other crates' tests share; no stability promise |
 

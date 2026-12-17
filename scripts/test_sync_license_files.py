@@ -96,6 +96,7 @@ class SyncLicenseFiles(unittest.TestCase):
         self.write("NOTICE", "Jubarte\nCopyright 2026 Jandira Technologies, LLC\n")
         self.write("crates/jubarte-render/assets/fonts/LICENSE-Carlito", "Carlito: SIL OPEN FONT LICENSE\n")
         self.write("crates/jubarte-render/assets/fonts/LICENSE-Liberation", "Liberation: SIL OPEN FONT LICENSE\n")
+        self.write("crates/jubarte-render/assets/fonts/LICENSE-JubarteMath", "Jubarte Math: SIL OPEN FONT LICENSE\n")
         self.write(
             "jubarte-mcp-ui/THIRD_PARTY_NOTICES.md",
             NOTICE_FILE.replace("jubarte-x", "Distinct MCP UI notice").replace(

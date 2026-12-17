@@ -273,7 +273,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 The default crate features include the CLI, fast allocator, self-update
 support and the embedded fonts (`embedded-fonts`). Library-only consumers
 can disable defaults and opt into features deliberately. `cli` on its own
-(`--no-default-features --features cli`) builds without the 16 embedded font
+(`--no-default-features --features cli`) builds without the 17 embedded font
 programs: a render then takes its faces from the document and the machine,
 and refuses a family the document does not embed, the machine does not
 have, and no open substitute covers with `FONT_UNAVAILABLE`, before writing
