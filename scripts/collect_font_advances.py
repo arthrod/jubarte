@@ -86,7 +86,7 @@ def font_widths(d: fitz.Document, xref: int) -> dict[str, int]:
                     continue
             return {text: widths[code - first] for code, text in mapping.items()
                     if widths[code - first] > 0 and len(text) == 1}
-    except Exception:  # noqa: BLE001 - a font without a width array is skipped
+    except Exception:  # a font without a width array is skipped
         return {}
     return {mapping[code]: widths[code - first] for code in mapping if 0 <= code - first < len(widths) and len(mapping[code]) == 1}
 
@@ -131,9 +131,9 @@ def cid_widths(d: fitz.Document, xref: int) -> dict[str, int]:
         if kind != "xref":
             return {}
         mapping = to_unicode(d.xref_stream(int(target.split()[0])))
-    except Exception:  # noqa: BLE001 - a font without a width array is skipped
+    except Exception:  # a font without a width array is skipped
         return {}
-    return {text: int(round(widths.get(code, default_w))) for code, text in mapping.items() if len(text) == 1}
+    return {text: round(widths.get(code, default_w)) for code, text in mapping.items() if len(text) == 1}
 
 
 def observed_spaces(span: dict, declared: dict[str, int]) -> list[int]:
@@ -155,7 +155,7 @@ def observed_spaces(span: dict, declared: dict[str, int]) -> list[int]:
             continue
         gap = chars[i + 1]["origin"][0] - chars[i]["origin"][0]
         if gap > 0:
-            out.append(int(round(gap / size * 1000)))
+            out.append(round(gap / size * 1000))
     return out
 
 
@@ -204,7 +204,7 @@ def main() -> None:
                                 for ch in (c["c"] for c in s["chars"]):
                                     if ch not in "\n\r\t":
                                         count[ch] = count.get(ch, 0) + 1
-        except Exception as exc:  # noqa: BLE001 - a PDF that cannot be read is skipped; the set is large
+        except Exception as exc:  # a PDF that cannot be read is skipped; the set is large
             print(f"skip {stem[:40]}: {exc}", file=sys.stderr)
     serial = {name: {"adv": {ord(ch): w for ch, w in r["adv"].items()},
                      "count": {ord(ch): n for ch, n in r["count"].items()},

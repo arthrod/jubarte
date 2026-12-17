@@ -122,7 +122,7 @@ def main() -> None:
     ]
     entries = 0
     for base, word, bold, italic in order:
-        widths = sorted(families[(base, word, bold, italic)].items())
+        widths = sorted(families[base, word, bold, italic].items())
         if not widths:
             continue
         entries += len(widths)
@@ -144,7 +144,7 @@ def main() -> None:
     Path(sys.argv[2]).write_text("\n".join(out) + "\n")
     print(f"{sys.argv[2]}: {len(order)} families and styles, {entries} entries, {Path(sys.argv[2]).stat().st_size / 1024:.1f} KB of source")
     for base, word, bold, italic in order:
-        n = len(families[(base, word, bold, italic)])
+        n = len(families[base, word, bold, italic])
         if n:
             print(f"   {squash(base + word):28} {'b' if bold else '-'}{'i' if italic else '-'} {n:4d} entries")
 
