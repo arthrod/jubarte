@@ -982,6 +982,78 @@ pub(super) fn keep_lines_need_pt(
     para_first_line_pt(fonts, runs, style, grid_pitch) * lines.len() as f32
 }
 
+/// The kept lines of a followed paragraph, the height of each, and the
+/// tallest inline picture or text box on its first line: the one
+/// measurement both [`keep_next_follow_pt`] and
+/// [`keep_next_follow_box_pt`] read.
+struct KeptLines {
+    lines: usize,
+    line: f32,
+    inline_h: f32,
+}
+
+fn keep_next_kept_lines(
+    fonts: &Fonts,
+    runs: &[TextRun],
+    style: &ParaStyle,
+    images: &[LaidImage],
+    boxes: &[LaidTextBox],
+    grid_pitch: f32,
+    para_lines: usize,
+) -> KeptLines {
+    // Widow/orphan control keeps a 2–3 line paragraph whole and leaves at
+    // least 2 lines of a longer one (011c597c's AFG.316 moves with its
+    // 3-line body); keepLines keeps it all (probe kn8 0930).
+    let lines = if style.keep_lines {
+        para_lines.max(1)
+    } else if style.widow_control {
+        match para_lines {
+            n @ 2..=3 => n,
+            n if n > 3 => 2,
+            _ => 1,
+        }
+    } else {
+        1
+    };
+    // An inline picture or text box stands its first line as tall as
+    // itself (live Word: a keepNext heading moves with a 600pt inline
+    // picture; d20125ec's heading above its 648pt box).
+    let inline_h = images
+        .iter()
+        .filter(|img| matches!(img.slot, ImageSlot::Flow))
+        .map(|img| img.h)
+        .chain(
+            runs.iter()
+                .filter_map(|r| r.pic.as_deref().map(|img| img.h)),
+        )
+        .chain(
+            boxes
+                .iter()
+                .filter(|b| matches!(b.slot, ImageSlot::Flow))
+                .map(|b| b.h),
+        )
+        .fold(0.0_f32, f32::max);
+    let line = para_first_line_pt(fonts, runs, style, grid_pitch).max(inline_h);
+    KeptLines {
+        lines,
+        line,
+        inline_h,
+    }
+}
+
+/// A followed paragraph's fit height: its kept lines, the last on its
+/// single height, as in the layout (an auto multiple's extra leading may
+/// hang into the margin; 00e68cc4's Motivering keeps two 1.5 lines).
+fn paragraph_fit_pt(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle, kept: &KeptLines) -> f32 {
+    let size = runs_size(runs);
+    let face = runs.first().map_or(FaceId::CarlitoRegular.into(), |r| {
+        fonts.resolve(&r.style.family, r.style.bold, r.style.italic)
+    });
+    let face = fonts.get(face);
+    let last = line_fit_need(face.single_line_pt(size), 0.0, style, kept.line).max(kept.inline_h);
+    style.before + kept.line * (kept.lines - 1) as f32 + last
+}
+
 pub(super) fn keep_next_follow_pt(
     fonts: &Fonts,
     avail: f32,
@@ -1005,67 +1077,27 @@ pub(super) fn keep_next_follow_pt(
             boxes,
             ..
         } => {
-            // Widow/orphan control keeps a 2–3 line paragraph whole and
-            // leaves at least 2 lines of a longer one (011c597c's AFG.316
-            // moves with its 3-line body); keepLines keeps it all (probe
-            // kn8 0930).
-            let lines = if style.keep_lines {
-                para_lines.max(1)
-            } else if style.widow_control {
-                match para_lines {
-                    n @ 2..=3 => n,
-                    n if n > 3 => 2,
-                    _ => 1,
-                }
-            } else {
-                1
-            };
-            // The last kept line fits on its single height, as in the
-            // layout (an auto multiple's extra leading may hang into the
-            // margin; 00e68cc4's Motivering keeps two 1.5 lines).
-            // An inline picture or text box stands its first line as tall
-            // as itself (live Word: a keepNext heading moves with a 600pt
-            // inline picture; d20125ec's heading above its 648pt box).
-            let inline_h = images
-                .iter()
-                .filter(|img| matches!(img.slot, ImageSlot::Flow))
-                .map(|img| img.h)
-                .chain(
-                    runs.iter()
-                        .filter_map(|r| r.pic.as_deref().map(|img| img.h)),
-                )
-                .chain(
-                    boxes
-                        .iter()
-                        .filter(|b| matches!(b.slot, ImageSlot::Flow))
-                        .map(|b| b.h),
-                )
-                .fold(0.0_f32, f32::max);
-            let line = para_first_line_pt(fonts, runs, style, grid_pitch).max(inline_h);
-            let size = runs_size(runs);
-            let face = runs.first().map_or(FaceId::CarlitoRegular.into(), |r| {
-                fonts.resolve(&r.style.family, r.style.bold, r.style.italic)
-            });
-            let face = fonts.get(face);
-            let last = line_fit_need(face.single_line_pt(size), 0.0, style, line).max(inline_h);
-            style.before + line * (lines - 1) as f32 + last
+            let kept =
+                keep_next_kept_lines(fonts, runs, style, images, boxes, grid_pitch, para_lines);
+            paragraph_fit_pt(fonts, runs, style, &kept)
         }
         Block::PageBreak { .. } | Block::ColumnBreak | Block::SectionCols { .. } => 0.0,
     }
 }
 
-/// The whole box of a followed block: `keep_next_follow_pt` plus the
-/// extra leading its last kept line leaves below its text. A block
-/// another block follows gives that leading up: the next one starts
-/// below the box, not below the text (#398: a keepNext heading over the
-/// heading after it).
-pub(super) fn keep_next_follow_box_pt(
+/// A followed block's fit height ([`keep_next_follow_pt`]) and its whole
+/// box: the fit plus the extra leading its last kept line leaves below its
+/// text, from one measurement. A block another block follows gives that
+/// leading up: the next one starts below the box, not below the text
+/// (#398: a keepNext heading over the heading after it). A block that is
+/// not a paragraph has one height for both.
+pub(super) fn keep_next_follow_fit_and_box_pt(
     fonts: &Fonts,
     avail: f32,
     block: &Block,
     grid_pitch: f32,
     para_lines: usize,
-) -> f32 {
+) -> (f32, f32) {
     match block {
         Block::Paragraph {
             runs,
@@ -1074,41 +1106,17 @@ pub(super) fn keep_next_follow_box_pt(
             boxes,
             ..
         } => {
-            // Widow/orphan control keeps a 2-3 line paragraph whole and
-            // leaves at least 2 lines of a longer one; keepLines keeps it
-            // all (as `keep_next_follow_pt` does).
-            let lines = if style.keep_lines {
-                para_lines.max(1)
-            } else if style.widow_control {
-                match para_lines {
-                    n @ 2..=3 => n,
-                    n if n > 3 => 2,
-                    _ => 1,
-                }
-            } else {
-                1
-            };
-            // An inline picture or text box stands its first line as tall
-            // as itself (as `keep_next_follow_pt` does).
-            let inline_h = images
-                .iter()
-                .filter(|img| matches!(img.slot, ImageSlot::Flow))
-                .map(|img| img.h)
-                .chain(
-                    runs.iter()
-                        .filter_map(|r| r.pic.as_deref().map(|pic| pic.h)),
-                )
-                .chain(
-                    boxes
-                        .iter()
-                        .filter(|b| matches!(b.slot, ImageSlot::Flow))
-                        .map(|b| b.h),
-                )
-                .fold(0.0_f32, f32::max);
-            let line = para_first_line_pt(fonts, runs, style, grid_pitch).max(inline_h);
-            style.before + line * lines as f32
+            let kept =
+                keep_next_kept_lines(fonts, runs, style, images, boxes, grid_pitch, para_lines);
+            (
+                paragraph_fit_pt(fonts, runs, style, &kept),
+                style.before + kept.line * kept.lines as f32,
+            )
         }
-        _ => keep_next_follow_pt(fonts, avail, block, grid_pitch, para_lines),
+        _ => {
+            let fit = keep_next_follow_pt(fonts, avail, block, grid_pitch, para_lines);
+            (fit, fit)
+        }
     }
 }
 

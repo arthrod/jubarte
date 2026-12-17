@@ -235,14 +235,12 @@ struct Brackets {
 impl Brackets {
     fn of(text: &str) -> Self {
         Self {
-            opens: text
-                .chars()
-                .next_back()
-                .is_some_and(|c| matches!(c, '(' | '[' | '{' | '\u{27E8}' | '\u{2308}' | '\u{230A}')),
-            closes: text
-                .chars()
-                .next()
-                .is_some_and(|c| matches!(c, ')' | ']' | '}' | '\u{27E9}' | '\u{2309}' | '\u{230B}')),
+            opens: text.chars().next_back().is_some_and(|c| {
+                matches!(c, '(' | '[' | '{' | '\u{27E8}' | '\u{2308}' | '\u{230A}')
+            }),
+            closes: text.chars().next().is_some_and(|c| {
+                matches!(c, ')' | ']' | '}' | '\u{27E9}' | '\u{2309}' | '\u{230B}')
+            }),
         }
     }
 }

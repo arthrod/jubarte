@@ -3855,14 +3855,7 @@ impl<'a> Layout<'a> {
                 } => self.para_line_count(runs, style, *list),
                 _ => 1,
             };
-            let fit = keep_next_follow_pt(
-                self.fonts,
-                self.content_width(),
-                b,
-                self.page.grid_pitch,
-                lines,
-            );
-            let box_h = keep_next_follow_box_pt(
+            let (fit, box_h) = keep_next_follow_fit_and_box_pt(
                 self.fonts,
                 self.content_width(),
                 b,
