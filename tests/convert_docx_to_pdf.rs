@@ -54898,11 +54898,12 @@ fn a_page_break_at_the_start_of_a_deleted_heading_keeps_its_space_before_less_th
 fn a_page_break_between_two_plain_paragraphs_keeps_the_next_one_at_the_page_top() {
     // The break is a run of its own paragraph, so the next paragraph is a
     // new one: Word drops its space before after a hard break and it opens
-    // the page at the top margin.
+    // the page at the top margin. "Below" asks for 24pt before, more than
+    // the 9pt after above it, so a kept space before would show.
     let body = format!(
         "<w:p><w:r><w:t>Above</w:t></w:r></w:p>\
          <w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\
-         <w:p><w:r><w:t>Below</w:t></w:r></w:p>{P413_SECT}"
+         <w:p><w:pPr><w:spacing w:before=\"480\"/></w:pPr><w:r><w:t>Below</w:t></w:r></w:p>{P413_SECT}"
     );
     let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
     let pdf = docx_to_pdf(&docx_with_settings_and_styles(
@@ -54925,6 +54926,37 @@ fn a_page_break_between_two_plain_paragraphs_keeps_the_next_one_at_the_page_top(
         (y - y_alone).abs() < 0.1,
         "the paragraph after a plain page break stays at the page top; \
          broken={y} plain={y_alone}"
+    );
+}
+
+/// The #413 restoration is a compatibility-mode-12 probe: in mode 15 a
+/// paragraph opened by its own page break keeps the shape it had before,
+/// its continuation without the space before, even where no earlier body
+/// made the layout drop it (a document that opens with the break).
+#[test]
+fn a_page_break_opening_the_first_paragraph_in_mode_15_keeps_no_space_before() {
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
+    let broken = docx_to_pdf(&docx_with_settings_and_styles(
+        &format!(
+            "<w:p><w:pPr><w:spacing w:before=\"240\"/></w:pPr>\
+             <w:r><w:br w:type=\"page\"/></w:r><w:r><w:t>Text</w:t></w:r></w:p>{P413_SECT}"
+        ),
+        settings,
+        p413_styles(),
+    ))
+    .expect("convert the opening break");
+    let (_, y) = pdf_glyph_text_xy(&broken, "Text").expect("the text paints");
+    let plain = docx_to_pdf(&docx_with_settings_and_styles(
+        &format!("<w:p><w:r><w:t>Text</w:t></w:r></w:p>{P413_SECT}"),
+        settings,
+        p413_styles(),
+    ))
+    .expect("convert the plain paragraph");
+    let (_, y_plain) = pdf_glyph_text_xy(&plain, "Text").expect("the plain text paints");
+    assert!(
+        (y - y_plain).abs() < 0.1,
+        "mode 15 keeps the continuation without its space before; \
+         broken={y} plain={y_plain}"
     );
 }
 

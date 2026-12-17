@@ -2624,7 +2624,9 @@ impl<'a> Fonts<'a> {
         let Some(slot) = Self::mapped_face(&key, bold, italic) else {
             return;
         };
-        if !names_family(family, slot.logical_family()) {
+        // The family itself, not a metric twin: an embedded Liberation
+        // Serif paints the Times slot but keeps its own line.
+        if family_key(family) != family_key(slot.logical_family()) {
             return;
         }
         // The slot's own line where it has one (its stand-in program's
@@ -3159,17 +3161,20 @@ impl<'a> Fonts<'a> {
 /// `requested` is `family` itself, ignoring case, spaces, hyphens and an
 /// `MT` or `PS MT` suffix (`Arial MT`, `Times New Roman PS MT`), or one of its metric-identical
 /// open twins the catalogue bundles (`Carlito` for Calibri).
+/// A family name without case, spaces, hyphens or a PostScript "MT"
+/// suffix: "Times New Roman PS MT" and "Arial MT" name Times New Roman and
+/// Arial (a trailing "PS MT" or "MT", never a lone "ps": "Warps" is not
+/// "War").
+fn family_key(name: &str) -> String {
+    let key = name.to_ascii_lowercase().replace([' ', '-'], "");
+    key.strip_suffix("psmt")
+        .or_else(|| key.strip_suffix("mt"))
+        .unwrap_or(&key)
+        .to_string()
+}
+
 fn names_family(requested: &str, family: &str) -> bool {
-    let squash = |s: &str| {
-        let key = s.to_ascii_lowercase().replace([' ', '-'], "");
-        // "Times New Roman PS MT" and "Arial MT": a trailing "PS MT" or
-        // "MT", never a lone "ps" ("Warps" is not "War").
-        key.strip_suffix("psmt")
-            .or_else(|| key.strip_suffix("mt"))
-            .unwrap_or(&key)
-            .to_string()
-    };
-    let (requested, family) = (squash(requested), squash(family));
+    let (requested, family) = (family_key(requested), family_key(family));
     let twins: &[&str] = match family.as_str() {
         "calibri" => &["carlito"],
         "cambria" => &["caladea"],
@@ -7510,6 +7515,27 @@ mod tests {
         assert!(
             (line - 13.80).abs() < 0.02,
             "the embedded Times is measured on the slot's line, 13.80 pt; got {line}"
+        );
+    }
+
+    #[test]
+    fn an_embedded_metric_twin_keeps_its_own_line() {
+        // Liberation Serif paints the Times slot, but it is not Times: a
+        // document that embeds it is laid out on its own line, as Word
+        // lays out any embedded family it has no installed copy of.
+        let bytes = times_new_roman_without_a_line_gap();
+        let line = with_slot_loader(
+            |id| Some(Face::bundled(id)),
+            || {
+                let mut fonts = Fonts::new();
+                fonts.insert_embedded("liberation serif", false, false, &bytes);
+                let face = fonts.get(fonts.resolve("Liberation Serif", false, false));
+                face.single_line_pt(12.0)
+            },
+        );
+        assert!(
+            (line - 13.29).abs() < 0.02,
+            "an embedded metric twin keeps its own line, 13.29 pt; got {line}"
         );
     }
 
