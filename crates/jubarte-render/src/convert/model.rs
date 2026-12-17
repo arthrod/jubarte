@@ -1244,6 +1244,15 @@ pub(super) struct TableGeom {
     /// A legacy document's pct table width spans the text plus these
     /// (the table's left + right cell margins); 0 in compatibilityMode 15.
     pub(super) pct_margins: f32,
+    /// compatibilityMode below 15: the table layout is the legacy one,
+    /// where a table whose cells ask for more than the room shares it
+    /// between their content and their widths (#409).
+    pub(super) legacy_compat: bool,
+    /// A table inside a cell. Word lays a nested table out by the room
+    /// its cell leaves and keeps the widths its cells ask for, where a
+    /// table at the top level of a story shares the room they leave
+    /// (#409, Word 16 probes of 2026-12-11).
+    pub(super) nested: bool,
     /// compatibilityMode 15: half the first row's outer left and right
     /// rules, which a pct table's columns give up so its rim stays at the
     /// pct width (Word 16 probe pct3, 2026-10-02).

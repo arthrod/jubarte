@@ -887,6 +887,8 @@ pub(super) fn table_block(
                 } else {
                     0.0
                 },
+                legacy_compat: sheet.defaults.legacy_compat,
+                nested: table_is_nested(dom, table),
                 pct_rules: if sheet.defaults.legacy_compat {
                     0.0
                 } else {
@@ -916,6 +918,26 @@ pub(super) fn table_block(
 /// A right-to-left table as the left-to-right grid it paints: columns
 /// reversed, each cell at its mirrored column with its left and right
 /// margins and borders swapped.
+/// A table inside a cell is nested: Word lays it out by the room its
+/// cell leaves and keeps the widths its cells ask for, where a table at
+/// the top level of a story shares the room they leave (#409, Word 16
+/// probes of 2026-12-11: the same table at the top level keeps its
+/// grid, and inside a cell its cells' widths). A table in a text box
+/// belongs to the box, whatever holds the box.
+fn table_is_nested(dom: &Dom, table: NodeId) -> bool {
+    let mut node = table;
+    while let Some(parent) = dom.parent(node) {
+        if dom.name_is(parent, &W::tc()) {
+            return true;
+        }
+        if dom.name_is(parent, &W::txbx_content()) {
+            return false;
+        }
+        node = parent;
+    }
+    false
+}
+
 fn mirror_table(cols: &mut [f32], rows: &mut [Vec<TableCell>]) {
     let n = cols.len();
     cols.reverse();
