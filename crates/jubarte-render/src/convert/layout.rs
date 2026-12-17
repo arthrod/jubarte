@@ -10064,19 +10064,26 @@ impl<'a> Layout<'a> {
                     })
                     .fold(0.0_f32, f32::max)
             };
-            if let Some(at) = left.first().and_then(|r| r.frame_left) {
-                let frame_ascent = ascent_of(&left);
+            // Each frame stands at its own origin; its runs follow each
+            // other from there (PR #383 review).
+            for group in left.chunk_by(|a, b| a.frame_left == b.frame_left) {
+                let Some(at) = group.first().and_then(|r| r.frame_left) else {
+                    continue;
+                };
+                let frame_ascent = ascent_of(group);
                 let anchor_ascent = match ascent_of(&rest) {
                     0.0 => frame_ascent,
                     ascent => ascent,
                 };
-                let dy = at.y + frame_ascent - anchor_ascent;
+                // The frame's top is `w:y` under the anchor's text top, and
+                // the page's y grows up (PR #383 review).
+                let dy = anchor_ascent - frame_ascent - at.y;
                 let mut x = if at.from_page {
                     at.x
                 } else {
                     self.page.margin_l + at.x
                 };
-                for run in &left {
+                for run in group {
                     x = self.paint_run(run, x, y + dy);
                 }
             }

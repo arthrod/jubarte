@@ -467,9 +467,7 @@ pub(super) fn paragraph_block(
         if pic.is_none() {
             // The label's text as its marker style paints it: a caps
             // style capitals the label, as it does the run text (#395).
-            let mut mark = TextRun::new(label_text(&marker, &marker_style), marker_style);
-            mark.list_marker = true;
-            runs.insert(0, mark);
+            runs.insert(0, label_run(&marker, &marker_style));
         }
         if pic.is_none() {
             revise_list_label(

@@ -828,20 +828,27 @@ fn nary_box(
         }
         if empty { limit_w } else { op_w }
     } else {
-        // The limits are scripts at the right of the operator.
+        // The limits are scripts at the right of the operator. With no
+        // operator they take the operand's height, as the stacked
+        // limits do, so the upper one stays above the lower one.
         append(&mut out, operator, 0.0, 0.0);
+        let (asc, desc) = if empty {
+            (body.ascent, body.descent)
+        } else {
+            (op_asc, op_desc)
+        };
         let mut scripts: f32 = 0.0;
         if let Some(sub) = sub {
             // The lower limit's baseline sits a little under the
             // operator's ink bottom.
-            let dy = -(op_desc + gap / 2.0);
+            let dy = -(desc + gap / 2.0);
             scripts = scripts.max(sub.width);
             append(&mut out, sub, op_w, dy);
         }
         if let Some(sup) = sup {
             // The upper limit's baseline sits a little under the
             // operator's ink top, as Word draws it.
-            let dy = op_asc - gap;
+            let dy = asc - gap;
             scripts = scripts.max(sup.width);
             append(&mut out, sup, op_w, dy);
         }
@@ -1422,6 +1429,23 @@ mod tests {
             abot < xbot,
             "the lower limit is not clear of the operand: {b:?}"
         );
+    }
+
+    #[test]
+    fn math_layout_nary_with_an_empty_character_keeps_its_scripts_apart() {
+        // Review of #377: with no operator, subSup scripts take the
+        // operand's height as the stacked limits do: the upper one sits
+        // above the baseline and above the lower one.
+        let font = stix();
+        let omml = r#"<m:nary><m:naryPr><m:chr m:val=""/><m:limLoc m:val="subSup"/></m:naryPr><m:sub><m:r><m:t>a</m:t></m:r></m:sub><m:sup><m:r><m:t>b</m:t></m:r></m:sup><m:e><m:r><m:t>x</m:t></m:r></m:e></m:nary>"#;
+        for display in [false, true] {
+            let b = lay(&font, display, omml);
+            let (a, bb, x) = (glyph(&b, 'a'), glyph(&b, 'b'), glyph(&b, 'x'));
+            assert!(bb.y > 0.0, "the upper script is above the baseline: {b:?}");
+            assert!(a.y < 0.0, "the lower script is below the baseline: {b:?}");
+            assert!(bb.y > a.y, "the upper script is above the lower: {b:?}");
+            assert!(x.x >= bb.x && x.x >= a.x, "the scripts come first: {b:?}");
+        }
     }
 
     #[test]

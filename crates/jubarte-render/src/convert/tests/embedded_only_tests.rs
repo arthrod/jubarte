@@ -248,6 +248,49 @@ fn a_renamed_numbering_part_still_stands_in_its_marker_font() {
 }
 
 #[test]
+fn a_face_named_only_in_numbering_is_found_before_a_stand_in_is_made() {
+    // PR #357 review: installed-face discovery sees the numbering part's
+    // fonts, so a Segoe Print the machine has (here a registered face,
+    // which answers where an installed one would, #436) paints the bullet;
+    // no stand-in on a catalogue slot takes its place. The family keeps
+    // Segoe Print's line either way, as Word lays it.
+    let _registry = crate::registered::test_lock();
+    crate::registered::clear_registered_fonts();
+    let program = std::fs::read(format!(
+        "{}/assets/fonts/LiberationSans-Regular.ttf",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("the repository's Liberation Sans");
+    crate::registered::register_font("Segoe Print", false, false, program).expect("register");
+    let docx = bulleted_docx(
+        'o',
+        "Segoe Print",
+        "numbering.xml",
+        "Arial",
+        20,
+        ["One", "Two", "Three"],
+    );
+    let report = embedded_fonts_only(|| {
+        super::docx_to_pdf_report(&docx, super::PdfOptions::default())
+            .expect("convert")
+            .font_report
+    });
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    crate::registered::clear_registered_fonts();
+    let row = report
+        .iter()
+        .find(|e| e.requested == "Segoe Print")
+        .unwrap_or_else(|| panic!("Segoe Print is in the report: {report:?}"));
+    assert_eq!(row.step, FontStep::Registered, "{row:?}");
+    assert!(row.physical.contains("LiberationSans"), "{row:?}");
+    assert_eq!(ys.len(), 3, "three lines with ink: {ys:?}");
+    assert!(
+        ys.windows(2).all(|w| w[0] - w[1] > 14.0),
+        "the bullet keeps Segoe Print's line: {ys:?}"
+    );
+}
+
+#[test]
 fn a_symbol_bulleted_line_keeps_symbols_part_above_the_baseline() {
     // #346, panel member 10: Word's bullets are U+F0B7 in Symbol, whose
     // hhea line is 1.2251 em. Over Arial 10 pt text a bullet line is 12.17:
@@ -813,6 +856,27 @@ fn an_alt_name_chain_lays_the_first_family_word_has() {
     assert!(
         (pitch - 14.63).abs() < 0.02 && (empty - 14.63).abs() < 0.02,
         "Ghost (altName Segoe UI, altName Open Sans) 11 pt steps Segoe UI's 14.63; got {pitch}, empty line {empty}"
+    );
+}
+
+#[test]
+fn an_alt_name_chain_ends_at_a_family_the_catalogue_paints() {
+    use super::font_table::parse_font_table_xml;
+    // Review of #357: Ghost names Arial, whose entry names Segoe UI. The
+    // catalogue paints Arial (as Word has it), so the chain ends there, as
+    // `resolve_walk` does: Ghost lays Arial's line, not Segoe UI's.
+    let table = parse_font_table_xml(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Ghost"><w:altName w:val="Arial"/></w:font><w:font w:name="Arial"><w:altName w:val="Segoe UI"/></w:font></w:fonts>"#,
+    );
+    let mut fonts = Fonts::new();
+    font::add_stand_in_faces(&mut fonts, &table, ["Ghost"]);
+    let ghost = fonts.classify_in("Ghost", false, false, &table);
+    let arial = fonts.classify_in("Arial", false, false, &table);
+    let ghost_line = fonts.get(ghost.0).single_line_pt(11.0);
+    let arial_line = fonts.get(arial.0).single_line_pt(11.0);
+    assert!(
+        (ghost_line - arial_line).abs() < 0.01,
+        "Ghost lays Arial's line {arial_line}, not Segoe UI's; got {ghost_line}"
     );
 }
 

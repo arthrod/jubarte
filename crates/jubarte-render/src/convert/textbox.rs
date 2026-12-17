@@ -972,9 +972,7 @@ fn txbx_paragraphs(
                     let marker_style = apply_list_level(dom, p, sheet, lvl, &run, &mut style);
                     // The label's text as its marker style paints it: a
                     // caps style capitals the label (#395).
-                    let mut mark = TextRun::new(label_text(&marker, &marker_style), marker_style);
-                    mark.list_marker = true;
-                    runs.insert(0, mark);
+                    runs.insert(0, label_run(&marker, &marker_style));
                 }
             }
             (runs, style)

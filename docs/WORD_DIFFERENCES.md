@@ -543,7 +543,12 @@ for `fill_control`, the clean edit output also retains the control.
   inserted equation from a coloured one.
 - **What we do.** `--revisions word` copies it: the equation keeps only the
   underline its own run asks for (`omml_uniform_inner_insertions_lay_out_the_whole_equation`,
-  `an_inserted_equation_is_inked_without_an_underline`). The
+  `an_inserted_equation_is_inked_without_an_underline`). That holds for an
+  equation painted run by run too, a partly inserted one or one that holds
+  a comment: Word's PDF leaves those inserted glyphs, the n-ary character
+  and its limits included, without an underline (Word 16 probe for the
+  #389 review; `omml_partly_unmarked_equation_stays_per_run`,
+  `omml_an_inserted_equation_off_the_box_path_takes_no_underline_in_word_mode`). The
   `conventional` and `custom` styles underline an inserted equation as
   they underline inserted prose
   (`omml_an_inserted_equation_keeps_its_underline_outside_word_mode`).

@@ -636,3 +636,25 @@ fn a_note_that_fits_keeps_its_reference_on_the_same_page() {
         text(&pages[1])
     );
 }
+
+#[test]
+fn an_id_less_continuation_separator_keeps_its_own_paragraphs() {
+    // Review of #376: a separator note without a w:id is read as the
+    // part's separator; a continuation separator without one is read the
+    // same way, not dropped for Word's default rule.
+    let xml = format!(
+        r#"<w:footnotes xmlns:w="{uri}"><w:footnote w:type="separator"><w:p><w:r><w:t>SepMark</w:t></w:r></w:p></w:footnote><w:footnote w:type="continuationSeparator"><w:p><w:r><w:t>ContMark</w:t></w:r></w:p></w:footnote></w:footnotes>"#,
+        uri = W::URI
+    );
+    let parts = load_footnote_parts(&package(&xml), "word/document.xml", &sheet());
+    let text = |paras: &[FootnotePara]| -> String {
+        paras
+            .iter()
+            .flat_map(|p| p.runs.iter())
+            .map(|r| r.text.as_str())
+            .collect()
+    };
+    assert_eq!(text(&parts.separator), "SepMark");
+    assert_eq!(text(&parts.continuation), "ContMark");
+    assert!(parts.notes.is_empty());
+}

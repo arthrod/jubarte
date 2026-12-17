@@ -18071,6 +18071,28 @@ fn list_level_caps_on_capitalises_the_label_under_a_plain_style() {
 }
 
 #[test]
+fn list_level_small_caps_paints_the_label_in_capitals() {
+    // Review of #399: a level's own w:rPr/w:smallCaps draws its label in
+    // small capitals, as Word draws small-caps run text: "SCHEDULE 1",
+    // not the typed "Schedule 1".
+    let pdf = docx_to_pdf(&numbering_docx_with_styles(
+        SCHEDULE_HEADING_BODY,
+        Some(&schedule_numbering("<w:rPr><w:smallCaps/></w:rPr>")),
+        Some(&caps_style_xml(false)),
+    ))
+    .expect("convert small-caps list label");
+    let painted = pdf_winansi_text(&pdf);
+    assert!(
+        painted.contains("SCHEDULE 1"),
+        "the small-caps label paints in capitals; painted={painted}"
+    );
+    assert!(
+        !painted.contains("Schedule 1"),
+        "the label must not keep its typed case; painted={painted}"
+    );
+}
+
+#[test]
 fn official_image_out_of_folder_overlays_deepl_textbox() {
     // Banner PNG is logo-only (2500×190). Word Quartz paints the sibling
     // VML "Subscribe to DeepL Pro" as overlay at ~188×16pt. Flowing that
@@ -21162,6 +21184,159 @@ fn a_left_framed_footer_takes_no_height_in_the_part() {
         Some(0),
         "the body keeps the line that reaches the bottom margin; {} pages",
         pdf_page_count(&pdf)
+    );
+}
+
+/// A left text frame in a footer (no xAlign, hAnchor="margin",
+/// vAnchor="text") at `x`/`y` twips, its PAGE number at `half_points`.
+fn left_frame_at(x: u32, y: u32, half_points: u32, text: &str) -> String {
+    format!(
+        "<w:p><w:pPr><w:framePr w:wrap=\"none\" w:vAnchor=\"text\" w:hAnchor=\"margin\" \
+           w:x=\"{x}\" w:y=\"{y}\"/></w:pPr>\
+         <w:r><w:rPr><w:sz w:val=\"{half_points}\"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"
+    )
+}
+
+/// A footer document: `inner` in the default footer, one body line.
+fn left_frame_doc(inner: &str) -> Vec<u8> {
+    hf_docx(
+        &left_frame_body(1),
+        &[("rIdF1", "footer", "footer1.xml")],
+        &[("word/footer1.xml", left_frame_footer(inner))],
+    )
+}
+
+#[test]
+fn a_left_frame_with_a_positive_y_stands_below_its_anchor_line() {
+    // PR #383 review: `w:y` is down from the anchor's text top, and PDF y
+    // grows up. A frame 20pt down (y=400) in the anchor's own size has its
+    // baseline 20pt under the anchor's; we painted it 20pt above.
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 400, 22, "Q")
+    )))
+    .expect("convert");
+    let (_, yq) = pdf_glyph_text_xy(&pdf, "Q").expect("the frame paints");
+    let (_, yt) = pdf_glyph_text_xy(&pdf, "Footer text").expect("the anchor paints");
+    assert!(
+        (yt - 20.0 - yq).abs() < 0.5,
+        "the frame's baseline is 20pt under the anchor's; frame {yq}, anchor {yt}"
+    );
+}
+
+#[test]
+fn a_larger_left_frame_hangs_from_its_anchors_text_top() {
+    // PR #383 review: at y=0 the frame's top is the anchor's text top, so
+    // a 22pt frame on an 11pt line has its baseline lower than the line's
+    // by the difference of their ascents, not higher.
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 44, "Q")
+    )))
+    .expect("convert");
+    let (_, yq) = pdf_glyph_text_xy(&pdf, "Q").expect("the frame paints");
+    let (_, yt) = pdf_glyph_text_xy(&pdf, "Footer text").expect("the anchor paints");
+    assert!(
+        yq < yt - 5.0,
+        "the 22pt frame's baseline is under the 11pt line's; frame {yq}, anchor {yt}"
+    );
+}
+
+#[test]
+fn two_left_frames_on_one_line_keep_their_own_origins() {
+    // PR #383 review: two frame paragraphs before one anchor each stand at
+    // their own `w:x` (0 and 400 twips: 72pt and 92pt); we laid the second
+    // on from the end of the first.
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 22, "AAAAAAAAAA"),
+        left_frame_at(400, 0, 22, "Z")
+    )))
+    .expect("convert");
+    let (xa, _) = pdf_glyph_text_xy(&pdf, "AAAAAAAAAA").expect("the first frame paints");
+    let (xz, _) = pdf_glyph_text_xy(&pdf, "Z").expect("the second frame paints");
+    assert!(
+        (xa - 72.0).abs() < 0.5,
+        "the first frame at the margin; x={xa}"
+    );
+    assert!(
+        (xz - 92.0).abs() < 0.5,
+        "the second frame at the margin plus 20pt; x={xz}"
+    );
+}
+
+#[test]
+fn a_large_left_frame_adds_no_height_to_its_footer_line() {
+    // PR #383 review: the frame takes no height in the part, so a 48pt
+    // frame on the footer's 11pt line leaves the line where the line stands
+    // without it.
+    let plain = docx_to_pdf(&left_frame_doc(LEFT_FRAME_ANCHOR)).expect("convert plain");
+    let framed = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 96, "Q")
+    )))
+    .expect("convert framed");
+    let (_, y0) = pdf_glyph_text_xy(&plain, "Footer text").expect("plain line");
+    let (_, y1) = pdf_glyph_text_xy(&framed, "Footer text").expect("framed line");
+    assert!(
+        (y0 - y1).abs() < 0.2,
+        "the footer's line keeps its place beside a 48pt frame; {y0} vs {y1}"
+    );
+}
+
+#[test]
+fn a_wide_left_frame_does_not_wrap_its_anchor_line() {
+    // PR #383 review: the frame is not text of the anchor's line, so a
+    // frame as wide as the line does not push the anchor onto a second
+    // line.
+    let wide = "W".repeat(50);
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 22, &wide)
+    )))
+    .expect("convert");
+    let plain = docx_to_pdf(&left_frame_doc(LEFT_FRAME_ANCHOR)).expect("convert plain");
+    let (_, y0) = pdf_glyph_text_xy(&plain, "Footer text").expect("plain line");
+    let (_, y1) = pdf_glyph_text_xy(&pdf, "Footer text").expect("framed line");
+    assert!(
+        (y0 - y1).abs() < 0.2,
+        "the anchor's line stays one line; {y0} vs {y1}"
+    );
+}
+
+#[test]
+fn a_left_frame_before_a_header_table_reserves_no_line_above_it() {
+    // PR #383 review: a left frame floats, so a header table after it
+    // starts where it starts without the frame paragraph.
+    let table = "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>\
+         <w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>\
+           <w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+    let doc = |inner: &str| {
+        let header = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             {inner}<w:p/></w:hdr>"
+        );
+        let body = "<w:p><w:r><w:t>Body</w:t></w:r></w:p>\
+             <w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdH1\"/>\
+               <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+               <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+                 w:header=\"720\" w:footer=\"720\"/></w:sectPr>";
+        docx_to_pdf(&hf_docx(
+            body,
+            &[("rIdH1", "header", "header1.xml")],
+            &[("word/header1.xml", header)],
+        ))
+        .expect("convert header")
+    };
+    let plain = doc(table);
+    let framed = doc(&format!("{}{table}", left_frame_at(0, 0, 22, "Q")));
+    let (_, y0) = pdf_glyph_text_xy(&plain, "Cell").expect("plain cell");
+    let (_, y1) = pdf_glyph_text_xy(&framed, "Cell").expect("framed cell");
+    assert!(
+        (y0 - y1).abs() < 0.2,
+        "the table starts where it starts without the frame; {y0} vs {y1}"
     );
 }
 

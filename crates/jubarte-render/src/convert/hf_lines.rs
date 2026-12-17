@@ -278,6 +278,25 @@ pub(super) fn collect_hf_runs(
     runs
 }
 
+/// A header/footer paragraph that is a left frame ([`hf_left_frame`]),
+/// one that a right or centre margin ptab does not stretch to the margins:
+/// it floats, and is no text and no line of the part's own (#380).
+pub(super) fn hf_para_is_left_frame(dom: &Dom, para: NodeId) -> bool {
+    let spans_margins = dom
+        .descendants(para, Some(&W::name("ptab")))
+        .into_iter()
+        .any(|n| {
+            attr_any(dom, n, "relativeTo") == Some("margin")
+                && matches!(attr_any(dom, n, "alignment"), Some("right" | "center"))
+        });
+    !spans_margins
+        && dom
+            .element(para, &W::p_pr())
+            .and_then(|ppr| first_named(dom, ppr, "framePr"))
+            .and_then(|fp| hf_left_frame(dom, fp))
+            .is_some()
+}
+
 /// A header/footer frame that floats at the left: no `xAlign`, or
 /// `xAlign="left"`, anchored to the text (`vAnchor="text"`) at the
 /// margin or the page (`hAnchor="margin"|"page"`). Word draws it on the
@@ -307,6 +326,7 @@ pub(super) fn hf_left_frame(dom: &Dom, fp: NodeId) -> Option<FrameLeft> {
         x: twips("x"),
         from_page,
         y: twips("y"),
+        frame: fp.0,
     })
 }
 
@@ -533,6 +553,18 @@ pub(super) fn hf_styled_lines(
 ) -> Vec<(Vec<TextRun>, f32)> {
     let mut out = Vec::new();
     for (line, gap) in hf_paragraph_lines(runs) {
+        // A left frame floats beside the line: it takes none of its width
+        // (PR #383 review) and stands on its first line.
+        let flow = in_flow(&line);
+        let frames: Vec<TextRun> = if flow.len() < line.len() {
+            line.iter()
+                .filter(|r| r.frame_left.is_some())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let flow = flow.into_owned();
         let (first, room) =
             line.iter()
                 .find_map(|r| r.hf_para.as_deref())
@@ -540,23 +572,27 @@ pub(super) fn hf_styled_lines(
                     let rest = width - p.indent_left - p.indent_right;
                     (rest - p.indent_first, rest)
                 });
-        let pieces = if line.iter().any(|r| r.text.contains('\t')) {
-            let cut = hf_tab_line_breaks(fonts, &line, width);
+        let pieces = if flow.iter().any(|r| r.text.contains('\t')) {
+            let cut = hf_tab_line_breaks(fonts, &flow, width);
             let cut = if cut.is_empty() {
-                vec![line.clone()]
+                vec![flow.clone()]
             } else {
                 cut
             };
             hf_wrap_tab_pieces(fonts, cut, width)
         } else {
-            wrap_runs(fonts, &line, first, room, false)
+            wrap_runs(fonts, &flow, first, room, false)
         };
         if pieces.len() < 2 {
             out.push((line, gap));
             continue;
         }
         let last = pieces.len() - 1;
+        let mut frames = Some(frames);
         out.extend(pieces.into_iter().enumerate().map(|(i, mut piece)| {
+            if let Some(frames) = frames.take() {
+                piece.extend(frames);
+            }
             if i > 0 {
                 // The paragraph's inline picture stands on its first line;
                 // a wrapped line is one text line tall (ecd9fba7's "19/03"
@@ -1148,10 +1184,26 @@ fn collect_hf_rev_runs(
     }
 }
 
+/// The runs of a header/footer line that take room on it: a left frame
+/// floats beside the line and sizes none of it (#380, PR #383 review). A
+/// line of nothing but frames keeps them.
+pub(super) fn in_flow(line: &[TextRun]) -> std::borrow::Cow<'_, [TextRun]> {
+    if line.iter().all(|r| r.frame_left.is_none()) || line.iter().all(|r| r.frame_left.is_some()) {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    std::borrow::Cow::Owned(
+        line.iter()
+            .filter(|r| r.frame_left.is_none())
+            .cloned()
+            .collect(),
+    )
+}
+
 /// Point size of a header/footer line: its tallest text run, else its
 /// break mark's (00049f27's 10pt footer lines are 11.5pt apart, not an
 /// 11pt floor's 12.65).
 pub(super) fn chrome_size(runs: &[TextRun]) -> f32 {
+    let runs = &*in_flow(runs);
     // Whitespace-only runs (000f8dcd's 18pt tab runs) do not size a line,
     // as in the body.
     let inked = runs
@@ -1298,6 +1350,7 @@ fn table_rows_height(fonts: &Fonts, block: &Block, avail: f32) -> f32 {
 /// `(ascent, line box)` of one header/footer line from its own largest
 /// run: a 19pt title line is taller than the 11pt line above it.
 pub(super) fn chrome_line_metrics(fonts: &Fonts, line: &[TextRun]) -> (f32, f32) {
+    let line = &*in_flow(line);
     let size = chrome_size(line);
     let fid = line
         .iter()

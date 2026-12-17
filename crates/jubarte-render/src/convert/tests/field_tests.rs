@@ -530,6 +530,41 @@ fn omml_an_inserted_equation_keeps_its_underline_outside_word_mode() {
 }
 
 #[test]
+fn omml_an_inserted_equation_off_the_box_path_takes_no_underline_in_word_mode() {
+    // PR #389 review: a comment range inside the equation keeps it off
+    // the box path, so its n-ary character and its text are runs of their
+    // own; Word mode still leaves the insertion's underline off them.
+    let _font = stix_math();
+    let body = r#"<w:p><w:ins w:id="1" w:author="Ann"><m:oMath><m:nary>
+<m:naryPr><m:chr m:val="∑"/></m:naryPr>
+<m:sub><m:r><m:t>k</m:t></m:r></m:sub>
+<m:sup/>
+<m:e><w:commentRangeStart w:id="9"/><m:r><m:t>x</m:t></m:r><w:commentRangeEnd w:id="9"/></m:e>
+</m:nary></m:oMath></w:ins></w:p>"#;
+    let word = word_math_runs(body);
+    let marked: Vec<_> = word.iter().filter(|r| r.rev).collect();
+    assert!(
+        marked.len() == 3
+            && marked.iter().all(|r| r.math.is_none())
+            && marked.iter().any(|r| r.text.contains('∑')),
+        "the equation is painted run by run: {:?}",
+        word.iter().map(|r| r.text.as_str()).collect::<Vec<_>>()
+    );
+    for run in &marked {
+        assert!(
+            !run.style.underline && !run.style.underline_double && !run.style.underline_wave,
+            "Word mode keeps an inserted equation's run without an underline: {:?}",
+            run.text
+        );
+    }
+    let runs = math_runs(body);
+    assert!(
+        runs.iter().filter(|r| r.rev).all(|r| r.style.underline),
+        "the default style underlines it as inserted prose"
+    );
+}
+
+#[test]
 fn omml_deleted_control_and_operand_revisions_share_one_box() {
     let _font = stix_math();
     let runs = word_math_runs(
@@ -557,14 +592,18 @@ fn omml_deleted_control_and_operand_revisions_share_one_box() {
 
 #[test]
 fn omml_partly_unmarked_equation_stays_per_run() {
-    let runs = word_math_runs(
-        r#"<w:p><m:oMath><m:r><w:ins w:id="1" w:author="Ann"><m:t>a</m:t></w:ins></m:r>
-<m:r><m:t>b</m:t></m:r></m:oMath></w:p>"#,
-    );
+    // Word inks the inserted "a" of a partly inserted equation in the
+    // author's colour without an underline (Word 16 PDF, PR #389 review
+    // probe); the default style underlines it as inserted prose.
+    let body = r#"<w:p><m:oMath><m:r><w:ins w:id="1" w:author="Ann"><m:t>a</m:t></w:ins></m:r>
+<m:r><m:t>b</m:t></m:r></m:oMath></w:p>"#;
+    let runs = word_math_runs(body);
     assert_eq!(runs.len(), 2);
     assert!(runs.iter().all(|r| r.math.is_none()));
-    assert!(runs[0].rev && runs[0].style.underline);
+    assert!(runs[0].rev && !runs[0].style.underline);
     assert!(!runs[1].rev && !runs[1].style.underline);
+    let conventional = math_runs(body);
+    assert!(conventional[0].rev && conventional[0].style.underline);
 }
 
 #[test]
@@ -577,7 +616,9 @@ fn omml_inserted_and_deleted_glyphs_stay_per_run() {
     );
     assert_eq!(runs.len(), 2);
     assert!(runs.iter().all(|r| r.math.is_none()));
-    assert!(runs[0].style.underline && !runs[0].style.strike);
+    // Word mode: the inserted glyph takes the author's colour only, the
+    // deleted one keeps its strike.
+    assert!(runs[0].rev && !runs[0].style.underline && !runs[0].style.strike);
     assert!(runs[1].style.strike && !runs[1].style.underline);
 }
 
@@ -668,6 +709,25 @@ fn a_tracked_change_inside_a_math_box_keeps_its_marks() {
     let runs =
         math_runs(r#"<w:p><m:oMath><m:d><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d></m:oMath></w:p>"#);
     assert!(runs.iter().any(|r| r.math.is_some()), "plain box");
+}
+
+#[test]
+fn a_math_run_property_takes_no_mark_of_its_own_in_a_box() {
+    // Review of #377: m:rPr paints no glyph, so it must not add the
+    // unmarked value around a box whose only text is inserted; the
+    // delimiter stays one revised box, as it does without the m:rPr.
+    for rpr in ["", r#"<m:rPr><m:sty m:val="p"/></m:rPr>"#] {
+        let runs = math_runs(&format!(
+            r#"<w:p><m:oMath><m:d><m:e><m:r>{rpr}<w:ins w:id="1" w:author="Ann"><m:t>x</m:t></w:ins></m:r></m:e></m:d></m:oMath></w:p>"#
+        ));
+        assert!(
+            runs.iter().all(|r| r.math.is_some()),
+            "m:rPr {rpr:?}: the inserted delimiter is one box: {:?}",
+            runs.iter()
+                .map(|r| (&r.text, r.math.is_some()))
+                .collect::<Vec<_>>()
+        );
+    }
 }
 
 #[test]

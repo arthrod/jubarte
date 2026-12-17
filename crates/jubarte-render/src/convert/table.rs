@@ -396,9 +396,7 @@ pub(super) fn table_block(
                 if let Some(style) = mark_style {
                     // The label's text as its marker style paints it: a
                     // caps style capitals the label (#395).
-                    let mut run = TextRun::new(label_text(&mark, &style), style);
-                    run.list_marker = true;
-                    runs.insert(0, run);
+                    runs.insert(0, label_run(&mark, &style));
                     revise_list_label(
                         &mut runs,
                         label_rev(dom, child, sheet, &num_id, ilvl),

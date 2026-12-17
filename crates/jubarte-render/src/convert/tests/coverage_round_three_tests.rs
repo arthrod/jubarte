@@ -7790,3 +7790,26 @@ mod coverage_frame_and_chrome_boundary_tests {
         }
     }
 }
+
+#[test]
+fn a_clearing_break_keeps_its_kind_beside_a_page_or_column_break_in_its_run() {
+    // Only a text-wrapping break becomes the "\n" that carries `w:clear`;
+    // a page or column break in the same run is a mark of its own and
+    // does not make the clearing break ambiguous (review of #400).
+    for other in ["page", "column"] {
+        let got = runs(&format!(
+            r#"<w:r><w:t>A</w:t><w:br w:clear="all"/><w:br w:type="{other}"/><w:t>B</w:t></w:r>"#
+        ));
+        assert!(
+            got.iter().any(|r| r.clear == ClearKind::All),
+            "the clearing break beside a {other} break keeps its kind: {:?}",
+            got.iter().map(|r| r.clear).collect::<Vec<_>>()
+        );
+    }
+    // Two text-wrapping breaks in one run still cannot be told apart.
+    let got = runs(r#"<w:r><w:t>A</w:t><w:br w:clear="all"/><w:br/><w:t>B</w:t></w:r>"#);
+    assert!(
+        got.iter().all(|r| r.clear == ClearKind::None),
+        "two wrapping breaks in one run keep no kind"
+    );
+}
