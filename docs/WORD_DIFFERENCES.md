@@ -535,6 +535,21 @@ for `fill_control`, the clean edit output also retains the control.
 - **Which is better.** Word's, in each case. These are Word's layout rules,
   not mistakes.
 
+### 18. An inserted equation without an underline (PDF, #384)
+
+- **What happens.** Word inks an inserted equation in its author's colour
+  and draws no underline under it, while the inserted prose around it is
+  underlined (the math phantom panel's PDF). A reader cannot tell an
+  inserted equation from a coloured one.
+- **What we do.** `--revisions word` copies it: the equation keeps only the
+  underline its own run asks for (`omml_uniform_inner_insertions_lay_out_the_whole_equation`,
+  `an_inserted_equation_is_inked_without_an_underline`). The
+  `conventional` and `custom` styles underline an inserted equation as
+  they underline inserted prose
+  (`omml_an_inserted_equation_keeps_its_underline_outside_word_mode`).
+- **Which is better.** Ours: the underline says the equation was inserted
+  in every colour scheme. Word mode keeps Word's look for parity.
+
 ## Accept All / Reject All: where Word's result is worse (not copied yet)
 
 `jubarte accept` / `jubarte reject` (and per-change accept/reject) follow

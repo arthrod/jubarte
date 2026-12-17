@@ -4447,8 +4447,8 @@ pub(crate) fn add_script_fallback(embedded: &mut EmbeddedFonts, key: &str, famil
 /// where the Cambria slot's serif stand-in has none and paints no n-ary
 /// union (#387). A Cambria Math the machine, the document or Office's
 /// cloud cache lent is kept when the writer can embed it (TrueType
-/// outlines) and it has a MATH table; one that cannot serve gives way.
-/// Without embedded fonts, a slim build, nothing is added.
+/// outlines) and it has a MATH table; one that cannot serve gives way,
+/// face by face. Without embedded fonts, a slim build, nothing is added.
 pub(crate) fn add_math_fallback(embedded: &mut EmbeddedFonts) {
     #[cfg(any(feature = "embedded-fonts", test))]
     {
@@ -4465,16 +4465,13 @@ pub(crate) fn add_math_fallback(embedded: &mut EmbeddedFonts) {
                 .entry((FAMILY.to_string(), bold, italic))
                 .or_insert(bytes);
         }
-        if !embedded
-            .iter()
-            .any(|((family, _, _), bytes)| family == FAMILY && serves(bytes))
-        {
-            embedded.retain(|(family, _, _), _| family != FAMILY);
-            embedded.insert(
-                (FAMILY.to_string(), false, false),
-                Arc::from(embedded_fonts::JUBARTE_MATH),
-            );
-        }
+        // Each face is judged on its own: a usable bold beside a CFF
+        // regular keeps the bold, and the regular, where equations
+        // paint, gives way to the stand-in.
+        embedded.retain(|(family, _, _), bytes| family != FAMILY || serves(bytes));
+        embedded
+            .entry((FAMILY.to_string(), false, false))
+            .or_insert_with(|| Arc::from(embedded_fonts::JUBARTE_MATH));
     }
     #[cfg(not(any(feature = "embedded-fonts", test)))]
     let _ = embedded;

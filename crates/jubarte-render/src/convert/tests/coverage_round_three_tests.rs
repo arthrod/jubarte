@@ -3187,6 +3187,7 @@ mod coverage_round_four_tests {
                 w: 10.0,
                 thickness: 0.4,
             }],
+            struts: vec![],
         });
         lay.paint_stretched(&[prose, frac], 72.0, 700.0, 2.0);
         let glyphs: Vec<(&str, f32, f32)> = lay.pages[0]
@@ -3259,6 +3260,7 @@ mod coverage_round_four_tests {
                     },
                 ],
                 rules: vec![],
+                struts: vec![],
             });
             lay.paint_run(&run, 72.0, 700.0);
             let ink: Vec<[f32; 3]> = lay.pages[0]
@@ -3307,6 +3309,7 @@ mod coverage_round_four_tests {
             descent: 12.0,
             glyphs: vec![],
             rules: vec![],
+            struts: vec![],
         });
         let mut style = Defaults::word().para;
         style.before = 0.0;

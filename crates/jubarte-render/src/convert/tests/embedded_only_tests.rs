@@ -1203,3 +1203,34 @@ fn an_unusable_cambria_math_gives_way_to_the_stand_in() {
         );
     }
 }
+
+/// A family with one usable face and one unusable one: the unusable one
+/// goes, the usable one stays, and the regular slot the equation paints in
+/// is served (a usable bold beside a CFF regular left the regular to the
+/// Cambria slot's stand-in, which has no MATH table).
+#[test]
+fn a_mixed_cambria_math_keeps_its_usable_face_and_serves_the_regular() {
+    let stand_in: &[u8] = include_bytes!("../../../assets/fonts/JubarteMath-Regular.ttf");
+    let cff: &[u8] = include_bytes!("../../../../../tests/fixtures/fonts/STIXTwoMath.otf");
+    let mut embedded = font::EmbeddedFonts::new();
+    embedded.insert(
+        ("cambria math".to_string(), false, false),
+        std::sync::Arc::from(cff),
+    );
+    embedded.insert(
+        ("cambria math".to_string(), true, false),
+        std::sync::Arc::from(stand_in),
+    );
+    font::add_math_fallback(&mut embedded);
+    assert_eq!(embedded.len(), 2, "{:?}", embedded.keys());
+    assert_eq!(
+        &embedded[&("cambria math".to_string(), true, false)][..],
+        stand_in,
+        "the usable bold stays"
+    );
+    assert_eq!(
+        &embedded[&("cambria math".to_string(), false, false)][..],
+        stand_in,
+        "the CFF regular gives way to the stand-in"
+    );
+}

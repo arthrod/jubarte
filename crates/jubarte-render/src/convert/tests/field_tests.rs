@@ -507,6 +507,29 @@ fn omml_uniform_inner_insertions_lay_out_the_whole_equation() {
 }
 
 #[test]
+fn omml_an_inserted_equation_keeps_its_underline_outside_word_mode() {
+    // Leaving the insertion's underline off an equation is Word's quirk
+    // (docs/WORD_DIFFERENCES.md): the default style marks an inserted
+    // equation as it marks inserted prose, underlined.
+    let _font = stix_math();
+    let body = r#"<w:p><m:oMathPara><m:oMath>
+<m:r><w:ins w:id="1" w:author="Ann"><m:t>a</m:t></w:ins></m:r>
+<m:r><w:ins w:id="2" w:author="Ann"><m:t>+b</m:t></w:ins></m:r>
+</m:oMath></m:oMathPara></w:p>"#;
+    let runs = math_runs(body);
+    assert_eq!(runs.len(), 1, "all inserted glyphs share one math box");
+    assert!(
+        runs[0].math.is_some() && runs[0].rev && runs[0].style.underline,
+        "the default style underlines an inserted equation"
+    );
+    let word = word_math_runs(body);
+    assert!(
+        !word[0].style.underline,
+        "Word mode keeps the equation without an underline"
+    );
+}
+
+#[test]
 fn omml_deleted_control_and_operand_revisions_share_one_box() {
     let _font = stix_math();
     let runs = word_math_runs(

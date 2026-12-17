@@ -1564,7 +1564,9 @@ fn emit_math_box_line(
     // Word never underlines an equation: an inserted one is inked in the
     // author's colour and nothing else, while the inserted prose around
     // it is underlined. The author's own underline, if the run asks for
-    // one, stays.
+    // one, stays. Only Word mode copies that: the other styles mark an
+    // inserted equation as they mark inserted prose
+    // (docs/WORD_DIFFERENCES.md).
     let plain_rule = (
         style.underline,
         style.underline_double,
@@ -1573,7 +1575,9 @@ fn emit_math_box_line(
     if mark != RevMark::None {
         apply_rev(&mut style, mark, ctx.authors.color(author));
     }
-    if matches!(mark, RevMark::Ins | RevMark::MoveTo) {
+    if matches!(mark, RevMark::Ins | RevMark::MoveTo)
+        && matches!(REVISIONS.with(std::cell::Cell::get), RevisionStyle::Word)
+    {
         style.underline = plain_rule.0;
         style.underline_double = plain_rule.1;
         style.underline_wave = plain_rule.2;

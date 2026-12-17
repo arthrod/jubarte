@@ -35,6 +35,17 @@ pub(crate) struct MathRule {
     pub thickness: f32,
 }
 
+/// The space a hidden phantom keeps: [`fit`] measures it as it measures
+/// ink, and nothing paints it. `top` and `bottom` are up from the
+/// baseline.
+#[derive(Debug, Clone)]
+pub(crate) struct MathStrut {
+    pub x: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub w: f32,
+}
+
 /// A laid-out equation: width, ascent, descent, glyphs, and rules.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MathBox {
@@ -43,6 +54,9 @@ pub(crate) struct MathBox {
     pub descent: f32,
     pub glyphs: Vec<MathGlyph>,
     pub rules: Vec<MathRule>,
+    /// Hidden phantoms' extents, carried up so a box around one stands
+    /// as tall as with its content shown.
+    pub struts: Vec<MathStrut>,
 }
 
 /// Lay out `node` (`m:oMath`, or one `m:f` / `m:rad` / `m:d`).
@@ -179,7 +193,7 @@ fn row_children(
                 pieces.push(RowPiece {
                     kind: match class {
                         Some(class) => PieceKind::Op(class),
-                        None => PieceKind::Text,
+                        None => PieceKind::Text(Brackets::of(&part)),
                     },
                     box_: text_run_mapped(font, &part, &part_mapped, covered, size),
                 });
@@ -191,7 +205,7 @@ fn row_children(
         let kind = if is(dom, child, "d") {
             PieceKind::Fence
         } else {
-            PieceKind::Text
+            PieceKind::Text(Brackets::default())
         };
         pieces.push(RowPiece { kind, box_ });
     }
@@ -206,11 +220,38 @@ enum OpClass {
     Rel,
 }
 
+/// The brackets typed as text at a run piece's edges: "(" at its end
+/// opens a group, ")" at its start closes one.
+#[derive(Clone, Copy, Default)]
+struct Brackets {
+    /// The text ends with an opening bracket: an operator after it is
+    /// unary ("(-x)").
+    opens: bool,
+    /// The text starts with a closing bracket: an operator before it has
+    /// no operand on its right ("(a+)").
+    closes: bool,
+}
+
+impl Brackets {
+    fn of(text: &str) -> Self {
+        Self {
+            opens: text
+                .chars()
+                .next_back()
+                .is_some_and(|c| matches!(c, '(' | '[' | '{' | '\u{27E8}' | '\u{2308}' | '\u{230A}')),
+            closes: text
+                .chars()
+                .next()
+                .is_some_and(|c| matches!(c, ')' | ']' | '}' | '\u{27E9}' | '\u{2309}' | '\u{230B}')),
+        }
+    }
+}
+
 /// What a row holds, in order.
 #[derive(Clone, Copy)]
 enum PieceKind {
     /// An operand: a run's text, or a child that is not a fence.
-    Text,
+    Text(Brackets),
     /// An operator character.
     Op(OpClass),
     /// A delimiter: a fence group.
@@ -270,21 +311,27 @@ fn split_operators(text: &str) -> Vec<(Option<OpClass>, String)> {
     out
 }
 
-/// An operand is text or a delimited group: Word spaces "(a)+b" as it
-/// spaces "a+b". An operator that opens a row, or follows another
-/// operator, is unary.
-fn is_operand(piece: &RowPiece) -> bool {
-    matches!(piece.kind, PieceKind::Text | PieceKind::Fence)
-}
-
-/// Whether the piece before an operator is an operand.
+/// Whether the piece before an operator is an operand. An operand is
+/// text or a delimited group: Word spaces "(a)+b" as it spaces "a+b". An
+/// operator that opens a row, or follows another operator or an opening
+/// bracket, is unary.
 fn prev_is_operand(pieces: &[RowPiece], i: usize) -> bool {
-    i > 0 && is_operand(&pieces[i - 1])
+    i > 0
+        && match pieces[i - 1].kind {
+            PieceKind::Text(brackets) => !brackets.opens,
+            PieceKind::Fence => true,
+            PieceKind::Op(_) => false,
+        }
 }
 
-/// Whether the piece after an operator is an operand.
+/// Whether the piece after an operator is an operand: not a closing
+/// bracket.
 fn next_is_operand(pieces: &[RowPiece], i: usize) -> bool {
-    i + 1 < pieces.len() && is_operand(&pieces[i + 1])
+    pieces.get(i + 1).is_some_and(|piece| match piece.kind {
+        PieceKind::Text(brackets) => !brackets.closes,
+        PieceKind::Fence => true,
+        PieceKind::Op(_) => false,
+    })
 }
 
 /// Lay a row out: its pieces side by side, with the space Word puts
@@ -350,8 +397,14 @@ fn append(out: &mut MathBox, mut part: MathBox, x: f32, y: f32) {
         r.x += x;
         r.y_top += y;
     }
+    for s in &mut part.struts {
+        s.x += x;
+        s.top += y;
+        s.bottom += y;
+    }
     out.glyphs.append(&mut part.glyphs);
     out.rules.append(&mut part.rules);
+    out.struts.append(&mut part.struts);
 }
 
 fn fraction(
@@ -817,6 +870,10 @@ fn nary_box(
         ascent = ascent.max(glyph.y + font.scale(m.height(), face));
         descent = descent.max(font.scale(m.depth(), face) - glyph.y);
     }
+    for strut in &out.struts {
+        ascent = ascent.max(strut.top);
+        descent = descent.max(-strut.bottom);
+    }
     out.ascent = ascent;
     out.descent = descent;
     out
@@ -914,9 +971,11 @@ fn phantom(
     let mut out = child(dom, node, "e")
         .map(|n| layout(dom, n, font, size, display, depth))
         .unwrap_or_default();
-    if show_off(dom, pr) {
+    let hidden = show_off(dom, pr);
+    if hidden {
         out.glyphs.clear();
         out.rules.clear();
+        out.struts.clear();
     }
     if pr.is_some_and(|p| flag_on(dom, p, "zeroWid")) {
         out.width = 0.0;
@@ -926,6 +985,16 @@ fn phantom(
     }
     if pr.is_some_and(|p| flag_on(dom, p, "zeroDesc")) {
         out.descent = 0.0;
+    }
+    if hidden {
+        // Nothing paints, but the box around the phantom measures the
+        // space it keeps (a hidden numerator keeps the fraction's height).
+        out.struts.push(MathStrut {
+            x: 0.0,
+            top: out.ascent,
+            bottom: -out.descent,
+            w: out.width,
+        });
     }
     out
 }
@@ -1125,12 +1194,18 @@ fn fit(b: &mut MathBox, font: &MathFont) {
     for r in &b.rules {
         min_x = min_x.min(r.x);
     }
+    for s in &b.struts {
+        min_x = min_x.min(s.x);
+    }
     if min_x < 0.0 {
         for g in &mut b.glyphs {
             g.x -= min_x;
         }
         for r in &mut b.rules {
             r.x -= min_x;
+        }
+        for s in &mut b.struts {
+            s.x -= min_x;
         }
     }
     let mut asc = 0.0_f32;
@@ -1148,6 +1223,11 @@ fn fit(b: &mut MathBox, font: &MathFont) {
         asc = asc.max(r.y_top);
         desc = desc.max(-(r.y_top - r.thickness));
         right = right.max(r.x + r.w);
+    }
+    for s in &b.struts {
+        asc = asc.max(s.top);
+        desc = desc.max(-s.bottom);
+        right = right.max(s.x + s.w);
     }
     b.ascent = asc;
     b.descent = desc;
@@ -1750,6 +1830,75 @@ mod tests {
         assert!(
             (bb.x - (plus.x + advance(&font, plus)) - space).abs() < 0.05,
             "the operator after a fence is not binary: {b:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_leaves_an_operator_after_an_opening_bracket_unary() {
+        // A bracket typed as text opens a group as m:d does: the minus of
+        // "(-x)" is a sign, not a binary operator, whether the run holds
+        // the whole group or the bracket stands in a run of its own.
+        let font = stix();
+        for omml in [
+            "<m:r><m:t>(-x)</m:t></m:r>",
+            "<m:r><m:t>(</m:t></m:r><m:r><m:t>-</m:t></m:r><m:r><m:t>x)</m:t></m:r>",
+        ] {
+            let b = lay(&font, false, omml);
+            let (open, minus, x) = (operator(&b, '('), operator(&b, '-'), glyph(&b, 'x'));
+            assert!(
+                (minus.x - (open.x + advance(&font, open))).abs() < 0.05,
+                "a sign after an opening bracket takes no space before it: {b:?}"
+            );
+            assert!(
+                (x.x - (minus.x + advance(&font, minus))).abs() < 0.05,
+                "a sign after an opening bracket takes no space after it: {b:?}"
+            );
+        }
+        // An operator before a closing bracket has no operand after it.
+        let b = lay(&font, false, "<m:r><m:t>(a+)</m:t></m:r>");
+        let (plus, close) = (operator(&b, '+'), operator(&b, ')'));
+        assert!(
+            (close.x - (plus.x + advance(&font, plus))).abs() < 0.05,
+            "an operator before a closing bracket takes no space: {b:?}"
+        );
+        // A bracketed group typed as text is still an operand.
+        let b = lay(&font, false, "<m:r><m:t>(a)+b</m:t></m:r>");
+        let (plus, bb) = (operator(&b, '+'), glyph(&b, 'b'));
+        assert!(
+            (bb.x - (plus.x + advance(&font, plus)) - SIZE * 4.0 / 18.0).abs() < 0.05,
+            "the operator after a closed group is binary: {b:?}"
+        );
+    }
+
+    #[test]
+    fn math_layout_a_hidden_phantom_in_a_numerator_keeps_the_fraction_height() {
+        // A phantom that shows nothing keeps its content's ascent and
+        // descent: the fraction around it stands as tall as with the
+        // content shown (m:phant, m:show 0; ECMA-376 22.1.2.81).
+        let font = stix();
+        let make = |properties: &str| {
+            format!(
+                "<m:f><m:num><m:phant>{properties}<m:e><m:r><m:t>x</m:t></m:r></m:e></m:phant></m:num>\
+                 <m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>"
+            )
+        };
+        let visible = lay(&font, true, &make(""));
+        let hidden = lay(
+            &font,
+            true,
+            &make(r#"<m:phantPr><m:show m:val="0"/></m:phantPr>"#),
+        );
+        assert!(
+            (visible.ascent - hidden.ascent).abs() < 0.05,
+            "a hidden numerator keeps the fraction's ascent: visible {} hidden {}",
+            visible.ascent,
+            hidden.ascent
+        );
+        assert!(
+            (visible.width - hidden.width).abs() < 0.05,
+            "and its width: visible {} hidden {}",
+            visible.width,
+            hidden.width
         );
     }
 
