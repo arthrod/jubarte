@@ -54851,6 +54851,9 @@ const P413_RUN: &str = "<w:rPr><w:rFonts w:ascii=\"Arial Narrow\" w:hAnsi=\"Aria
 /// #413: a page break at the start of a paragraph keeps that paragraph's
 /// space before at the top of the new page, less the previous paragraph's
 /// space after.
+// The absolute baseline is the embedded Arial Narrow stand-in's: a build
+// without the bundled faces measures a machine face or another substitute.
+#[cfg(feature = "embedded-fonts")]
 #[test]
 fn a_page_break_at_the_start_of_a_deleted_heading_keeps_its_space_before_less_the_credit() {
     // Word (live, 2026-12-11): the page opens inside a Heading2 whose
@@ -55806,7 +55809,13 @@ fn a_change_bar_runs_through_the_space_before_with_summed_paragraph_spacing() {
     let bars = change_bars(&pdf);
     assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
     let (_, y, _, h) = bars[0];
-    assert!(y < 660.0, "the bar covers the revised line's box: {y}");
+    // Our foot, not Word's (655.2): the summed spaces put the revised
+    // line 10pt lower than Word's maximum does. Bounded, so a bar that
+    // runs on down the page fails.
+    assert!(
+        (y - 645.12).abs() < 0.5,
+        "the bar ends at the revised line's box, 10pt under Word's 655.2: {y}"
+    );
     assert!(
         (y + h - 694.56).abs() < 0.5,
         "the bar starts where the plain paragraph's own space after ends: {}",
@@ -55825,6 +55834,247 @@ fn an_unrevised_paragraph_draws_no_change_bar() {
         "no change bar: {:?}",
         change_bars(&pdf)
     );
+}
+
+// ---- #428 review: where a change bar's space-before top does not apply ----
+
+/// `n` paragraphs of one exact 20pt line each, no spacing.
+fn exact_fill(n: usize) -> String {
+    (0..n)
+        .map(|_| {
+            "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"400\" \
+             w:lineRule=\"exact\"/></w:pPr><w:r><w:t>Fill</w:t></w:r></w:p>"
+        })
+        .collect()
+}
+
+const LETTER_1IN: &str = "<w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" \
+     w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" \
+     w:gutter=\"0\"/>";
+
+/// A revised keepLines paragraph that does not fit under column one's 31
+/// lines moves to column two before it is laid. Its bar starts in column
+/// two, at its own text: the column-one y where the paragraph above ended
+/// is no top for it.
+#[test]
+fn a_change_bar_after_a_column_change_starts_in_the_new_column() {
+    let body = format!(
+        "{}<w:p><w:pPr><w:keepLines/><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>R1</w:t><w:br/><w:t>R2</w:t><w:br/>\
+         <w:t>R3</w:t></w:r></w:ins></w:p>\
+         <w:sectPr>{LETTER_1IN}<w:cols w:num=\"2\" w:space=\"720\"/></w:sectPr>",
+        exact_fill(31)
+    );
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert the columns");
+    let (_, r1) = pdf_glyph_text_xy(&pdf, "R1").expect("R1 paints");
+    assert!(r1 > 650.0, "the revised paragraph opens column two: {r1}");
+    let spans = pdf_page_bar_spans(&pdf);
+    assert_eq!(spans.len(), 1, "one page: {spans:?}");
+    assert_eq!(spans[0].len(), 1, "one bar: {spans:?}");
+    let (bottom, top) = spans[0][0];
+    assert!(
+        top > 715.0 && bottom > 650.0,
+        "the bar covers the paragraph's three lines at column two's top, \
+         not column one's foot: {bottom}..{top}"
+    );
+}
+
+/// A revised paragraph whose space before reaches the page foot and whose
+/// first line does not fit there goes to the next page whole: the page it
+/// leaves holds nothing of it, so no bar.
+#[test]
+fn a_change_bar_does_not_mark_a_space_before_the_paragraph_left_behind() {
+    let body = format!(
+        "{}<w:p><w:pPr><w:spacing w:before=\"480\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Moved</w:t></w:r></w:ins></w:p>\
+         <w:sectPr>{LETTER_1IN}</w:sectPr>",
+        exact_fill(31)
+    );
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert the overflow");
+    assert_eq!(
+        page_with_text(&pdf, "Moved"),
+        Some(1),
+        "the paragraph moves on"
+    );
+    let spans = pdf_page_bar_spans(&pdf);
+    assert!(spans[0].is_empty(), "page one keeps no bar: {spans:?}");
+    assert_eq!(spans[1].len(), 1, "page two bars the paragraph: {spans:?}");
+}
+
+/// A picture that leads its line deepens it after the paragraph is laid
+/// (the driver joins it): the next revised paragraph's bar starts under
+/// that line, not where the line ended before the picture moved it down.
+#[test]
+fn a_change_bar_starts_under_a_picture_that_deepened_the_line_above() {
+    // A VML picture is not spliced into the runs: the driver joins it to
+    // the paragraph's first line and moves the line down to its foot.
+    let pic = "<w:pict><v:shape style=\"width:60pt;height:60pt\">\
+         <v:imagedata r:id=\"rIdImg\"/></v:shape></w:pict>";
+    let body = format!(
+        "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:r>{pic}</w:r><w:r><w:t>Above</w:t></w:r></w:p>\
+         <w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+         <w:sectPr>{LETTER_1IN}</w:sectPr>"
+    );
+    let pdf = docx_to_pdf(&drawing_docx(&body)).expect("convert the picture line");
+    let (_, pic_y, _, _) = *pdf_image_boxes(&pdf).first().expect("the picture paints");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        y + h <= pic_y + 0.5,
+        "the bar starts at or under the picture's foot ({pic_y}): {}..{}",
+        y,
+        y + h
+    );
+}
+
+/// Text-box paragraphs, with their spacing in a revised one.
+fn box_with(paras: &str, off: f32) -> String {
+    let emu = |pt: f32| (pt * 12700.0) as i64;
+    format!(
+        "<w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" \
+           simplePos=\"0\" relativeHeight=\"1\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" \
+           allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/>\
+           <wp:positionH relativeFrom=\"margin\"><wp:align>center</wp:align></wp:positionH>\
+           <wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>{}</wp:posOffset></wp:positionV>\
+           <wp:extent cx=\"{}\" cy=\"{}\"/><wp:wrapNone/>\
+           <wp:docPr id=\"1\" name=\"Box 1\"/>\
+           <a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\">\
+             <wps:wsp xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\">\
+               <wps:spPr><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></wps:spPr>\
+               <wps:txbx><w:txbxContent>{paras}</w:txbxContent></wps:txbx>\
+               <wps:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"/></wps:wsp></a:graphicData></a:graphic>\
+         </wp:anchor></w:drawing>",
+        emu(off),
+        emu(300.0),
+        emu(120.0),
+    )
+}
+
+/// In a text box each paragraph lays its own space before: a revised box
+/// paragraph under one with 30pt after starts its bar at its own text,
+/// not at the paragraph above's text.
+#[test]
+fn a_text_box_paragraphs_change_bar_starts_at_its_own_space_before() {
+    let paras = "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"600\"/></w:pPr>\
+         <w:r><w:t>BoxPlain</w:t></w:r></w:p>\
+         <w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>BoxRevised</w:t></w:r></w:ins></w:p>";
+    let body = format!(
+        "<w:p><w:r><w:t>Host</w:t></w:r><w:r>{}</w:r></w:p><w:sectPr>{LETTER_1IN}</w:sectPr>",
+        box_with(paras, 0.0)
+    );
+    let pdf = docx_to_pdf(&drawing_docx(&body)).expect("convert the text box");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one bar: {bars:?}");
+    let (_, _, _, h) = bars[0];
+    assert!(
+        h < 20.0,
+        "the bar covers the revised box line, not the 30pt above it: {h}"
+    );
+}
+
+/// A text box laid after its host paragraph leaves the body's boundary
+/// alone: the revised body paragraph after the host starts its bar under
+/// the host, not at the box's last line.
+#[test]
+fn a_text_box_does_not_move_the_next_body_paragraphs_change_bar() {
+    let paras = "<w:p><w:r><w:t>BoxText</w:t></w:r></w:p>";
+    let body = format!(
+        "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:r><w:t>Host</w:t></w:r><w:r>{}</w:r></w:p>\
+         <w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+         <w:sectPr>{LETTER_1IN}</w:sectPr>",
+        box_with(paras, 300.0)
+    );
+    let pdf = docx_to_pdf(&drawing_docx(&body)).expect("convert the host and box");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one bar: {bars:?}");
+    let (_, _, _, h) = bars[0];
+    assert!(h < 20.0, "the bar covers the revised line alone: {h}");
+}
+
+/// The default revision style draws the change bars the Word-mode tests
+/// above lock, bar for bar: their geometry is no Word quirk, so the
+/// conventional mode keeps it (AGENTS.md: a Word-mode test has its
+/// default-mode companion).
+#[test]
+fn change_bars_in_the_default_mode_match_the_word_mode_ones() {
+    let ins = |text: &str, ppr: &str| {
+        format!(
+            "<w:p><w:pPr>{ppr}</w:pPr><w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>{text}</w:t></w:r></w:ins></w:p>"
+        )
+    };
+    let plain = "<w:p><w:r><w:t>Plain</w:t></w:r></w:p>";
+    let hdr = "<w:p><w:pPr><w:spacing w:after=\"200\"/></w:pPr><w:ins w:id=\"1\" w:author=\"A\">\
+               <w:r><w:t>Header</w:t></w:r></w:ins></w:p>";
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "space after",
+            minimal_docx_body(&revised_then_plain(200, 0)),
+        ),
+        (
+            "next space before",
+            minimal_docx_body(&revised_then_plain(200, 480)),
+        ),
+        (
+            "past the margin",
+            minimal_docx_body(&revised_with_a_space_after_past_the_margin()),
+        ),
+        (
+            "space before",
+            minimal_docx_body(&format!(
+                "{plain}{}",
+                ins("Revised", "<w:spacing w:before=\"480\"/>")
+            )),
+        ),
+        (
+            "two revised",
+            minimal_docx_body(&format!(
+                "{}{}",
+                ins("First", ""),
+                ins("Second", "<w:spacing w:before=\"480\"/>")
+            )),
+        ),
+        (
+            "document start",
+            minimal_docx_body(&ins("Revised", "<w:spacing w:before=\"480\"/>")),
+        ),
+        (
+            "column change",
+            minimal_docx_body(&format!(
+                "{}<w:p><w:pPr><w:keepLines/><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+                 <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>R1</w:t><w:br/><w:t>R2</w:t></w:r></w:ins></w:p>\
+                 <w:sectPr>{LETTER_1IN}<w:cols w:num=\"2\" w:space=\"720\"/></w:sectPr>",
+                exact_fill(31)
+            )),
+        ),
+        (
+            "overflow",
+            minimal_docx_body(&format!(
+                "{}{}<w:sectPr>{LETTER_1IN}</w:sectPr>",
+                exact_fill(31),
+                ins("Moved", "<w:spacing w:before=\"480\" w:after=\"0\"/>")
+            )),
+        ),
+        ("header", header_part_docx(hdr)),
+        ("footer", footer_part_docx(hdr)),
+    ];
+    for (name, docx) in cases {
+        let word = docx_to_pdf(&docx).expect("convert in Word mode");
+        let default = docx_to_pdf_with(&with_default_styles(docx), PdfOptions::default())
+            .expect("convert in the default mode");
+        let word_bars = change_bars(&word);
+        assert!(!word_bars.is_empty(), "{name}: Word mode draws a bar");
+        assert_eq!(
+            change_bars(&default),
+            word_bars,
+            "{name}: the default mode draws Word mode's bars"
+        );
+    }
 }
 
 // ---- #426: a merged cell cut at the page foot carries its text over ----

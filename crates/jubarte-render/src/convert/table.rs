@@ -995,6 +995,8 @@ fn mirror_table(cols: &mut [f32], rows: &mut [Vec<TableCell>]) {
             std::mem::swap(&mut cell.pad_l, &mut cell.pad_r);
             if let Some(b) = cell.borders.as_mut() {
                 std::mem::swap(&mut b.left, &mut b.right);
+                // Each edge's line style goes with it (#431).
+                std::mem::swap(&mut b.lines.left, &mut b.lines.right);
             }
         }
         row.sort_by_key(|cell| cell.col);

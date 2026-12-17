@@ -578,6 +578,44 @@ fn rtl_tables_mirror_columns_cell_margins_and_border_edges_once() {
 }
 
 #[test]
+fn rtl_cells_mirror_their_edge_line_styles_with_the_edges() {
+    // #431 review: a cell's double left edge and dotted right edge trade
+    // sides under w:bidiVisual, line style and all; the LTR table keeps
+    // them where they are.
+    for rtl in [false, true] {
+        let source = format!(
+            r#"<w:tbl><w:tblPr>{}</w:tblPr><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcBorders><w:left w:val="double" w:sz="8" w:color="FF0000"/><w:right w:val="dotted" w:sz="16" w:color="0000FF"/></w:tcBorders></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+            if rtl { "<w:bidiVisual/>" } else { "" }
+        );
+        let Block::Table { rows, .. } = table(&source, &sheet()) else {
+            panic!("table")
+        };
+        let cell = rows[0]
+            .iter()
+            .find(|c| text(&c.paras[0].runs) == "A")
+            .expect("cell A");
+        let borders = cell.borders.unwrap();
+        let colour = |edge: Option<([f32; 3], f32)>| edge.map(|(c, _)| c);
+        let (red, blue) = (Some([1.0, 0.0, 0.0]), Some([0.0, 0.0, 1.0]));
+        let edges = (colour(borders.left), colour(borders.right));
+        if rtl {
+            assert_eq!(edges, (blue, red));
+            assert_eq!(
+                (borders.lines.left, borders.lines.right),
+                (BorderLine::Dotted, BorderLine::Double),
+                "the mirrored edges keep their own line styles"
+            );
+        } else {
+            assert_eq!(edges, (red, blue));
+            assert_eq!(
+                (borders.lines.left, borders.lines.right),
+                (BorderLine::Double, BorderLine::Dotted)
+            );
+        }
+    }
+}
+
+#[test]
 fn cell_spacing_and_row_maximum_margins_keep_neighbor_text_aligned() {
     let Block::Table { rows, geom, .. } = table(
         r#"<w:tbl><w:tblPr><w:tblCellSpacing w:w="40"/><w:tblCellMar><w:left w:w="20"/><w:right w:w="60"/></w:tblCellMar></w:tblPr><w:tr><w:tc><w:tcPr><w:tcMar><w:top w:w="100"/><w:bottom w:w="140"/></w:tcMar></w:tcPr><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
