@@ -146,6 +146,9 @@ pub(super) fn walk_container(
             // keep none (the space before was spent at the paragraph's
             // start).
             let mut opens_page = false;
+            // The restoration is the mode-12 probe's (#413); mode 15 keeps
+            // its continuation without the space before.
+            let restore_before = settings_compat_mode(ctx.pkg) < 15;
             for (i, (mut part, column)) in parts.into_iter().zip(seps).enumerate() {
                 // Nothing before a paragraph's opening column or page break
                 // is no line: live Word ends the column at the paragraph
@@ -167,7 +170,7 @@ pub(super) fn walk_container(
                 // after above it; #413).
                 let opens = i == 0 && !column && block_is_blank(&part) && !bookmarked;
                 if !(i == 0 && block_is_blank(&part) && (column || !bookmarked)) {
-                    if opens_page {
+                    if opens_page && restore_before {
                         if let Block::Paragraph { style, .. } = &mut part {
                             style.before = para_before;
                             style.before_auto = para_before_auto;
@@ -189,7 +192,7 @@ pub(super) fn walk_container(
                     }
                 });
             }
-            if opens_page {
+            if opens_page && restore_before {
                 // The last piece is the one after the opening break.
                 if let Block::Paragraph { style, .. } = &mut block {
                     style.before = para_before;
@@ -1063,9 +1066,14 @@ pub(super) fn width_in_pieces(
     kern: bool,
 ) -> f32 {
     let end = at + len;
-    pieces
+    // The pieces tile the run in order: start at the first that reaches
+    // `at` and stop past `end`, not scan them all for every token (PR #386
+    // review: a long run alternating faces was tokens times pieces).
+    let first = pieces.partition_point(|piece| piece.at + piece.text.len() <= at);
+    pieces[first..]
         .iter()
-        .filter(|piece| piece.at < end && piece.at + piece.text.len() > at)
+        .take_while(|piece| piece.at < end)
+        .filter(|piece| piece.at + piece.text.len() > at)
         .map(|piece| {
             let from = at.max(piece.at) - piece.at;
             let to = end.min(piece.at + piece.text.len()) - piece.at;

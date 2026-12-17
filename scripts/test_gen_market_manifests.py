@@ -5,6 +5,7 @@
 import json
 import importlib.util
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -22,16 +23,15 @@ def every_variant_released(request, monkeypatch):
     check reads the committed tree, which holds the released set alone."""
     if "repository" in request.node.name:
         return
-    import gen_market_manifests
-    monkeypatch.setattr(gen_market_manifests, "RELEASED_VARIANTS", ("full", "slim"))
+    monkeypatch.setattr("gen_market_manifests.RELEASED_VARIANTS", ("full", "slim"))
 
 
 def test_the_repository_generates_the_released_variants_alone():
-    import gen_market_manifests
-    assert gen_market_manifests.RELEASED_VARIANTS == ("full",)
-    outputs = gen_market_manifests.generate("1.2.3")
+    from gen_market_manifests import RELEASED_VARIANTS
+    assert RELEASED_VARIANTS == ("full",)
+    outputs = generate("1.2.3")
     assert not any(path.startswith("packaging/generated/slim/") for path in outputs)
-    assert all("-slim-" not in p["name"] for p in gen_market_manifests.marketplace("1.2.3")["plugins"])
+    assert all("-slim-" not in p["name"] for p in marketplace("1.2.3")["plugins"])
 
 
 @pytest.mark.parametrize("target", TARGETS)
@@ -314,10 +314,37 @@ def test_integration_generator_check_refuses_missing_plugin_icon(tmp_path):
     assert main(["--root", str(tmp_path), "--check"]) == 1
 
 
-def test_the_dockerfile_runs_this_versions_server_rooted_at_documents():
+def test_the_dockerfile_installs_the_hash_locked_server_rooted_at_documents():
     text = generate("1.2.3")["Dockerfile"].decode()
-    assert 'pip install --no-cache-dir "jubarte-docx[mcp]==1.2.3"' in text
+    assert "COPY packaging/docker/requirements.txt /tmp/requirements.txt" in text
+    assert "pip install --no-cache-dir --only-binary :all: --no-deps --require-hashes -r /tmp/requirements.txt" in text
+    # The lock names the release, so a version bump leaves the Dockerfile alone.
+    assert "1.2.3" not in text and generate("9.9.9")["Dockerfile"].decode() == text
     assert 'ENTRYPOINT ["jubarte-mcp", "--root", "/documents"]' in text
+
+
+def test_the_docker_build_context_sends_the_lock_alone():
+    lines = [l for l in (ROOT / ".dockerignore").read_text().splitlines() if l and not l.startswith("#")]
+    assert lines == ["*", "!packaging/docker/requirements.txt"]
+
+
+def test_the_repository_docker_lock_hashes_every_requirement():
+    from docker_lock import LOCK, problems
+
+    assert problems((ROOT / LOCK).read_text(encoding="utf-8")) == []
+
+
+def test_the_dockerfile_base_is_pinned_by_digest_and_the_server_is_not_root():
+    lines = generate("1.2.3")["Dockerfile"].decode().splitlines()
+    base = next(l for l in lines if l.startswith("FROM "))
+    assert re.fullmatch(r"FROM python:3\.12-slim@sha256:[0-9a-f]{64}", base), base
+    users = [l for l in lines if l.startswith("USER ")]
+    assert users == ["USER jubarte"], users
+    # USER comes before the entry point, so the server never runs as root.
+    assert lines.index("USER jubarte") < next(i for i, l in enumerate(lines) if l.startswith("ENTRYPOINT"))
+    # Every pip install takes wheels only: no build script runs.
+    pips = [l for l in lines if "pip install" in l]
+    assert pips and all("--only-binary :all:" in l for l in pips), pips
 
 
 def test_the_directory_plugin_folder_is_small_and_launches_uvx():

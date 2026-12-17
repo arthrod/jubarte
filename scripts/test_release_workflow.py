@@ -114,8 +114,22 @@ def readme_platforms(cell: str) -> set[tuple[str, str]]:
     return out
 
 
+# A release job may name its runner through the RELEASE_RUNNER repository
+# variable, which a maintainer sets only while GitHub-hosted minutes are
+# unavailable; unset, the job runs on the GitHub-hosted fallback the
+# expression names. Exactly this form resolves to its fallback: any other
+# expression stays as written and so is an unknown runner (#2576).
+RELEASE_RUNNER = re.compile(r"^\$\{\{ vars\.RELEASE_RUNNER \|\| '([\w.-]+)' \}\}$")
+
+
+def resolve_runner(label: str | None) -> str | None:
+    """`${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}` -> `ubuntu-latest`."""
+    match = RELEASE_RUNNER.match(label or "")
+    return match.group(1) if match else label
+
+
 def runner_problems(row: dict, family: str, arch: str) -> list[str]:
-    runner = RUNNERS.get(row["os"])
+    runner = RUNNERS.get(resolve_runner(row["os"]))
     if runner is None:
         return [f"unknown runner {row['os']}"]
     return [] if runner == (family, arch) else [f"{row['os']} runs {runner}, not {(family, arch)}"]
@@ -165,7 +179,8 @@ def _wheel_tags_for_binary_row(row: dict, wheels_by_artifact: dict[str, dict]) -
     for tag in REQUIRED_WHEEL_TAGS:
         artifact = wheel_artifact(tag)
         wheel = wheels_by_artifact.get(artifact)
-        if wheel is None or wheel.get("os") != row.get("os"):
+        # Compare where each row runs, not how its label is spelled.
+        if wheel is None or resolve_runner(wheel.get("os")) != resolve_runner(row.get("os")):
             continue
         wheel_family, wheel_arch = label_platform(artifact)
         if WHEEL_OS[wheel_family] == family and wheel_arch == arch:
@@ -180,7 +195,7 @@ def observed_binary_mapping(text: str) -> list[tuple[str, str, str, tuple[str, .
     wheels = workflow["jobs"]["wheels"]["strategy"]["matrix"]["include"]
     wheels_by_artifact = {row["artifact"]: row for row in wheels}
     return [
-        (row["artifact"], row.get("target"), row.get("os"),
+        (row["artifact"], row.get("target"), resolve_runner(row.get("os")),
          _wheel_tags_for_binary_row(row, wheels_by_artifact))
         for row in binaries
     ]
@@ -292,6 +307,9 @@ class TrustedPublishing(unittest.TestCase):
                     self.assertNotIn("actions/cache", uses)
                     if "maturin-action" in uses:
                         self.assertEqual(str(step["with"].get("sccache")), "false")
+                    if "actions/setup-node" in uses:
+                        # setup-node caches the package manager's store by default.
+                        self.assertIs((step.get("with") or {}).get("package-manager-cache"), False)
 
     def test_every_action_is_pinned_to_a_commit(self) -> None:
         for name, job in self.jobs.items():
@@ -446,6 +464,27 @@ class RowMutations(unittest.TestCase):
     def test_an_unknown_runner_is_caught(self) -> None:
         row = {"os": "ubuntu-26.04-riscv", "target": "x86_64-unknown-linux-gnu", "artifact": "linux-x86_64"}
         self.assertTrue(binary_row_problems(row))
+
+    def test_the_release_runner_switch_is_checked_through_its_fallback(self) -> None:
+        # #2576: the switch resolves to the runner it falls back to, and
+        # that runner is checked like a literal one.
+        switch = "${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}"
+        self.assertEqual(resolve_runner(switch), "ubuntu-latest")
+        row = {"os": switch, "target": "x86_64-unknown-linux-gnu", "artifact": "linux-x86_64"}
+        self.assertEqual(binary_row_problems(row), [])
+        row = {"os": switch, "target": "aarch64-unknown-linux-gnu", "artifact": "linux-aarch64"}
+        self.assertTrue(binary_row_problems(row))
+
+    def test_only_the_release_runner_switch_resolves(self) -> None:
+        for runs_on in (
+            "${{ vars.LINUX_RUNNER || 'ubuntu-latest' }}",
+            "${{ vars.RELEASE_RUNNER || 'ubuntu-26.04-riscv' }}",
+            "${{ vars.RELEASE_RUNNER }}",
+            "${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }} ",
+        ):
+            with self.subTest(runs_on=runs_on):
+                row = {"os": runs_on, "target": "x86_64-unknown-linux-gnu", "artifact": "linux-x86_64"}
+                self.assertTrue(binary_row_problems(row))
 
     def test_a_wheel_of_another_architecture_is_caught(self) -> None:
         row = {"os": "ubuntu-24.04-arm", "target": "x86_64", "manylinux": "2_28", "artifact": "manylinux-aarch64"}
@@ -645,6 +684,12 @@ class Signing(unittest.TestCase):
         self.assertIn("cargo install zipsign --locked --version", runs(job))
         self.assertNotIn("environment", job)
         self.assertIn("zipsign", self.jobs["sign"]["needs"])
+
+    def test_zipsign_is_built_on_a_fresh_github_hosted_runner(self) -> None:
+        # `sign` runs this binary beside the key: a persistent RELEASE_RUNNER
+        # that also ran pull-request jobs could hand it a changed toolchain or
+        # install root (CodeRabbit on arthrod/jubarte#444).
+        self.assertEqual(self.jobs["zipsign"]["runs-on"], "ubuntu-latest")
 
     def test_no_other_job_can_see_a_secret(self) -> None:
         # Stronger than the BUILDS list: whatever a later edit runs, only
@@ -971,6 +1016,22 @@ class PyPI(unittest.TestCase):
                         script.index("uv publish"))
 
 
+class WheelSmoke(unittest.TestCase):
+    """The wheels job imports the wheel it just built before uploading it."""
+
+    def test_the_host_install_replaces_a_same_version_install(self) -> None:
+        # On a persistent RELEASE_RUNNER the interpreter may already hold this
+        # version from an earlier run; without --force-reinstall pip keeps it
+        # and the import checks the old build (CodeRabbit on arthrod/jubarte#444).
+        # The musl check installs inside a fresh `docker run` container.
+        installs = [line for line in runs(load()["jobs"]["wheels"]).splitlines()
+                    if "pip install" in line and "docker run" not in line and "sh -ec" not in line]
+        self.assertTrue(installs)
+        for line in installs:
+            with self.subTest(line=line):
+                self.assertIn("--force-reinstall", line)
+
+
 class PythonCi(unittest.TestCase):
     """CI builds what a source install builds (#2448 review)."""
 
@@ -1080,6 +1141,21 @@ class BinaryReleaseMatrix(unittest.TestCase):
         self.assertIn("linux-aarch64", joined)
         self.assertIn("x86_64-unknown-linux-gnu", joined)
         self.assertEqual(binary_matrix_problems(text), [])
+
+    def test_a_literal_runner_matches_the_wheel_rows_release_runner_expression(self) -> None:
+        """A binaries row naming `ubuntu-latest` outright runs where the wheels
+        row's `${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}` resolves: the
+        two still pair (CodeAnt on arthrod/jubarte#444)."""
+        text = WORKFLOW.read_text(encoding="utf-8")
+        needle = (
+            "          - os: \"${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}\"\n"
+            "            target: x86_64-unknown-linux-gnu\n"
+        )
+        self.assertEqual(text.count(needle), 1)
+        mutated = text.replace(needle, needle.replace(
+            "\"${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}\"", "ubuntu-latest"), 1)
+        self.assertNotEqual(mutated, text)
+        self.assertEqual(binary_matrix_problems(mutated), [])
 
 
 class LinuxLibcFloor(unittest.TestCase):

@@ -152,8 +152,11 @@ pub(super) fn apply_field_results(
                     out.text = REF_NOT_FOUND.to_string();
                     out.style.bold = true;
                 } else if run.ref_copy_text
-                    && let Some(text) = texts.get(name).filter(|t| !t.is_empty())
+                    && let Some(text) = texts.get(name).filter(|t| !t.trim().is_empty())
                 {
+                    // Only text is copied: a bookmark of whitespace only
+                    // (the strut of a paragraph of floating boxes, #345)
+                    // keeps the cached result.
                     out.text.clone_from(text);
                 }
             }

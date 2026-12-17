@@ -125,10 +125,11 @@ pub(super) struct Layout<'a> {
     pub(super) rev_bar_after: f32,
     /// The y at the top of the next paragraph's space-before region: the
     /// bottom of this paragraph's own space after (Word 16, #424), with
-    /// the page it was measured on. None when the next paragraph applies
-    /// its own space before (it follows a table, a break, or opens the
-    /// document).
-    pub(super) rev_gap_top: Option<(usize, f32)>,
+    /// the page and column it was measured on: a paragraph that opens
+    /// another column or page starts its bar there instead. None when the
+    /// next paragraph applies its own space before (it follows a table, a
+    /// break, or opens the document).
+    pub(super) rev_gap_top: Option<(usize, u8, f32)>,
     /// True when this page top was reached by overflow or a manual
     /// `w:br type=page`: the space before is dropped. Document start keeps
     /// it; pageBreakBefore and section breaks keep its excess (`top_credit`).
@@ -1970,7 +1971,6 @@ impl<'a> Layout<'a> {
         let text_width = self.content_width();
         let sep_h = self.area_separator_h(text_width);
         let parts = std::mem::take(&mut self.page_notes);
-        let text_width = self.content_width();
         let notes_h: f32 = parts.iter().map(|p| self.part_h(p, text_width)).sum();
         let floor = self.chrome_floor();
         // The separator paragraph tops the block; its `w:separator` run
@@ -2883,7 +2883,7 @@ impl<'a> Layout<'a> {
         // whose space before was lost with a page break starts it at its
         // own text.
         let bar_top = match self.rev_gap_top {
-            Some((page, top)) if page == self.pages.len() => top,
+            Some((page, col, top)) if (page, col) == (self.pages.len(), self.col_i) => top,
             _ => above,
         };
         let outer_bar = std::mem::replace(
@@ -3394,7 +3394,7 @@ impl<'a> Layout<'a> {
         // The next paragraph's space before starts where this paragraph's
         // own space after ends: its change bar starts there (Word 16,
         // #424), so two revised paragraphs draw one bar.
-        self.rev_gap_top = Some((self.pages.len(), text_bottom - rev_bar_after));
+        self.rev_gap_top = Some((self.pages.len(), self.col_i, text_bottom - rev_bar_after));
         self.y -= style.after;
     }
 
@@ -3621,11 +3621,31 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// A picture joined to the paragraph just laid moved its line, and the
+    /// cursor, `dy` down: the next paragraph's bar boundary moves with
+    /// them (#428).
+    pub(super) fn lower_rev_gap_top(&mut self, dy: f32) {
+        if let Some((page, col, top)) = self.rev_gap_top.as_mut()
+            && (*page, *col) == (self.pages.len(), self.col_i)
+        {
+            *top -= dy;
+        }
+    }
+
     /// The open change bar's part on this page and column: from its top,
     /// or the column's top once the paragraph has broken onto it, down to
     /// the last line laid (Word bars 9b22b88370's page-filling insertion
     /// on each of its pages).
     fn close_rev_bar(&mut self) {
+        // A paragraph that leaves before its first line is laid leaves
+        // only its space before here: the bar starts on the page or
+        // column its first line takes (#428).
+        if let Some((page, col, _)) = self.rev_bar
+            && (page, col) == (self.pages.len(), self.col_i)
+            && (self.y - self.para_top).abs() < 0.01
+        {
+            return;
+        }
         self.close_rev_bar_at(self.y);
     }
 
@@ -3855,14 +3875,7 @@ impl<'a> Layout<'a> {
                 } => self.para_line_count(runs, style, *list),
                 _ => 1,
             };
-            let fit = keep_next_follow_pt(
-                self.fonts,
-                self.content_width(),
-                b,
-                self.page.grid_pitch,
-                lines,
-            );
-            let box_h = keep_next_follow_box_pt(
+            let (fit, box_h) = keep_next_follow_fit_and_box_pt(
                 self.fonts,
                 self.content_width(),
                 b,
@@ -4290,8 +4303,16 @@ impl<'a> Layout<'a> {
                         FaceId::SansRegular.into()
                     };
                     if sans != face {
+                        let own = std::mem::take(&mut shaped);
                         face = sans;
                         shaped = self.fonts.get(face).shape_kern(piece.text, lsize, kern);
+                        // The Sans glyphs keep the own face's advances, the
+                        // width wrapping measured (PR #386 review).
+                        if shaped.len() == own.len() {
+                            for (glyph, kept) in shaped.iter_mut().zip(&own) {
+                                glyph.1 = kept.1;
+                            }
+                        }
                     }
                 }
                 PaintedPiece {
@@ -7616,16 +7637,19 @@ impl<'a> Layout<'a> {
         let start = self.current().ops.len();
         // Each table stands before the paragraph it precedes, as in a cell.
         let width = dw - li - ri;
-        // The box's own paragraphs apply their own space before: their
-        // change bars start where that space starts (Word 16, #424).
-        self.rev_gap_top = None;
+        // The box's paragraphs lay their own space before, each of them:
+        // their change bars start where that space starts (Word 16, #424).
+        // The body's boundary is the host's, kept for the body after it.
+        let outer_gap_top = self.rev_gap_top.take();
         let mut tables = box_.tables.iter().peekable();
         for (i, (runs, style)) in box_.paras.iter().enumerate() {
             while let Some((_, table)) = tables.next_if(|(at, _)| *at <= i) {
                 self.y -= self.emit_nested_table(table, x + li, self.y, width);
             }
+            self.rev_gap_top = None;
             self.emit_runs(runs, style, false, FloatWrap::default());
         }
+        self.rev_gap_top = outer_gap_top;
         for (_, table) in tables {
             self.y -= self.emit_nested_table(table, x + li, self.y, width);
         }
@@ -9310,15 +9334,20 @@ impl<'a> Layout<'a> {
         // A row that only continues a merge is cut like any other row
         // (#378): the merge's region closes at the page foot and
         // continues on the next page over the rows that are left in it.
-        // The merge this row continues: the earlier entry whose merged
-        // cell's span covers it.
-        let merge = work[..ri].iter().enumerate().find_map(|(r, (src, ..))| {
-            src.cells()
-                .iter()
-                .enumerate()
-                .find(|(_, c)| c.rowspan > 1 && r + c.rowspan > ri)
-                .map(|(ci, c)| (r, ci, c.clone()))
-        });
+        // The merges this row continues: every earlier entry's merged
+        // cell whose span covers it, one per merged column (PR #381
+        // review: a second merged column lost its continuation).
+        let merges: Vec<(usize, usize, TableCell)> = work[..ri]
+            .iter()
+            .enumerate()
+            .flat_map(|(r, (src, ..))| {
+                src.cells()
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, c)| c.rowspan > 1 && r + c.rowspan > ri)
+                    .map(move |(ci, c)| (r, ci, c.clone()))
+            })
+            .collect();
         // Our estimate of a row holding nested tables runs long (00f45b1b's
         // brochure row: 568.7pt against the 554.4pt page Word fits it on),
         // so such a row stays whole when it nearly fits the room left.
@@ -9424,7 +9453,7 @@ impl<'a> Layout<'a> {
         // this page: the head's part left the page, so the last of them
         // gives its room back (Word 16: the cut row's span ends with the
         // content it still holds).
-        let spans: Vec<(usize, f32)> = tail
+        let mut spans: Vec<(usize, f32)> = tail
             .iter()
             .filter(|c| c.rowspan > 1)
             .map(|c| {
@@ -9435,11 +9464,15 @@ impl<'a> Layout<'a> {
             })
             .filter(|(span, _)| ri + span <= work.len())
             .collect();
+        // Shorter spans first, so a longer one counts the rows they set;
+        // merges ending on one row all keep their room there (PR #375
+        // review: the second overwrote the first).
+        spans.sort_by_key(|&(span, _)| span);
         // The merge that continues over this row's cut: the merged
         // cell's span grows with the cut, and the tail carries the
         // merged column as an empty cell over the rows that are left in
         // the merge (Word's cut row, #378).
-        if let Some((r, ci, merged)) = merge {
+        for (r, ci, merged) in merges {
             let left = r + merged.rowspan - ri;
             Self::grow_merge(work, r, ci);
             let cont = Self::continuation_cell(&merged, left);
@@ -9456,6 +9489,7 @@ impl<'a> Layout<'a> {
             0.0,
         );
         work.insert(ri + 1, (RowSrc::Owned(tail), tail_h, false, min));
+        let mut set: Vec<usize> = Vec::new();
         for (span, need) in spans {
             let last = ri + span;
             let orig_last = Self::orig_row_index(work, last);
@@ -9463,7 +9497,13 @@ impl<'a> Layout<'a> {
             let need = need + row_bottom_rule(last_cells, geom, orig_last);
             let natural = table_row_height_pt(self.fonts, last_cells, col_w, geom, orig_last);
             let others: f32 = work[ri + 1..last].iter().map(|w| w.1).sum();
-            work[last].1 = natural.max(need - others);
+            let want = natural.max(need - others);
+            work[last].1 = if set.contains(&last) {
+                work[last].1.max(want)
+            } else {
+                set.push(last);
+                want
+            };
         }
     }
 
@@ -10023,19 +10063,26 @@ impl<'a> Layout<'a> {
                     })
                     .fold(0.0_f32, f32::max)
             };
-            if let Some(at) = left.first().and_then(|r| r.frame_left) {
-                let frame_ascent = ascent_of(&left);
+            // Each frame stands at its own origin; its runs follow each
+            // other from there (PR #383 review).
+            for group in left.chunk_by(|a, b| a.frame_left == b.frame_left) {
+                let Some(at) = group.first().and_then(|r| r.frame_left) else {
+                    continue;
+                };
+                let frame_ascent = ascent_of(group);
                 let anchor_ascent = match ascent_of(&rest) {
                     0.0 => frame_ascent,
                     ascent => ascent,
                 };
-                let dy = at.y + frame_ascent - anchor_ascent;
+                // The frame's top is `w:y` under the anchor's text top, and
+                // the page's y grows up (PR #383 review).
+                let dy = anchor_ascent - frame_ascent - at.y;
                 let mut x = if at.from_page {
                     at.x
                 } else {
                     self.page.margin_l + at.x
                 };
-                for run in &left {
+                for run in group {
                     x = self.paint_run(run, x, y + dy);
                 }
             }
@@ -10119,6 +10166,11 @@ impl<'a> Layout<'a> {
                 // "Page 1 of 9" to x=470 vs Word 509. A tab in an aligned
                 // line is not a glyph.
                 let text = r.text.replace('\t', "");
+                // Text that falls down Word's cascade over several faces
+                // measures piece by piece, as it paints (PR #386 review).
+                if self.chrome_run_in_pieces(r, &text) {
+                    return self.run_width_pt(r, &text);
+                }
                 // The face that paints it, script fallback included, as in
                 // the body (PR #247 review: a header's Hangul in Arial).
                 let f = ink_face(self.fonts, &r.style, &text);
@@ -10152,6 +10204,7 @@ impl<'a> Layout<'a> {
             }
             if run.pic.is_some()
                 || (run.style.track.abs() > 0.01 && chrome_measure_text(&run.text) == run.text)
+                || self.chrome_run_in_pieces(run, &run.text)
             {
                 x = self.paint_run(run, x, y);
                 continue;
@@ -10185,6 +10238,16 @@ impl<'a> Layout<'a> {
             x += w;
         }
         self.close_line_frame(frame);
+    }
+
+    /// A header or footer run whose text Word's cascade paints in more
+    /// than one face: it measures and paints piece by piece, as in the
+    /// body. A field mark (`@@N@@`) or a STYLEREF placeholder keeps the
+    /// one-face path the page patch rewrites.
+    fn chrome_run_in_pieces(&self, run: &TextRun, text: &str) -> bool {
+        run.styleref.is_none()
+            && chrome_measure_text(text) == text
+            && ink_pieces(self.fonts, &run.style, text).len() > 1
     }
 
     /// A header/footer part's anchored boxes, placed like the body's with
@@ -10374,14 +10437,10 @@ impl<'a> Layout<'a> {
                 // The bar runs through the space the paragraph leaves under
                 // its last line (Word 16, #421): only the line that ends
                 // the paragraph leaves one.
-                let after = para
-                    .as_ref()
-                    .filter(|p| next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p)))
-                    .map_or(0.0, |p| p.after);
+                let closing = hf_closing(para.as_ref(), next.as_ref());
+                let after = hf_after(closing.map(|p| &**p));
                 self.hf_rev_bar(line, para.as_deref(), top, line_h, after);
-                if let Some(p) = para.as_ref()
-                    && next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p))
-                {
+                if let Some(p) = closing {
                     self.hf_bottom_rule(p, next.as_deref(), top - line_h);
                 }
                 top -= line_h + gap;
@@ -10606,10 +10665,8 @@ impl<'a> Layout<'a> {
                 let (ascent, line_h) = metrics[i];
                 // The bar runs through the space the paragraph leaves under
                 // its last line (Word 16, #421).
-                let after = para
-                    .as_ref()
-                    .filter(|p| next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p)))
-                    .map_or(0.0, |p| p.after);
+                let closing = hf_closing(para.as_ref(), next.as_ref());
+                let after = hf_after(closing.map(|p| &**p));
                 self.hf_rev_bar(
                     line,
                     para.as_deref(),
@@ -10617,9 +10674,7 @@ impl<'a> Layout<'a> {
                     line_h,
                     after,
                 );
-                if let Some(p) = para.as_ref()
-                    && next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p))
-                {
+                if let Some(p) = closing {
                     let below = metrics[i].1 - metrics[i].0;
                     self.hf_bottom_rule(p, next.as_deref(), y + baselines[i] - below);
                 }
@@ -11180,6 +11235,15 @@ impl<'a> Layout<'a> {
         col_w: &[f32],
         geom: &TableGeom,
     ) -> (usize, f32, bool) {
+        // A nested, header, footer, text-box or floating table never
+        // breaks across pages: its merge spans all its rows wherever the
+        // body's floor is (PR #381 review: a footer's merged cell was cut
+        // at the body floor above it).
+        if self.nested_depth > 0 {
+            let end = (ri + rowspan.max(1)).min(work.len());
+            let bottom = y_top - work[ri..end].iter().map(|w| w.1).sum::<f32>();
+            return (end - ri, bottom, false);
+        }
         let mut y = y_top - work[ri].1;
         let mut k = 1;
         while k < rowspan && ri + k < work.len() {
@@ -11309,4 +11373,14 @@ impl<'a> Layout<'a> {
 /// own space after (Word 16 probes, #417 and #421).
 fn hf_after(para: Option<&ParaStyle>) -> f32 {
     para.map_or(0.0, |p| p.after)
+}
+
+/// The paragraph of a header or footer line when that line ends it: the
+/// next line belongs to another paragraph, or there is none. Only that line
+/// carries the paragraph's space after and its bottom rule.
+fn hf_closing<'p>(
+    para: Option<&'p std::rc::Rc<ParaStyle>>,
+    next: Option<&std::rc::Rc<ParaStyle>>,
+) -> Option<&'p std::rc::Rc<ParaStyle>> {
+    para.filter(|p| next.is_none_or(|n| !std::rc::Rc::ptr_eq(n, p)))
 }

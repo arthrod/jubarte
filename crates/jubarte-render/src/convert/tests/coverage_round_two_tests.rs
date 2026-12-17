@@ -1041,6 +1041,35 @@ fn simple_ref_fields_restore_outer_state_and_emit_uncached_results() {
 }
 
 #[test]
+fn a_ref_to_a_bookmark_holding_only_whitespace_keeps_its_cached_result() {
+    // A paragraph of floating boxes only gets a layout strut (" ", #345);
+    // as a bookmark's source text it is nothing to copy, so REF keeps the
+    // result Word cached (PR #350 review).
+    let (dom, root) = xml(
+        r#"<w:p><w:fldSimple w:instr="REF Shapes"><w:r><w:t>cached</w:t></w:r></w:fldSimple></w:p>"#,
+    );
+    let runs = collect_runs(&dom, root, &Defaults::word().run, &ThemeFonts::default());
+    assert!(runs[0].ref_copy_text);
+    let known = HashSet::from(["Shapes".into()]);
+    for blank in [" ", "\u{a0}\t "] {
+        let result = apply_field_results(
+            &runs,
+            &known,
+            &HashMap::from([("Shapes".into(), blank.into())]),
+            0,
+        );
+        assert_eq!(text(&result), "cached", "source text {blank:?}");
+    }
+    let result = apply_field_results(
+        &runs,
+        &known,
+        &HashMap::from([("Shapes".into(), " copied ".into())]),
+        0,
+    );
+    assert_eq!(text(&result), " copied ", "real text is copied whole");
+}
+
+#[test]
 fn visible_text_break_modes_drop_deleted_text_and_drawing_metadata() {
     let (dom, root) = xml(
         "<w:r><w:t>A\nB</w:t><w:tab/><w:ptab/><w:noBreakHyphen/><w:cr/><w:br w:type=\"page\"/><w:br w:type=\"column\"/><w:br/><w:drawing><a:t>metadata</a:t></w:drawing></w:r><w:del><w:r><w:delText>deleted</w:delText><w:br/><w:tab/></w:r></w:del><w:r><w:t>tail</w:t></w:r>",

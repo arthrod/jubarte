@@ -467,9 +467,7 @@ pub(super) fn paragraph_block(
         if pic.is_none() {
             // The label's text as its marker style paints it: a caps
             // style capitals the label, as it does the run text (#395).
-            let mut mark = TextRun::new(label_text(&marker, &marker_style), marker_style);
-            mark.list_marker = true;
-            runs.insert(0, mark);
+            runs.insert(0, label_run(&marker, &marker_style));
         }
         if pic.is_none() {
             revise_list_label(
@@ -629,9 +627,21 @@ pub(super) fn paragraph_block(
     // lines are (#346).
     if runs.is_empty() && floats_only && boxes_float {
         let mut mark = rstyle.clone();
-        if let Some(rpr) = mark_rpr {
+        // All of the mark's rPr: a mark that is only bold or italic sizes
+        // the line in that face too (PR #350 review).
+        if let Some(rpr) = dom
+            .element(para, &W::p_pr())
+            .and_then(|ppr| dom.element(ppr, &W::r_pr()))
+        {
             apply_mark_rpr(dom, rpr, &mut mark, sheet);
         }
+        // The strut sizes the line and paints nothing: Word draws no rule
+        // under or through an empty paragraph's mark (PR #350 review).
+        mark.underline = false;
+        mark.underline_double = false;
+        mark.underline_wave = false;
+        mark.strike = false;
+        mark.strike_double = false;
         runs.push(TextRun::new(" ", mark));
     }
     Block::Paragraph {

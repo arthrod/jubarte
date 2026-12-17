@@ -4148,6 +4148,49 @@ fn old_fixed_table_layout_uses_only_its_own_row_or_cell_history_in_word_mode() {
     }
 }
 #[test]
+fn an_empty_paragraphs_strut_takes_a_bold_or_italic_only_mark() {
+    // PR #350 review: the strut of an empty paragraph took the mark's rPr
+    // only when it named a size, a font or a style, so a mark that is only
+    // bold or italic lost it; the strut is the mark's effective run
+    // properties (#345).
+    let sheet = matrix_styles("");
+    let pkg = package();
+    for (mark, bold, italic) in [
+        ("<w:b/>", true, false),
+        ("<w:i/>", false, true),
+        ("<w:b/><w:i/><w:sz w:val='28'/>", true, true),
+        ("", false, false),
+    ] {
+        let (dom, root) = xml(&format!("<w:p><w:pPr><w:rPr>{mark}</w:rPr></w:pPr></w:p>"));
+        let ctx = WalkCtx {
+            pkg: &pkg,
+            main: "word/document.xml",
+            sheet: &sheet,
+            sects: &[],
+            authors: RefCell::new(AuthorColors::default()),
+            comments: HashMap::new(),
+            open_comments: RefCell::new(Vec::new()),
+        };
+        let block = paragraph_block(
+            &ctx,
+            &dom,
+            dom.element(root, &W::p()).unwrap(),
+            false,
+            &mut linked_matrix_numbering(false),
+        );
+        let Block::Paragraph { ref runs, .. } = block else {
+            panic!("empty paragraph")
+        };
+        assert_eq!(run_text(runs), " ", "{mark}: the strut");
+        assert_eq!(
+            (runs[0].style.bold, runs[0].style.italic),
+            (bold, italic),
+            "{mark}: the strut's style"
+        );
+    }
+}
+
+#[test]
 fn direct_num_id_zero_removes_only_the_inherited_list_geometry() {
     let sheet = matrix_styles(
         "<w:style w:type='paragraph' w:styleId='List'><w:pPr><w:numPr><w:numId w:val='4'/></w:numPr><w:ind w:left='720' w:hanging='360'/></w:pPr></w:style>",

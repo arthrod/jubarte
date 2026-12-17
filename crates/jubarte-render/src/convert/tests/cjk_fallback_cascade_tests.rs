@@ -121,3 +121,106 @@ fn every_character_the_fallback_face_lacks_finds_a_face_that_has_it() {
         assert_ne!(fonts.get(face).glyph(c), 0, "{c} has no glyph in its face");
     }
 }
+
+#[test]
+fn a_tokens_width_sums_only_the_pieces_it_overlaps() {
+    // PR #386 review: the scan starts at the first piece reaching the token
+    // and stops past its end; the width is the same piece-by-piece sum.
+    let fonts = Fonts::new();
+    let regular: FaceRef = FaceId::SansRegular.into();
+    let bold: FaceRef = FaceId::SansBold.into();
+    let text = "abcdef";
+    let pieces = [
+        InkPiece {
+            face: regular,
+            text: &text[0..2],
+            at: 0,
+        },
+        InkPiece {
+            face: bold,
+            text: &text[2..4],
+            at: 2,
+        },
+        InkPiece {
+            face: regular,
+            text: &text[4..6],
+            at: 4,
+        },
+    ];
+    let w = |face: FaceRef, s: &str| fonts.get(face).width_pt_kern(s, 11.0, false);
+    let want = w(regular, "b") + w(bold, "cd") + w(regular, "e");
+    let got = width_in_pieces(&fonts, &pieces, 1, 4, 11.0, false);
+    assert!((got - want).abs() < 1e-4, "{got} vs {want}");
+    assert!((width_in_pieces(&fonts, &pieces, 4, 2, 11.0, false) - w(regular, "ef")).abs() < 1e-4);
+    assert_eq!(width_in_pieces(&fonts, &pieces, 6, 0, 11.0, false), 0.0);
+    assert_eq!(width_in_pieces(&fonts, &pieces, 2, 0, 11.0, false), 0.0);
+}
+
+#[test]
+fn a_symbol_painted_in_the_sans_fallback_keeps_the_width_wrapping_measured() {
+    // PR #386 review: the bold Aptos ballot box (7166fa4199) paints from
+    // the Sans face, but its width is the run's own face's, as wrapping
+    // measures it through `ink_pieces`; the line's width and its painted
+    // advances agree.
+    let (got, wrapped) = font::with_scope(font::FontScope::HERMETIC, || {
+        font::with_slot_loader(
+            |id| Some(Face::bundled(id)),
+            || {
+                let fonts = Fonts::new();
+                let lay = Layout::new(&fonts, Defaults::word().page, HfChrome::default(), 15);
+                let mut style = default_run_style();
+                style.family = "Aptos".into();
+                style.bold = true;
+                style.size = 11.0;
+                let run = TextRun::new("a\u{2610}b", style);
+                let text = run.text.as_str();
+                let size = run.style.layout_size();
+                let pieces = ink_pieces(&fonts, &run.style, text);
+                let wrapped = width_in_pieces(
+                    &fonts,
+                    &pieces,
+                    0,
+                    text.len(),
+                    size,
+                    run.style.kerns_at(size),
+                ) * run.style.hscale();
+                (lay.run_width_pt(&run, text), wrapped)
+            },
+        )
+    });
+    assert!(
+        (got - wrapped).abs() < 0.01,
+        "painted width {got} vs wrapped {wrapped}"
+    );
+}
+
+#[test]
+fn a_header_line_falls_down_the_cascade_as_the_body_does() {
+    // PR #386 review: a header or footer line painted the whole run in the
+    // first character's face, so 强 and 为 came out as MS Mincho's .notdef.
+    let Some(fonts) = word_cjk_fonts() else {
+        return;
+    };
+    let mut lay = Layout::new(&fonts, Defaults::word().page, HfChrome::default(), 15);
+    let run = TextRun::new("作强为", cjk_run_style());
+    lay.draw_line_of_runs(&[run], 750.0, Align::Left);
+    let painted = painted(&fonts, &lay);
+    assert!(
+        face_of(&painted, '作').is_some_and(|face| face.contains("Mincho")),
+        "作 paints in MS Mincho: {painted:?}"
+    );
+    assert!(
+        face_of(&painted, '强').is_some_and(|face| face.contains("YuGothic")),
+        "强 paints in Yu Gothic: {painted:?}"
+    );
+    assert!(
+        face_of(&painted, '为').is_some_and(|face| face.contains("JhengHei")),
+        "为 paints in Microsoft JhengHei: {painted:?}"
+    );
+    for (face, text, glyphs, _) in &painted {
+        assert!(
+            glyphs.iter().all(|gid| *gid != 0),
+            "{text} paints .notdef in {face}"
+        );
+    }
+}

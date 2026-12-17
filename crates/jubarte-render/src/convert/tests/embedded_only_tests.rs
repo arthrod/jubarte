@@ -151,6 +151,26 @@ fn a_bare_paragraph_measures_as_a_text_line_of_its_family() {
 /// default list: `bullet` in Symbol, a tab, the item's text; hanging 18 pt,
 /// no space after.
 fn symbol_bulleted_docx(bullet: char, family: &str, half_points: u16, items: [&str; 3]) -> Vec<u8> {
+    bulleted_docx(
+        bullet,
+        "Symbol",
+        "numbering.xml",
+        family,
+        half_points,
+        items,
+    )
+}
+
+/// [`symbol_bulleted_docx`] with the bullet in `bullet_font` and the
+/// numbering part at `word/{numbering_part}`.
+fn bulleted_docx(
+    bullet: char,
+    bullet_font: &str,
+    numbering_part: &str,
+    family: &str,
+    half_points: u16,
+    items: [&str; 3],
+) -> Vec<u8> {
     let item = |text: &str| {
         format!(
             r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
@@ -159,7 +179,9 @@ fn symbol_bulleted_docx(bullet: char, family: &str, half_points: u16, items: [&s
     package(&[
         (
             "[Content_Types].xml",
-            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#,
+            &format!(
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/{numbering_part}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#
+            ),
         ),
         (
             "_rels/.rels",
@@ -167,7 +189,9 @@ fn symbol_bulleted_docx(bullet: char, family: &str, half_points: u16, items: [&s
         ),
         (
             "word/_rels/document.xml.rels",
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#,
+            &format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="{numbering_part}"/></Relationships>"#
+            ),
         ),
         (
             "word/document.xml",
@@ -185,12 +209,85 @@ fn symbol_bulleted_docx(bullet: char, family: &str, half_points: u16, items: [&s
             ),
         ),
         (
-            "word/numbering.xml",
+            &format!("word/{numbering_part}"),
             &format!(
-                r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="{bullet}"/><w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="720"/></w:tabs><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:cs="Symbol" w:hint="default"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+                r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="{bullet}"/><w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="720"/></w:tabs><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="{bullet_font}" w:hAnsi="{bullet_font}" w:cs="{bullet_font}" w:hint="default"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
             ),
         ),
     ])
+}
+
+#[test]
+fn a_renamed_numbering_part_still_stands_in_its_marker_font() {
+    // PR #357 review: the list loader follows the numbering relationship,
+    // so the font pass reads the same part. A Segoe Print bullet (its
+    // stand-in's first line 12.70 down at 10 pt) lifts an Arial 10 pt line
+    // whatever the part is called.
+    let pitches = |part: &str| {
+        let docx = bulleted_docx(
+            'o',
+            "Segoe Print",
+            part,
+            "Arial",
+            20,
+            ["One", "Two", "Three"],
+        );
+        let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+        assert_eq!(ys.len(), 3, "three lines with ink in {part}: {ys:?}");
+        ys.windows(2).map(|w| w[0] - w[1]).collect::<Vec<_>>()
+    };
+    let usual = pitches("numbering.xml");
+    let renamed = pitches("list-numbering.xml");
+    assert!(
+        usual.iter().all(|p| *p > 14.0),
+        "a Segoe Print bullet lifts the line: {usual:?}"
+    );
+    for (a, b) in usual.iter().zip(&renamed) {
+        assert!((a - b).abs() < 0.01, "{usual:?} vs renamed {renamed:?}");
+    }
+}
+
+#[test]
+fn a_face_named_only_in_numbering_is_found_before_a_stand_in_is_made() {
+    // PR #357 review: installed-face discovery sees the numbering part's
+    // fonts, so a Segoe Print the machine has (here a registered face,
+    // which answers where an installed one would, #436) paints the bullet;
+    // no stand-in on a catalogue slot takes its place. The family keeps
+    // Segoe Print's line either way, as Word lays it.
+    let _registry = crate::registered::test_lock();
+    crate::registered::clear_registered_fonts();
+    let program = std::fs::read(format!(
+        "{}/assets/fonts/LiberationSans-Regular.ttf",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .expect("the repository's Liberation Sans");
+    crate::registered::register_font("Segoe Print", false, false, program).expect("register");
+    let docx = bulleted_docx(
+        'o',
+        "Segoe Print",
+        "numbering.xml",
+        "Arial",
+        20,
+        ["One", "Two", "Three"],
+    );
+    let report = embedded_fonts_only(|| {
+        super::docx_to_pdf_report(&docx, super::PdfOptions::default())
+            .expect("convert")
+            .font_report
+    });
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    crate::registered::clear_registered_fonts();
+    let row = report
+        .iter()
+        .find(|e| e.requested == "Segoe Print")
+        .unwrap_or_else(|| panic!("Segoe Print is in the report: {report:?}"));
+    assert_eq!(row.step, FontStep::Registered, "{row:?}");
+    assert!(row.physical.contains("LiberationSans"), "{row:?}");
+    assert_eq!(ys.len(), 3, "three lines with ink: {ys:?}");
+    assert!(
+        ys.windows(2).all(|w| w[0] - w[1] > 14.0),
+        "the bullet keeps Segoe Print's line: {ys:?}"
+    );
 }
 
 #[test]
@@ -293,6 +390,21 @@ fn stand_in_slots_measure_their_familys_line_and_paint_their_program() {
             FaceId::SerifBold,
         ),
         (
+            FaceId::BookAntiquaItalic,
+            12.06,
+            2.82,
+            9.26,
+            FaceId::SerifItalic,
+        ),
+        (
+            FaceId::BookAntiquaBoldItalic,
+            12.06,
+            2.82,
+            // Windows box 1888 + 575, 6 units short of the line: 1894 down.
+            9.25,
+            FaceId::SerifBoldItalic,
+        ),
+        (
             FaceId::ConsolasRegular,
             11.71,
             2.57,
@@ -373,6 +485,30 @@ fn a_slot_filled_from_the_hosts_open_substitute_measures_the_slots_familys_line(
         (line - 11.50).abs() < 0.005,
         "a file of the family's own keeps its tables (Liberation Sans's here): 11.50; got {line}"
     );
+    // Every slot of #348 measures its family's line from the open
+    // substitute too, not Symbol's alone (PR #353 review).
+    for (id, want) in [
+        (FaceId::VerdanaRegular, 12.153),
+        (FaceId::CambriaRegular, 11.724),
+        (FaceId::BookAntiquaRegular, 12.056),
+        (FaceId::ConsolasRegular, 11.709),
+        (FaceId::GeorgiaRegular, 11.362),
+    ] {
+        let substitute = |family: &str| {
+            if family == id.logical_family() {
+                Vec::new()
+            } else {
+                vec![((false, false), sans.clone())]
+            }
+        };
+        let line = font::host_program_with(id, &substitute)
+            .expect("the open substitute")
+            .single_line_pt(10.0);
+        assert!(
+            (line - want).abs() < 0.005,
+            "{id:?}'s line at 10 pt from the open substitute is {want}; got {line}"
+        );
+    }
     // The substitute's program measures the family's advances too (#362):
     // "m m" is 1.182 of its width in Arial in Verdana, whose slot it fills.
     let arial = Face::bundled(FaceId::SansRegular).width_pt("m m", 100.0);
@@ -546,6 +682,53 @@ fn a_family_on_anothers_slot_keeps_its_own_line() {
 }
 
 #[test]
+fn a_symbol_named_family_keeps_its_own_line_on_symbols_slot() {
+    // PR #351 review: every family with "symbol" in its name lands on
+    // Symbol's slot, and Bookshelf Symbol 7 took Symbol's 1.2251 em line.
+    // Word's file (DFonts, 256 units: 220 / -36 / 0) is 1.0 em, and Word's
+    // PDF steps it 11.04 / 11.04 / 10.80 at 11 pt where it steps Symbol
+    // 13.44 / 13.68 / 13.44. Wingdings keeps its 1.1099 em (#356).
+    for (family, line) in [
+        ("Bookshelf Symbol 7", 11.0),
+        ("Symbol", 13.48),
+        ("Wingdings", 12.21),
+    ] {
+        let docx = normal_style_docx(BARE_PARAGRAPH_BODY, family, 22);
+        let (pitch, empty) = text_pitch_and_empty_line(&docx);
+        assert!(
+            (pitch - line).abs() < 0.02 && (empty - line).abs() < 0.02,
+            "{family} 11 pt steps {line}; got {pitch}, empty line {empty}"
+        );
+    }
+}
+
+#[test]
+fn a_stand_ins_bold_and_italic_take_their_own_files_line() {
+    // PR #357 review: one row covered every style of a family, and Helvetica
+    // Neue's differ (macOS HelveticaNeue.ttc: regular 952 / -213 / 28,
+    // italic 957 / -213 / 28, bold and bold italic 975 / -217 / 29), 0.33 pt
+    // a line at 12 pt.
+    for (props, line) in [
+        ("", 14.32),
+        ("<w:i/>", 14.38),
+        ("<w:b/>", 14.65),
+        ("<w:b/><w:i/>", 14.65),
+    ] {
+        let para =
+            |text: &str| format!("<w:p><w:r><w:rPr>{props}</w:rPr><w:t>{text}</w:t></w:r></w:p>");
+        let body = format!("{}{}{}", para("First"), para("Second"), para("Third"));
+        let docx = normal_style_docx(&body, "Helvetica Neue", 24);
+        let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+        assert_eq!(ys.len(), 3, "three text lines: {ys:?}");
+        let pitch = ys[0] - ys[1];
+        assert!(
+            (pitch - line).abs() < 0.02 && (ys[1] - ys[2] - line).abs() < 0.02,
+            "Helvetica Neue {props:?} at 12 pt steps {line}; got {ys:?}"
+        );
+    }
+}
+
+#[test]
 fn a_stand_in_face_paints_the_slots_program_and_is_reported_as_one() {
     use super::font_table::parse_font_table_xml;
     // The stand-in is the program of the slot the family resolves to, with
@@ -608,6 +791,12 @@ fn a_stand_in_face_paints_the_slots_program_and_is_reported_as_one() {
 /// `BARE_PARAGRAPH_BODY` in runs of `family` at 11 pt, with a `word/fontTable.xml`
 /// whose entry for the family names `alt` as its `w:altName`.
 fn alt_name_docx(family: &str, alt: &str) -> Vec<u8> {
+    alt_chain_docx(family, &[(family, alt)])
+}
+
+/// [`alt_name_docx`] with a font table of several entries, each a
+/// (name, altName) pair.
+fn alt_chain_docx(family: &str, entries: &[(&str, &str)]) -> Vec<u8> {
     let rpr = format!(
         r#"<w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:cs="{family}"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>"#
     );
@@ -623,9 +812,13 @@ fn alt_name_docx(family: &str, alt: &str) -> Vec<u8> {
     let document = format!(
         r#"<w:document xmlns:w="{W}"><w:body>{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
     );
-    let font_table = format!(
-        r#"<w:fonts xmlns:w="{W}"><w:font w:name="{family}"><w:altName w:val="{alt}"/></w:font></w:fonts>"#
-    );
+    let fonts: String = entries
+        .iter()
+        .map(|(name, alt)| {
+            format!(r#"<w:font w:name="{name}"><w:altName w:val="{alt}"/></w:font>"#)
+        })
+        .collect();
+    let font_table = format!(r#"<w:fonts xmlns:w="{W}">{fonts}</w:fonts>"#);
     package(&[
         ("[Content_Types].xml", types),
         ("_rels/.rels", rels),
@@ -648,6 +841,42 @@ fn a_family_known_by_its_alt_name_lays_that_familys_line() {
     assert!(
         (pitch - 14.63).abs() < 0.02 && (empty - 14.63).abs() < 0.02,
         "Myriad Pro (altName Segoe UI) 11 pt steps 14.63; got {pitch}, empty line {empty}"
+    );
+}
+
+#[test]
+fn an_alt_name_chain_lays_the_first_family_word_has() {
+    // PR #357 review asked for the line of the chain's last family. Word
+    // stops at the first family in the chain that it has: a document that
+    // asks for "Ghost", whose entry names Segoe UI, is set in Segoe UI on
+    // Word's machine, whatever Segoe UI's own entry names. Open Sans only
+    // paints Segoe UI's glyphs here; the line stays Segoe UI's 14.63.
+    let docx = alt_chain_docx("Ghost", &[("Ghost", "Segoe UI"), ("Segoe UI", "Open Sans")]);
+    let (pitch, empty) = text_pitch_and_empty_line(&docx);
+    assert!(
+        (pitch - 14.63).abs() < 0.02 && (empty - 14.63).abs() < 0.02,
+        "Ghost (altName Segoe UI, altName Open Sans) 11 pt steps Segoe UI's 14.63; got {pitch}, empty line {empty}"
+    );
+}
+
+#[test]
+fn an_alt_name_chain_ends_at_a_family_the_catalogue_paints() {
+    use super::font_table::parse_font_table_xml;
+    // Review of #357: Ghost names Arial, whose entry names Segoe UI. The
+    // catalogue paints Arial (as Word has it), so the chain ends there, as
+    // `resolve_walk` does: Ghost lays Arial's line, not Segoe UI's.
+    let table = parse_font_table_xml(
+        r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Ghost"><w:altName w:val="Arial"/></w:font><w:font w:name="Arial"><w:altName w:val="Segoe UI"/></w:font></w:fonts>"#,
+    );
+    let mut fonts = Fonts::new();
+    font::add_stand_in_faces(&mut fonts, &table, ["Ghost"]);
+    let ghost = fonts.classify_in("Ghost", false, false, &table);
+    let arial = fonts.classify_in("Arial", false, false, &table);
+    let ghost_line = fonts.get(ghost.0).single_line_pt(11.0);
+    let arial_line = fonts.get(arial.0).single_line_pt(11.0);
+    assert!(
+        (ghost_line - arial_line).abs() < 0.01,
+        "Ghost lays Arial's line {arial_line}, not Segoe UI's; got {ghost_line}"
     );
 }
 
@@ -737,6 +966,79 @@ fn a_family_with_an_embedded_copy_gets_no_stand_in() {
     let (own, embedded_step, _fonts) = embedded_fonts_only(run);
     assert!(own, "the embedded Palatino is the one painted");
     assert!(embedded_step, "and the report says so");
+}
+
+#[test]
+fn a_bold_only_embedded_copy_gets_no_stand_in_either() {
+    use super::font_table::parse_font_table_xml;
+    // PR #357 review: the stand-in guard asks `embedded_index` for the
+    // regular face, and that lookup falls back to any embedded style. A
+    // document that embeds Palatino Bold alone keeps its bold for bold runs.
+    let run = || {
+        let table = parse_font_table_xml(
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+        );
+        let mut fonts = Fonts::new();
+        fonts.insert_embedded("Palatino", true, false, FaceId::SerifItalic.bytes());
+        font::add_stand_in_faces(&mut fonts, &table, ["Palatino"]);
+        let bold = fonts.classify_in("Palatino", true, false, &table);
+        let own = std::ptr::eq(fonts.get(bold.0).bytes(), FaceId::SerifItalic.bytes());
+        (own, bold.1.step == FontStep::Embedded, fonts)
+    };
+    let (own, embedded_step, _fonts) = embedded_fonts_only(run);
+    assert!(own, "the embedded Palatino Bold paints the bold run");
+    assert!(embedded_step, "and the report says so");
+}
+
+#[test]
+fn a_quoted_font_list_does_not_replace_an_embedded_face() {
+    use super::font_table::parse_font_table_xml;
+    // `'Tahoma', Arial`: Word does not unquote the first token, so it names
+    // no Tahoma, and the document's embedded Tahoma stays (PR #357 review).
+    let run = || {
+        let table = parse_font_table_xml(
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+        );
+        let mut fonts = Fonts::new();
+        fonts.insert_embedded("Tahoma", false, false, FaceId::SerifItalic.bytes());
+        font::add_stand_in_faces(&mut fonts, &table, ["'Tahoma', Arial", "\"Tahoma\", Arial"]);
+        let tahoma = fonts.classify_in("Tahoma", false, false, &table);
+        let own = std::ptr::eq(fonts.get(tahoma.0).bytes(), FaceId::SerifItalic.bytes());
+        (own, tahoma.1.step == FontStep::Embedded, fonts)
+    };
+    let (own, embedded_step, _fonts) = embedded_fonts_only(run);
+    assert!(own, "the embedded Tahoma is the one painted");
+    assert!(embedded_step, "and the report says so");
+}
+
+#[test]
+fn a_stand_in_does_not_hide_the_altname_endpoint_of_a_later_family() {
+    use super::font_table::parse_font_table_xml;
+    // "Myriad Pro", whose entry names Segoe UI, takes Segoe UI's line
+    // whichever of the two the document names first (PR #357 review): an
+    // earlier stand-in is not a face of the family's own.
+    let line = |names: [&'static str; 2]| {
+        move || {
+            let table = parse_font_table_xml(
+                r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Myriad Pro"><w:altName w:val="Segoe UI"/><w:family w:val="swiss"/></w:font></w:fonts>"#,
+            );
+            let mut fonts = Fonts::new();
+            font::add_stand_in_faces(&mut fonts, &table, names);
+            let myriad = fonts.classify_in("Myriad Pro", false, false, &table);
+            let segoe = fonts.classify_in("Segoe UI", false, false, &table);
+            (
+                fonts.get(myriad.0).single_line_pt(11.0),
+                fonts.get(segoe.0).single_line_pt(11.0),
+                fonts,
+            )
+        }
+    };
+    let (after, segoe, _fonts) = embedded_fonts_only(line(["Segoe UI", "Myriad Pro"]));
+    let (before, _, _fonts) = embedded_fonts_only(line(["Myriad Pro", "Segoe UI"]));
+    assert!(
+        (after - segoe).abs() < 0.01 && (before - segoe).abs() < 0.01,
+        "Myriad Pro steps Segoe UI's {segoe} in either order; got {after} and {before}"
+    );
 }
 
 /// A document whose body is one table cell of 5000 twips holding `cell`,
@@ -938,6 +1240,23 @@ fn an_emoji_run_sizes_no_cell_line() {
 }
 
 #[test]
+fn a_larger_emoji_run_sizes_no_cell_paragraph() {
+    // PR #367 review: the paragraph's own box took the largest run's size,
+    // the emoji's 20 pt, in the text's face; a one-line paragraph ending in
+    // a large emoji grew its row past the line Word steps (#363). The
+    // second row starts where the first one's height ends.
+    let body = r#"<w:p><w:r><w:t>Nine products are special containers.</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe UI Emoji" w:hAnsi="Segoe UI Emoji" w:cs="Segoe UI Emoji"/><w:sz w:val="40"/></w:rPr><w:t>♥</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>DND list additions</w:t></w:r></w:p>"#;
+    let docx = cell_docx(body, "Aptos", 24, NO_NUMBERING);
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(ys.len(), 2, "one line in each row: {ys:?}");
+    let step = ys[0] - ys[1];
+    assert!(
+        (step - 14.65).abs() < 0.02,
+        "a one-line Aptos 12 paragraph ending in a 20 pt emoji steps 14.65; got {step} (ys {ys:?})"
+    );
+}
+
+#[test]
 fn an_emoji_run_sizes_no_line_of_the_body() {
     // #363: the same paragraph on the page body. Since #356 gave "Segoe UI
     // Emoji" Segoe UI's tables, the body's tallest-face rule made the emoji
@@ -1008,6 +1327,50 @@ fn an_equation_without_cambria_math_paints_in_the_embedded_math_face() {
 }
 
 #[test]
+fn the_nary_union_is_painted_in_the_embedded_math_face() {
+    // #389 review: that Jubarte Math is embedded does not say which face
+    // set the n-ary union. Its /ToUnicode CMap maps a glyph to U+22C3 only
+    // when the page painted ⋃ in that face.
+    let body = format!(
+        r#"<w:p><m:oMathPara xmlns:m="{M}"><m:oMath><m:nary><m:naryPr><m:chr m:val="&#x22C3;"/></m:naryPr><m:sub><m:r><m:t>i</m:t></m:r></m:sub><m:sup/><m:e><m:r><m:t>A</m:t></m:r></m:e></m:nary></m:oMath></m:oMathPara></w:p>"#
+    );
+    let docx = normal_style_docx(&body, "Calibri", 22);
+    let options = PdfOptions {
+        compress: false,
+        ..PdfOptions::default()
+    };
+    let pdf = embedded_fonts_only(|| docx_to_pdf_with(&docx, options)).expect("union converts");
+    let text = String::from_utf8_lossy(&pdf);
+    let cmap_of = |font: &str| -> Option<String> {
+        let at = text.find(&format!("/Subtype /Type0 /BaseFont /{font} "))?;
+        let rest = &text[at..];
+        let refs = rest[rest.find("/ToUnicode ")? + "/ToUnicode ".len()..]
+            .split(' ')
+            .next()?
+            .to_string();
+        let obj = text.find(&format!("\n{refs} 0 obj\n"))?;
+        let body = &text[obj..];
+        Some(body[..body.find("endstream")?].to_string())
+    };
+    let math = base_fonts(&pdf)
+        .into_iter()
+        .find(|n| n.contains("JubarteMath"))
+        .expect("the union's face is embedded");
+    let cmap = cmap_of(&math).expect("Jubarte Math carries a /ToUnicode CMap");
+    assert!(
+        cmap.contains("> <22C3>"),
+        "the n-ary union is a glyph of Jubarte Math; cmap={cmap}"
+    );
+    for other in base_fonts(&pdf).iter().filter(|n| **n != math) {
+        let other_cmap = cmap_of(other).unwrap_or_default();
+        assert!(
+            !other_cmap.contains("> <22C3>"),
+            "no other face paints the union: {other}"
+        );
+    }
+}
+
+#[test]
 fn the_math_stand_in_has_a_math_table_and_the_nary_union() {
     // The face an equation resolves for Cambria Math, when the machine
     // has none, lays out on its own MATH constants and draws U+22C3.
@@ -1065,4 +1428,108 @@ fn an_unusable_cambria_math_gives_way_to_the_stand_in() {
             "{what}: the unusable face was kept"
         );
     }
+}
+
+/// A family with one usable face and one unusable one: the unusable one
+/// goes, the usable one stays, and the regular slot the equation paints in
+/// is served (a usable bold beside a CFF regular left the regular to the
+/// Cambria slot's stand-in, which has no MATH table).
+#[test]
+fn a_mixed_cambria_math_keeps_its_usable_face_and_serves_the_regular() {
+    let stand_in: &[u8] = include_bytes!("../../../assets/fonts/JubarteMath-Regular.ttf");
+    let cff: &[u8] = include_bytes!("../../../../../tests/fixtures/fonts/STIXTwoMath.otf");
+    let mut embedded = font::EmbeddedFonts::new();
+    embedded.insert(
+        ("cambria math".to_string(), false, false),
+        std::sync::Arc::from(cff),
+    );
+    embedded.insert(
+        ("cambria math".to_string(), true, false),
+        std::sync::Arc::from(stand_in),
+    );
+    font::add_math_fallback(&mut embedded);
+    assert_eq!(embedded.len(), 2, "{:?}", embedded.keys());
+    assert_eq!(
+        &embedded[&("cambria math".to_string(), true, false)][..],
+        stand_in,
+        "the usable bold stays"
+    );
+    assert_eq!(
+        &embedded[&("cambria math".to_string(), false, false)][..],
+        stand_in,
+        "the CFF regular gives way to the stand-in"
+    );
+}
+
+#[test]
+fn a_cell_line_whose_smaller_run_has_the_taller_ascent_keeps_its_text() {
+    // PR #364 review: the baseline drops by the tallest inked ascent (Segoe
+    // Print's, 1.2476 em at 9.5 pt) where the line's box was the largest
+    // run's (Times New Roman 10 pt); with no margin under it the line fell
+    // below the row's floor and was not painted.
+    let cell = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/></w:rPr><w:t>A</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe Print" w:hAnsi="Segoe Print"/><w:sz w:val="19"/></w:rPr><w:t>B</w:t></w:r></w:p>"#;
+    let docx = cell_docx(cell, "Times New Roman", 20, NO_NUMBERING);
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(ys.len(), 1, "the cell keeps its line: {ys:?}");
+}
+
+#[test]
+fn a_cell_line_of_script_its_face_lacks_steps_as_the_body_line_does() {
+    // PR #364 review: a cell line measured its runs in the face they ask
+    // for, where the body measures them in the face that paints them
+    // (`Layout::line_face_metrics`, `ink_pieces`): Chinese, Thai,
+    // Devanagari or Hebrew text in a face without those glyphs falls down
+    // the script cascade. A cell steps that line as the body does.
+    for text in ["中文字", "ภาษาไทย", "हिन्दी", "עברית"] {
+        let paras =
+            format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p><w:p><w:r><w:t>x</w:t></w:r></w:p>");
+        let pitch = |docx: Vec<u8>| {
+            let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+            assert_eq!(ys.len(), 2, "{text}: two lines: {ys:?}");
+            ys[0] - ys[1]
+        };
+        let body = pitch(normal_style_docx(&paras, "Courier New", 24));
+        let cell = pitch(cell_docx(&paras, "Courier New", 24, NO_NUMBERING));
+        assert!(
+            (body - cell).abs() < 0.02,
+            "{text}: the cell steps {cell}, the body {body}"
+        );
+    }
+}
+
+#[test]
+fn the_tallest_cell_face_does_not_depend_on_the_runs_order() {
+    // PR #364 review: a tolerance compare is not transitive. Three faces
+    // whose lines lie 0.0008 pt apart tie pairwise with their neighbours
+    // but not end to end, and a fold over them picked a different face as
+    // the runs were reordered.
+    let faces = [(12.0, 9.0), (12.0008, 8.0), (12.0016, 7.0)];
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let picks: Vec<usize> = orders
+        .iter()
+        .map(|order| {
+            order
+                .iter()
+                .copied()
+                .reduce(|a, b| {
+                    if cell_measure::line_outranks(faces[b], faces[a]) {
+                        b
+                    } else {
+                        a
+                    }
+                })
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        picks.iter().all(|&p| p == picks[0]),
+        "one face whatever the order: {picks:?}"
+    );
 }

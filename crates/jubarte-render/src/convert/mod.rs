@@ -715,7 +715,16 @@ fn with_layout<T>(
     };
     // List and page numbers in an East Asian format paint characters the
     // text never holds (a footer's ideographEnclosedCircle PAGE label).
-    let numbering = pkg.part_string("word/numbering.xml");
+    // The part is the one the main part relates to, as the list loader
+    // reads it (PR #357 review: a renamed part kept its fonts unseen).
+    let numbering = pkg.part_string(&main_rel_part(&pkg, "numbering", "word/numbering.xml"));
+    // Numbering names the fonts of its markers in its own part, in no
+    // other list: they load like the text's, before any stand-in is made
+    // (an installed family the font table omits keeps its own line).
+    if let Some(text) = numbering.as_deref() {
+        family_names.extend(rfont_names(text));
+        run_faces.extend(latin_font_names(text));
+    }
     let writes = |test: fn(char) -> bool| {
         any_text(test)
             || [Some(xml.as_str()), numbering.as_deref()]
@@ -767,16 +776,13 @@ fn with_layout<T>(
     }
     let mut fonts = Fonts::for_document(&embedded);
     // A family the catalogue has no slot for keeps its line on the slot's
-    // program (#348, #356). Numbering names the fonts of its bullets in its
-    // own part, in no other list.
-    let numbering_names = numbering.as_deref().map(rfont_names).unwrap_or_default();
+    // program (#348, #356); numbering's fonts are among `family_names`.
     font::add_stand_in_faces(
         &mut fonts,
         &table,
         family_names
             .iter()
             .chain(run_faces.iter())
-            .chain(&numbering_names)
             .map(String::as_str),
     );
     let (laid, unavailable) = font::with_font_failure(|| {
@@ -1079,3 +1085,13 @@ mod embedded_only_tests;
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/cjk_fallback_cascade_tests.rs"]
 mod cjk_fallback_cascade_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/registered_font_tests.rs"]
+mod registered_font_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/east_asian_at_least_grid_tests.rs"]
+mod east_asian_at_least_grid_tests;

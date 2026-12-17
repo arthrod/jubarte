@@ -1,0 +1,447 @@
+{
+  "//": "SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC; SPDX-License-Identifier: Apache-2.0",
+  "version": 1,
+  "about": "The npm font pack's build recipe: the upstream files it is made of, pinned to one google/fonts commit, and the exact instancing of every file in fonts/. build_fonts.py reads this and makes the pack; the .ttf files are a build output and are not in git.",
+  "generator": {
+    "script": "build_fonts.py",
+    "fonttools": "4.69.1",
+    "upstream_repo": "https://github.com/google/fonts",
+    "upstream_commit": "97b86ff6f36da243cc5de16185f9e82eebec2970"
+  },
+  "recipe_defaults": {
+    "instancer": {
+      "inplace": false,
+      "update_font_names": true,
+      "optimize": true
+    },
+    "drop_tables": [
+      "fvar",
+      "gvar",
+      "avar",
+      "HVAR",
+      "VVAR",
+      "MVAR",
+      "STAT",
+      "fpgm",
+      "prep",
+      "cvt ",
+      "cvt1",
+      "cvt2"
+    ]
+  },
+  "upstream": [
+    {
+      "path": "ofl/lato/Lato-Bold.ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/lato/Lato-Bold.ttf",
+      "sha256": "8a0aace75d33794eece4b28187bfc1df0bbd2888b5d8a56e01788c8d65d16be1",
+      "bytes": 656544
+    },
+    {
+      "path": "ofl/lato/Lato-BoldItalic.ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/lato/Lato-BoldItalic.ttf",
+      "sha256": "62c1b7f0d2e74b45960154c3520efc337b553db0961bfdc950d5618334596cc8",
+      "bytes": 698364
+    },
+    {
+      "path": "ofl/lato/Lato-Italic.ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/lato/Lato-Italic.ttf",
+      "sha256": "e399c44efe1387100531d26c7e4800c5d12251b890d6654a3098c7c679cb1786",
+      "bytes": 722900
+    },
+    {
+      "path": "ofl/lato/Lato-Light.ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/lato/Lato-Light.ttf",
+      "sha256": "cf2a774503baf418d584f49967bd160e1e03f087c13b25602f28024ec7788f08",
+      "bytes": 643884
+    },
+    {
+      "path": "ofl/lato/Lato-Regular.ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/lato/Lato-Regular.ttf",
+      "sha256": "d636e4683231f931eda222d588e944d082bfd3bdba02f928bee461c0f185b251",
+      "bytes": 656568
+    },
+    {
+      "path": "ofl/lato/OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/lato/OFL.txt",
+      "sha256": "74ba064d03f1f1c4a952da936c3eb71866c34404916734de3cae73b34357e59e",
+      "bytes": 4407
+    },
+    {
+      "path": "ofl/montserrat/Montserrat-Italic[wght].ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/montserrat/Montserrat-Italic[wght].ttf",
+      "sha256": "51607f316bc020e59f03cbf51543eecffbea501c0b31d73e5b82927c5cca442c",
+      "bytes": 762376
+    },
+    {
+      "path": "ofl/montserrat/Montserrat[wght].ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/montserrat/Montserrat[wght].ttf",
+      "sha256": "0f7b311b2f3279e4eef9b2f968bcdbab6e28f4daeb1f049f4f278a902bcd82f7",
+      "bytes": 744936
+    },
+    {
+      "path": "ofl/montserrat/OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/montserrat/OFL.txt",
+      "sha256": "8b7141c03fa4f8d44e6345d5d4931709290f0f67875e452e95ac1fd3a027802e",
+      "bytes": 4400
+    },
+    {
+      "path": "ofl/notosansjp/NotoSansJP[wght].ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/notosansjp/NotoSansJP[wght].ttf",
+      "sha256": "c2f3b4d463500a2ddcd3849cded1fceeb9fd6d1c32e6cbecd568453ba50fc68f",
+      "bytes": 9589900
+    },
+    {
+      "path": "ofl/notosansjp/OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/notosansjp/OFL.txt",
+      "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+      "bytes": 4388
+    },
+    {
+      "path": "ofl/notosanstc/NotoSansTC[wght].ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/notosanstc/NotoSansTC[wght].ttf",
+      "sha256": "864727d210d54f2537bbe23b3a839436c3992af72de9322af5270897246bd44f",
+      "bytes": 11941968
+    },
+    {
+      "path": "ofl/notosanstc/OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/notosanstc/OFL.txt",
+      "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+      "bytes": 4388
+    },
+    {
+      "path": "ofl/notoserifjp/NotoSerifJP[wght].ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/notoserifjp/NotoSerifJP[wght].ttf",
+      "sha256": "2fd527ba12b6a44ec30d796d633360da0aeba6c5d4af1304ce12bb4dc15a7dfc",
+      "bytes": 13574352
+    },
+    {
+      "path": "ofl/notoserifjp/OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/notoserifjp/OFL.txt",
+      "sha256": "5e0da210fb04058a8c0087985d2d456b931c2579811a49655721d3cf0c36b6d6",
+      "bytes": 4350
+    },
+    {
+      "path": "ofl/roboto/OFL.txt",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/roboto/OFL.txt",
+      "sha256": "061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41",
+      "bytes": 4394
+    },
+    {
+      "path": "ofl/roboto/Roboto-Italic[wdth,wght].ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/roboto/Roboto-Italic[wdth,wght].ttf",
+      "sha256": "9725a847af6b460ffca162ae66d20dad48b01876137947180b42d7dcd7887182",
+      "bytes": 530944
+    },
+    {
+      "path": "ofl/roboto/Roboto[wdth,wght].ttf",
+      "url": "https://raw.githubusercontent.com/google/fonts/97b86ff6f36da243cc5de16185f9e82eebec2970/ofl/roboto/Roboto[wdth,wght].ttf",
+      "sha256": "d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134",
+      "bytes": 488584
+    }
+  ],
+  "outputs": [
+    {
+      "file": "fonts/Lato-Regular.ttf",
+      "sha256": "18d20af839879647e882f585238ad471a4e4286a934e8a5099400b431e8ef2c4",
+      "bytes": 653132,
+      "from": "ofl/lato/Lato-Regular.ttf",
+      "recipe": {
+        "kind": "static"
+      },
+      "source_date_epoch": 1797037979
+    },
+    {
+      "file": "fonts/Lato-Bold.ttf",
+      "sha256": "6efccc850f91f60af150c4c86f91e438789c62ec02134a47222c87f5d336d477",
+      "bytes": 653108,
+      "from": "ofl/lato/Lato-Bold.ttf",
+      "recipe": {
+        "kind": "static"
+      },
+      "source_date_epoch": 1797037979
+    },
+    {
+      "file": "fonts/Lato-Italic.ttf",
+      "sha256": "f543b8677c00f0b431b1a05d4d8291fceb5143878f57b8e78ffbccaedc1bcec7",
+      "bytes": 719464,
+      "from": "ofl/lato/Lato-Italic.ttf",
+      "recipe": {
+        "kind": "static"
+      },
+      "source_date_epoch": 1797037979
+    },
+    {
+      "file": "fonts/Lato-BoldItalic.ttf",
+      "sha256": "88c2b9f8b512f41ecf5c32b23ec4c65a5a251e4b550a677399f92043592df431",
+      "bytes": 694928,
+      "from": "ofl/lato/Lato-BoldItalic.ttf",
+      "recipe": {
+        "kind": "static"
+      },
+      "source_date_epoch": 1797037979
+    },
+    {
+      "file": "fonts/Lato-Light.ttf",
+      "sha256": "ec568247c84542ce20d4b3a2a84169ddcdd12b8f1ebe2b9350ade85b2a3a9c17",
+      "bytes": 640448,
+      "from": "ofl/lato/Lato-Light.ttf",
+      "recipe": {
+        "kind": "static"
+      },
+      "source_date_epoch": 1797037979
+    },
+    {
+      "file": "fonts/Montserrat-Regular.ttf",
+      "sha256": "595bc459b6e598debe2670d7f319613654b6a5d726d0325a6d3ecefe136105fb",
+      "bytes": 369816,
+      "from": "ofl/montserrat/Montserrat[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 400
+        }
+      },
+      "source_date_epoch": 1797037982
+    },
+    {
+      "file": "fonts/Montserrat-Bold.ttf",
+      "sha256": "2ba09851a3d9e8971326a21f9625905715e63026b4517a47a2d565118d1209af",
+      "bytes": 369924,
+      "from": "ofl/montserrat/Montserrat[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 700
+        }
+      },
+      "source_date_epoch": 1797037984
+    },
+    {
+      "file": "fonts/Montserrat-Italic.ttf",
+      "sha256": "f4b98264e59dc82a7c1e3292265097efe52a02df864b90e6a5d245d95c8bc32e",
+      "bytes": 379840,
+      "from": "ofl/montserrat/Montserrat-Italic[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 400
+        }
+      },
+      "source_date_epoch": 1797037986
+    },
+    {
+      "file": "fonts/Montserrat-BoldItalic.ttf",
+      "sha256": "68bea7b0190ee41c50315aa4ba6e44528abde00255d1ae363600438856a2e8c5",
+      "bytes": 380068,
+      "from": "ofl/montserrat/Montserrat-Italic[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 700
+        }
+      },
+      "source_date_epoch": 1797037989
+    },
+    {
+      "file": "fonts/Roboto-Regular.ttf",
+      "sha256": "4bc767c01ecdf9973e8af771fced4402ee2294a5a18a705474f6a96a82af3f34",
+      "bytes": 152472,
+      "from": "ofl/roboto/Roboto[wdth,wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wdth": 100,
+          "wght": 400
+        }
+      },
+      "source_date_epoch": 1797037989
+    },
+    {
+      "file": "fonts/Roboto-Bold.ttf",
+      "sha256": "e74ed0298c072ba9aaa9b1fd644281aed42971e8b33a9615c7544e9261184e77",
+      "bytes": 153180,
+      "from": "ofl/roboto/Roboto[wdth,wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wdth": 100,
+          "wght": 700
+        }
+      },
+      "source_date_epoch": 1797037990
+    },
+    {
+      "file": "fonts/Roboto-Italic.ttf",
+      "sha256": "aaf706008879d37a53319ee84040e4f621efaa5acbe68719c81433674ec116d9",
+      "bytes": 158104,
+      "from": "ofl/roboto/Roboto-Italic[wdth,wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wdth": 100,
+          "wght": 400
+        }
+      },
+      "source_date_epoch": 1797037990
+    },
+    {
+      "file": "fonts/Roboto-BoldItalic.ttf",
+      "sha256": "2868fbb87016c0207906dd821f1845483b5edec93bfda1a01733dca38228bd3f",
+      "bytes": 159036,
+      "from": "ofl/roboto/Roboto-Italic[wdth,wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wdth": 100,
+          "wght": 700
+        }
+      },
+      "source_date_epoch": 1797037990
+    },
+    {
+      "file": "fonts/NotoSansJP-Regular.ttf",
+      "sha256": "4e70383bc2277865e12c996c71526d301c58125ca5bc4152691d6fa50f2df5a3",
+      "bytes": 5766740,
+      "from": "ofl/notosansjp/NotoSansJP[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 400
+        }
+      },
+      "source_date_epoch": 1797037994
+    },
+    {
+      "file": "fonts/NotoSansJP-Bold.ttf",
+      "sha256": "a6597a926cb59bc70450864919d098c95d6d489c85e89f4da9d24b06d390d34f",
+      "bytes": 5761540,
+      "from": "ofl/notosansjp/NotoSansJP[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 700
+        }
+      },
+      "source_date_epoch": 1797037997
+    },
+    {
+      "file": "fonts/NotoSansJP-Light.ttf",
+      "sha256": "3625559a621a29aca24e554e482576eb9befc39c36dfca86d3e6d0931b1b1178",
+      "bytes": 5770712,
+      "from": "ofl/notosansjp/NotoSansJP[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 300
+        }
+      },
+      "source_date_epoch": 1797038000
+    },
+    {
+      "file": "fonts/NotoSerifJP-Regular.ttf",
+      "sha256": "56172cc075691b498c785de4b0e442eae8e5470d25fcc99bf1fc01c84a98732b",
+      "bytes": 8079824,
+      "from": "ofl/notoserifjp/NotoSerifJP[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 400
+        }
+      },
+      "source_date_epoch": 1797038005
+    },
+    {
+      "file": "fonts/NotoSerifJP-Bold.ttf",
+      "sha256": "e58f06d7cedd385909f2fbeb164e02ce4ddf6a0e3b1cd04dfc71c451e739a17f",
+      "bytes": 8074092,
+      "from": "ofl/notoserifjp/NotoSerifJP[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 700
+        }
+      },
+      "source_date_epoch": 1797038009
+    },
+    {
+      "file": "fonts/NotoSansTC-Regular.ttf",
+      "sha256": "c40ef3568eac9f72c61b6f16d9c2c6f8f4fba0d4f2201f3d8f65398c24bd3e5e",
+      "bytes": 7149036,
+      "from": "ofl/notosanstc/NotoSansTC[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 400
+        }
+      },
+      "source_date_epoch": 1797038013
+    },
+    {
+      "file": "fonts/NotoSansTC-Bold.ttf",
+      "sha256": "7d6299f9a11ccc9d2f9dcefced2e5cdd1da5870303f53ed57df3ef913aad3b19",
+      "bytes": 7143568,
+      "from": "ofl/notosanstc/NotoSansTC[wght].ttf",
+      "recipe": {
+        "kind": "instance",
+        "axes": {
+          "wght": 700
+        }
+      },
+      "source_date_epoch": 1797038018
+    },
+    {
+      "file": "fonts/OFL-lato.txt",
+      "sha256": "74ba064d03f1f1c4a952da936c3eb71866c34404916734de3cae73b34357e59e",
+      "bytes": 4407,
+      "from": "ofl/lato/OFL.txt",
+      "recipe": {
+        "kind": "copy"
+      }
+    },
+    {
+      "file": "fonts/OFL-montserrat.txt",
+      "sha256": "8b7141c03fa4f8d44e6345d5d4931709290f0f67875e452e95ac1fd3a027802e",
+      "bytes": 4400,
+      "from": "ofl/montserrat/OFL.txt",
+      "recipe": {
+        "kind": "copy"
+      }
+    },
+    {
+      "file": "fonts/OFL-roboto.txt",
+      "sha256": "061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41",
+      "bytes": 4394,
+      "from": "ofl/roboto/OFL.txt",
+      "recipe": {
+        "kind": "copy"
+      }
+    },
+    {
+      "file": "fonts/OFL-notosansjp.txt",
+      "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+      "bytes": 4388,
+      "from": "ofl/notosansjp/OFL.txt",
+      "recipe": {
+        "kind": "copy"
+      }
+    },
+    {
+      "file": "fonts/OFL-notosanstc.txt",
+      "sha256": "1c05c68c34f9708415aada51f17e1b0092d2cea709bf4a94cd38114f9e73d7d9",
+      "bytes": 4388,
+      "from": "ofl/notosanstc/OFL.txt",
+      "recipe": {
+        "kind": "copy"
+      }
+    },
+    {
+      "file": "fonts/OFL-notoserifjp.txt",
+      "sha256": "5e0da210fb04058a8c0087985d2d456b931c2579811a49655721d3cf0c36b6d6",
+      "bytes": 4350,
+      "from": "ofl/notoserifjp/OFL.txt",
+      "recipe": {
+        "kind": "copy"
+      }
+    }
+  ]
+}

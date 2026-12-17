@@ -9,6 +9,8 @@ except for what is listed here.
 | `assets/fonts/Carlito-*.ttf` | Carlito, Copyright (c) 2010-2013 tyPoland Lukasz Dziedzic | OFL-1.1, text in [`assets/fonts/LICENSE-Carlito`](assets/fonts/LICENSE-Carlito) |
 | `assets/fonts/Liberation*.ttf` | Liberation Sans, Serif and Mono, Digitized data copyright (c) 2010 Google Corporation and Copyright (c) 2012 Red Hat, Inc. | OFL-1.1, text in [`assets/fonts/LICENSE-Liberation`](assets/fonts/LICENSE-Liberation) |
 | `assets/fonts/JubarteMath-Regular.ttf` | Jubarte Math, a Modified Version of STIX Two Math 2.13: Copyright (c) 2001-2021 by the STI Pub Companies, consisting of the American Chemical Society, the American Institute of Physics, the American Mathematical Society, the American Physical Society, Elsevier, Inc., and The Institute of Electrical and Electronic Engineers, Inc., with Reserved Font Name STIX Two; Copyright (c) 2013-2020 Tiro Typeworks Ltd. | OFL-1.1, text in [`assets/fonts/LICENSE-JubarteMath`](assets/fonts/LICENSE-JubarteMath) |
+| `src/convert/tests/fixtures/NotoSansJP-Regular-subset.ttf`<br>`src/convert/tests/fixtures/OFL-notosansjp.txt` | Noto Sans JP, cut down to the glyphs the renderer's tests draw: Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source' | OFL-1.1, text in [`src/convert/tests/fixtures/OFL-notosansjp.txt`](src/convert/tests/fixtures/OFL-notosansjp.txt) |
+| `src/convert/tests/fixtures/NotoSerifJP-Regular-subset.ttf`<br>`src/convert/tests/fixtures/OFL-notoserifjp.txt` | Noto Serif JP, cut down to the glyphs the renderer's tests draw: Copyright 2012 Google Inc. All Rights Reserved. | OFL-1.1, text in [`src/convert/tests/fixtures/OFL-notoserifjp.txt`](src/convert/tests/fixtures/OFL-notoserifjp.txt) |
 
 ## markdown2pdf
 
@@ -56,3 +58,11 @@ draw, and it is renamed, because "STIX Two" is a Reserved Font Name.
 `scripts/build_math_font.py` builds it. It keeps the SIL Open Font License
 1.1, whose text, with the original copyright notice, is in
 `assets/fonts/LICENSE-JubarteMath`.
+
+Two of the renderer's tests need a Japanese font program to stand in for a
+Word family: the renderer measures it, embeds it in a PDF and shapes a
+line with it. The npm font pack carries the faces they use, but that pack
+is a build output, so the tests read the two cut-down faces in
+`src/convert/tests/fixtures/` instead. The cut keeps every table that
+decides a metric whole, and `src/convert/tests/fixtures/make_fixtures.py`
+makes them from the pack.

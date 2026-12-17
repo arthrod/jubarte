@@ -257,7 +257,11 @@ fn cell_list_marker_lifts_once_while_exact_and_minimum_spacing_retain_authored_b
         source.style.line_exact = exact;
         source.style.line_at_least = minimum;
         source.style.line_mult = multiple;
-        let (size, height) = cell_runs_line_box(&fonts, &source.runs, &source.style);
+        let (size, height) = cell_runs_line_box(
+            &fonts,
+            &source.runs.iter().collect::<Vec<_>>(),
+            &source.style,
+        );
         assert_eq!(size, 24.0);
         close(height, expected);
         assert_eq!(source.runs[0].text, "1. ");

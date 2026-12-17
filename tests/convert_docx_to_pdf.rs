@@ -1382,7 +1382,9 @@ fn ul_trail_space_keeps_the_trailing_whitespace_decorated() {
     let body = format!(
         "<w:p><w:ins w:id=\"1\" {date}><w:r>\
            <w:t xml:space=\"preserve\">fresh{pad}</w:t></w:r></w:ins></w:p>\
-         <w:p><w:ins w:id=\"2\" {date}><w:r><w:t>fresh</w:t></w:r></w:ins></w:p>{LETTER_SECT}"
+         <w:p><w:ins w:id=\"2\" {date}><w:r><w:t>fresh</w:t></w:r></w:ins></w:p>\
+         <w:p><w:r><w:t xml:space=\"preserve\">fresh{pad}</w:t></w:r>\
+           <w:r><w:t>tail</w:t></w:r></w:p>{LETTER_SECT}"
     );
     let docx = minimal_docx_with_settings(&body, "<w:compat><w:ulTrailSpace/></w:compat>");
     let pdf = docx_to_pdf(&docx).expect("convert with ulTrailSpace");
@@ -1394,9 +1396,18 @@ fn ul_trail_space_keeps_the_trailing_whitespace_decorated() {
     } else {
         (rows[1], rows[0])
     };
+    // The mark runs through the whole pad (Word: to 132.00, 36pt past the
+    // ink at 96.00): to where the same text followed by "tail" starts the
+    // tail, whatever face paints it. A mark that stopped short of the pad
+    // fails (#437 review).
+    let (tail_x, _) = pdf_literal_td_xy(&pdf, "tail").expect("tail painted");
     assert!(
-        padded.1 - plain.1 > 10.0,
-        "the padding keeps its mark with ulTrailSpace: {rows:?}"
+        (padded.1 - tail_x).abs() < 1.0,
+        "the padding keeps its mark to its end with ulTrailSpace: {rows:?}, pad ends at {tail_x}"
+    );
+    assert!(
+        tail_x - plain.1 > 20.0,
+        "the plain line's mark ends at its last glyph, before the pad: {rows:?}"
     );
 }
 #[test]
@@ -4181,6 +4192,24 @@ fn autofit_table_rule_xs_in(
     short_row: bool,
     nested: bool,
 ) -> Vec<f32> {
+    autofit_table_rule_xs_spaced(grid, tcw, headers, compat, short_row, nested, 0)
+}
+
+/// The same table with `spacing` twips of tblCellSpacing (none at 0).
+fn autofit_table_rule_xs_spaced(
+    grid: &[u32],
+    tcw: &[u32],
+    headers: &[&str; 5],
+    compat: u8,
+    short_row: bool,
+    nested: bool,
+    spacing: u32,
+) -> Vec<f32> {
+    let cell_spacing = if spacing == 0 {
+        String::new()
+    } else {
+        format!("<w:tblCellSpacing w:w=\"{spacing}\" w:type=\"dxa\"/>")
+    };
     let cell = |text: &str, w: u32, head: bool| {
         let shade = if head {
             r#"<w:shd w:val="clear" w:color="auto" w:fill="BFBFBF"/>"#
@@ -4217,7 +4246,7 @@ fn autofit_table_rule_xs_in(
         .collect();
     let table = format!(
         "<w:tbl><w:tblPr><w:tblStyle w:val=\"TableGrid\"/>\
-         <w:tblW w:w=\"0\" w:type=\"auto\"/>\
+         <w:tblW w:w=\"0\" w:type=\"auto\"/>{cell_spacing}\
          <w:tblLook w:val=\"04A0\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"1\" \
          w:lastColumn=\"0\" w:noHBand=\"0\" w:noVBand=\"1\"/></w:tblPr>\
          <w:tblGrid>{cols}</w:tblGrid>{rows}</w:tbl>"
@@ -4295,6 +4324,33 @@ fn an_autofit_table_whose_cells_outrun_its_measure_keeps_its_grid() {
             word[i]
         );
     }
+}
+
+/// Cell spacing leaves less room for the columns: the agreed widths of
+/// a9e2f2c9c6's table, shared in a room they outrun, keep the table
+/// inside that room when the table spaces its cells (#418 review, CodeAnt
+/// on table_widths.rs: the spacing between and around the cells was
+/// added on top of a room that had not given it up, so the table ran
+/// five gaps past it). The content-fit path gives the gaps up the same
+/// way (`content_autofit_widths`).
+#[test]
+fn an_autofit_table_that_spaces_its_cells_keeps_within_its_room() {
+    let tcw = [2398u32, 3267, 2700, 2610, 2880];
+    let plain = autofit_table_rule_xs(&A9E2F2C9C6_GRID, &tcw, &A9E2F2C9C6_HEADERS);
+    let spaced = autofit_table_rule_xs_spaced(
+        &A9E2F2C9C6_GRID,
+        &tcw,
+        &A9E2F2C9C6_HEADERS,
+        14,
+        false,
+        false,
+        100,
+    );
+    let span = |xs: &[f32]| xs.last().copied().unwrap_or(0.0) - xs.first().copied().unwrap_or(0.0);
+    assert!(
+        span(&spaced) <= span(&plain) + 0.5,
+        "the spaced table stays in the room the plain one fills: {spaced:?} against {plain:?}"
+    );
 }
 
 #[test]
@@ -9203,7 +9259,7 @@ fn a_split_row_whose_carried_over_cell_is_empty_starts_the_next_row_where_word_d
         c2 = para("C2"),
         c3 = para("C3"),
         next = para("NextRow"),
-        blank = format!("<w:p>{line}</w:p>")
+        blank = format_args!("<w:p>{line}</w:p>")
     );
     let compat = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
                   w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
@@ -9257,7 +9313,7 @@ fn a_table_whose_rows_do_not_split_keeps_its_row_positions() {
         c2 = para("C2"),
         c3 = para("C3"),
         next = para("NextRow"),
-        blank = format!("<w:p>{line}</w:p>")
+        blank = format_args!("<w:p>{line}</w:p>")
     );
     let compat = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
                   w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
@@ -16174,6 +16230,24 @@ fn table_cell_underline_stops_at_ink_not_xml_space_padding() {
 }
 
 #[test]
+fn an_empty_paragraphs_underlined_mark_paints_no_rule() {
+    // PR #350 review: the strut of an empty paragraph (" ", #345) takes the
+    // mark's rPr, underline and colour included. A line with no ink draws no
+    // underline (#434), so the empty paragraph paints nothing, as Word's
+    // does.
+    let body = "<w:p><w:pPr><w:rPr><w:b/><w:color w:val=\"2563EB\"/><w:u w:val=\"single\"/></w:rPr></w:pPr></w:p>\
+         <w:p><w:pPr><w:rPr><w:color w:val=\"2563EB\"/><w:u w:val=\"single\"/><w:sz w:val=\"28\"/></w:rPr></w:pPr></w:p>\
+         <w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>";
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert empty underlined marks");
+    let rules = pdf_fill_rects(&pdf, 0.145, 0.388, 0.922);
+    assert!(
+        rules.is_empty(),
+        "an empty paragraph draws no underline: {rules:?}"
+    );
+}
+
+#[test]
 fn official_sample_iter2_github_underline_stops_before_cell_edge() {
     // Word p1 right-cell hyperlink underline is 374.9–488.9. Ours ran
     // to clip_right 540 through generator xml:space padding.
@@ -18049,6 +18123,28 @@ fn list_level_caps_on_capitalises_the_label_under_a_plain_style() {
     assert!(
         painted.contains("Body"),
         "the level's caps reach the label alone, not the body; painted={painted}"
+    );
+}
+
+#[test]
+fn list_level_small_caps_paints_the_label_in_capitals() {
+    // Review of #399: a level's own w:rPr/w:smallCaps draws its label in
+    // small capitals, as Word draws small-caps run text: "SCHEDULE 1",
+    // not the typed "Schedule 1".
+    let pdf = docx_to_pdf(&numbering_docx_with_styles(
+        SCHEDULE_HEADING_BODY,
+        Some(&schedule_numbering("<w:rPr><w:smallCaps/></w:rPr>")),
+        Some(&caps_style_xml(false)),
+    ))
+    .expect("convert small-caps list label");
+    let painted = pdf_winansi_text(&pdf);
+    assert!(
+        painted.contains("SCHEDULE 1"),
+        "the small-caps label paints in capitals; painted={painted}"
+    );
+    assert!(
+        !painted.contains("Schedule 1"),
+        "the label must not keep its typed case; painted={painted}"
     );
 }
 
@@ -21147,6 +21243,159 @@ fn a_left_framed_footer_takes_no_height_in_the_part() {
     );
 }
 
+/// A left text frame in a footer (no xAlign, hAnchor="margin",
+/// vAnchor="text") at `x`/`y` twips, its PAGE number at `half_points`.
+fn left_frame_at(x: u32, y: u32, half_points: u32, text: &str) -> String {
+    format!(
+        "<w:p><w:pPr><w:framePr w:wrap=\"none\" w:vAnchor=\"text\" w:hAnchor=\"margin\" \
+           w:x=\"{x}\" w:y=\"{y}\"/></w:pPr>\
+         <w:r><w:rPr><w:sz w:val=\"{half_points}\"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"
+    )
+}
+
+/// A footer document: `inner` in the default footer, one body line.
+fn left_frame_doc(inner: &str) -> Vec<u8> {
+    hf_docx(
+        &left_frame_body(1),
+        &[("rIdF1", "footer", "footer1.xml")],
+        &[("word/footer1.xml", left_frame_footer(inner))],
+    )
+}
+
+#[test]
+fn a_left_frame_with_a_positive_y_stands_below_its_anchor_line() {
+    // PR #383 review: `w:y` is down from the anchor's text top, and PDF y
+    // grows up. A frame 20pt down (y=400) in the anchor's own size has its
+    // baseline 20pt under the anchor's; we painted it 20pt above.
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 400, 22, "Q")
+    )))
+    .expect("convert");
+    let (_, yq) = pdf_glyph_text_xy(&pdf, "Q").expect("the frame paints");
+    let (_, yt) = pdf_glyph_text_xy(&pdf, "Footer text").expect("the anchor paints");
+    assert!(
+        (yt - 20.0 - yq).abs() < 0.5,
+        "the frame's baseline is 20pt under the anchor's; frame {yq}, anchor {yt}"
+    );
+}
+
+#[test]
+fn a_larger_left_frame_hangs_from_its_anchors_text_top() {
+    // PR #383 review: at y=0 the frame's top is the anchor's text top, so
+    // a 22pt frame on an 11pt line has its baseline lower than the line's
+    // by the difference of their ascents, not higher.
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 44, "Q")
+    )))
+    .expect("convert");
+    let (_, yq) = pdf_glyph_text_xy(&pdf, "Q").expect("the frame paints");
+    let (_, yt) = pdf_glyph_text_xy(&pdf, "Footer text").expect("the anchor paints");
+    assert!(
+        yq < yt - 5.0,
+        "the 22pt frame's baseline is under the 11pt line's; frame {yq}, anchor {yt}"
+    );
+}
+
+#[test]
+fn two_left_frames_on_one_line_keep_their_own_origins() {
+    // PR #383 review: two frame paragraphs before one anchor each stand at
+    // their own `w:x` (0 and 400 twips: 72pt and 92pt); we laid the second
+    // on from the end of the first.
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 22, "AAAAAAAAAA"),
+        left_frame_at(400, 0, 22, "Z")
+    )))
+    .expect("convert");
+    let (xa, _) = pdf_glyph_text_xy(&pdf, "AAAAAAAAAA").expect("the first frame paints");
+    let (xz, _) = pdf_glyph_text_xy(&pdf, "Z").expect("the second frame paints");
+    assert!(
+        (xa - 72.0).abs() < 0.5,
+        "the first frame at the margin; x={xa}"
+    );
+    assert!(
+        (xz - 92.0).abs() < 0.5,
+        "the second frame at the margin plus 20pt; x={xz}"
+    );
+}
+
+#[test]
+fn a_large_left_frame_adds_no_height_to_its_footer_line() {
+    // PR #383 review: the frame takes no height in the part, so a 48pt
+    // frame on the footer's 11pt line leaves the line where the line stands
+    // without it.
+    let plain = docx_to_pdf(&left_frame_doc(LEFT_FRAME_ANCHOR)).expect("convert plain");
+    let framed = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 96, "Q")
+    )))
+    .expect("convert framed");
+    let (_, y0) = pdf_glyph_text_xy(&plain, "Footer text").expect("plain line");
+    let (_, y1) = pdf_glyph_text_xy(&framed, "Footer text").expect("framed line");
+    assert!(
+        (y0 - y1).abs() < 0.2,
+        "the footer's line keeps its place beside a 48pt frame; {y0} vs {y1}"
+    );
+}
+
+#[test]
+fn a_wide_left_frame_does_not_wrap_its_anchor_line() {
+    // PR #383 review: the frame is not text of the anchor's line, so a
+    // frame as wide as the line does not push the anchor onto a second
+    // line.
+    let wide = "W".repeat(50);
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 22, &wide)
+    )))
+    .expect("convert");
+    let plain = docx_to_pdf(&left_frame_doc(LEFT_FRAME_ANCHOR)).expect("convert plain");
+    let (_, y0) = pdf_glyph_text_xy(&plain, "Footer text").expect("plain line");
+    let (_, y1) = pdf_glyph_text_xy(&pdf, "Footer text").expect("framed line");
+    assert!(
+        (y0 - y1).abs() < 0.2,
+        "the anchor's line stays one line; {y0} vs {y1}"
+    );
+}
+
+#[test]
+fn a_left_frame_before_a_header_table_reserves_no_line_above_it() {
+    // PR #383 review: a left frame floats, so a header table after it
+    // starts where it starts without the frame paragraph.
+    let table = "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>\
+         <w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>\
+           <w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+    let doc = |inner: &str| {
+        let header = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             {inner}<w:p/></w:hdr>"
+        );
+        let body = "<w:p><w:r><w:t>Body</w:t></w:r></w:p>\
+             <w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdH1\"/>\
+               <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+               <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+                 w:header=\"720\" w:footer=\"720\"/></w:sectPr>";
+        docx_to_pdf(&hf_docx(
+            body,
+            &[("rIdH1", "header", "header1.xml")],
+            &[("word/header1.xml", header)],
+        ))
+        .expect("convert header")
+    };
+    let plain = doc(table);
+    let framed = doc(&format!("{}{table}", left_frame_at(0, 0, 22, "Q")));
+    let (_, y0) = pdf_glyph_text_xy(&plain, "Cell").expect("plain cell");
+    let (_, y1) = pdf_glyph_text_xy(&framed, "Cell").expect("framed cell");
+    assert!(
+        (y0 - y1).abs() < 0.2,
+        "the table starts where it starts without the frame; {y0} vs {y1}"
+    );
+}
+
 #[test]
 fn a_header_line_inside_a_top_and_bottom_header_float_drops_under_it() {
     // English b/d3a0981e: header distance 0, empty header paragraphs, and
@@ -22875,16 +23124,17 @@ fn pdf_to_unicode_map(stream: &str) -> std::collections::HashMap<u16, String> {
         else {
             continue;
         };
-        let mut out = String::new();
-        for chunk in text.as_bytes().chunks(4) {
-            if chunk.len() < 4 {
-                break;
-            }
-            let hex = std::str::from_utf8(chunk).unwrap_or("0000");
-            if let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
-                out.push(c);
-            }
-        }
+        // The text is UTF-16: an astral character is a surrogate pair
+        // (PR #386 review).
+        let units: Vec<u16> = text
+            .as_bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter_map(|chunk| std::str::from_utf8(chunk).ok())
+            .filter_map(|hex| u16::from_str_radix(hex, 16).ok())
+            .collect();
+        let out: String = char::decode_utf16(units).filter_map(Result::ok).collect();
         if !out.is_empty() {
             map.insert(gid, out);
         }
@@ -22901,9 +23151,30 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
     let mut maps: std::collections::HashMap<usize, std::collections::HashMap<u16, String>> =
         std::collections::HashMap::new();
     let mut faces: Vec<(String, usize)> = Vec::new();
+    // Each Type0 font's object, in `faces` order.
+    let mut face_objs: Vec<usize> = Vec::new();
+    // A page's resource name for each font object: a face with a simple
+    // entry names its Type0 resource `…CID` while its `/BaseFont` keeps
+    // the face's name (PR #386 review).
+    let mut resources: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (num, body) in &objects {
         if body.contains("beginbfchar") {
             maps.insert(*num, pdf_to_unicode_map(body));
+        }
+        if let Some(fonts) = body
+            .split("/Font <<")
+            .nth(1)
+            .and_then(|s| s.split(">>").next())
+        {
+            let tokens: Vec<&str> = fonts.split_whitespace().collect();
+            for entry in tokens.windows(4) {
+                if let [name, obj, "0", "R"] = entry
+                    && let Some(name) = name.strip_prefix('/')
+                    && let Ok(obj) = obj.parse::<usize>()
+                {
+                    resources.insert(name.to_string(), obj);
+                }
+            }
         }
         if body.contains("/Subtype /Type0") {
             let name = body
@@ -22919,6 +23190,7 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(0);
             faces.push((name, cmap));
+            face_objs.push(*num);
         }
     }
     let mut painted: Vec<(String, String)> = faces
@@ -22935,7 +23207,10 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
         while i < tokens.len() {
             if tokens[i] == "Tf" && i >= 2 {
                 let name = tokens[i - 2].trim_start_matches('/');
-                current = faces.iter().position(|(face, _)| face == name);
+                current = resources
+                    .get(name)
+                    .and_then(|obj| face_objs.iter().position(|o| o == obj))
+                    .or_else(|| faces.iter().position(|(face, _)| face == name));
                 i += 1;
                 continue;
             }
@@ -22946,7 +23221,7 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
                     && lit.starts_with('<')
                     && lit.ends_with('>')
                 {
-                    for chunk in lit[1..lit.len() - 1].as_bytes().chunks(4) {
+                    for chunk in lit.as_bytes()[1..lit.len() - 1].chunks(4) {
                         if chunk.len() < 4 {
                             continue;
                         }
@@ -22964,6 +23239,29 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
         }
     }
     painted
+}
+
+#[test]
+fn the_to_unicode_reader_joins_a_surrogate_pair() {
+    // PR #386 review: pdf.rs writes `/ToUnicode` text as UTF-16, so an
+    // astral character is a surrogate pair; the reader dropped it.
+    let map = pdf_to_unicode_map("1 beginbfchar\n<0003> <D83DDE00>\n<0004> <4F5C>\nendbfchar\n");
+    assert_eq!(map.get(&3).map(String::as_str), Some("\u{1F600}"));
+    assert_eq!(map.get(&4).map(String::as_str), Some("作"));
+}
+
+#[test]
+fn the_face_text_reader_follows_the_resource_name_to_its_font() {
+    // PR #386 review: a face with a simple and a CID entry names its Type0
+    // resource `…CID` while its `/BaseFont` stays the face's name; the
+    // reader matched the resource name with the `/BaseFont` and lost the
+    // face's text.
+    let pdf = "1 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /Sans /ToUnicode 2 0 R >>\nendobj\n\
+               2 0 obj\n<< >>\nstream\n1 beginbfchar\n<0005> <0041>\nendbfchar\nendstream\nendobj\n\
+               3 0 obj\n<< /Type /Page /Resources << /Font << /SansCID 1 0 R >> >> >>\nendobj\n\
+               4 0 obj\n<< >>\nstream\nBT /SansCID 12 Tf <0005> Tj ET\nendstream\nendobj\n";
+    let painted = pdf_face_texts(pdf.as_bytes());
+    assert_eq!(painted, vec![("Sans".to_string(), "A".to_string())]);
 }
 
 #[test]
@@ -41477,8 +41775,8 @@ fn a_phantom_that_shows_nothing_paints_no_glyphs_and_keeps_its_width() {
     let visible = docx_to_pdf(&minimal_docx_body(&equation(""))).expect("convert visible phantom");
     let hidden = docx_to_pdf(&minimal_docx_body(&equation("<m:show m:val=\"0\"/>")))
         .expect("convert hidden phantom");
-    // The visible phantom paints a, x, y, z and b; the hidden one only
-    // paints a and b.
+    // The visible phantom paints a, +, x, y, z, + and b; the hidden one
+    // only paints a, the two + and b.
     assert_eq!(
         pdf_glyph_count(&visible),
         7,
@@ -52908,12 +53206,13 @@ fn probe_styleref_table_docx(field: &str, page_two: &str) -> Vec<u8> {
     )
 }
 
-/// Where each occurrence of `needle` is painted, with the face that
-/// paints it: (face, x, y).
-fn pdf_glyph_face_xy(pdf: &[u8], needle: &str) -> Vec<(String, f32, f32)> {
+/// Where each occurrence of `needle` is painted in the given content
+/// streams (one page's, say), with the face that paints it: (face, x, y).
+/// The glyphs of the streams join in order.
+fn streams_glyph_face_xy(streams: &[String], needle: &str) -> Vec<(String, f32, f32)> {
     let mut text = String::new();
     let mut at: Vec<(String, f32, f32)> = Vec::new();
-    for stream in pdf_content_streams(pdf) {
+    for stream in streams {
         for line in stream.lines() {
             if !line.contains(") Tj") {
                 continue;
@@ -52983,19 +53282,76 @@ fn a_header_table_cell_styleref_with_no_cached_result_shows_the_styled_text() {
             "page {i}: the header table paints its cells; {page:?}"
         );
     }
-    // The field's cell shows the styled text of the page, in the field
-    // code's face. The header stands above the body, so the highest
-    // occurrence is the header's (the body's copy is the style's own).
-    let hits = pdf_glyph_face_xy(&pdf, "Part II");
-    let (face, _x, _y) = hits
-        .iter()
-        .max_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
-        .cloned()
-        .unwrap_or_else(|| panic!("the styled text is painted nowhere: {hits:?}"));
-    assert!(
-        face.to_lowercase().contains("bold"),
-        "the header shows the styled text in the field code's face: {face:?} in {hits:?}"
+    // On each page the field's cell shows the styled text of the book,
+    // in the field code's face. The header stands above the body, so a
+    // page's highest occurrence is its header's (the body's copy, on page
+    // two, is the style's own). Each page is read alone, so a header that
+    // painted the result on one page only fails (#429 review).
+    let streams = pdf_content_streams(&pdf);
+    assert_eq!(streams.len(), 2, "one content stream per page");
+    for (i, stream) in streams.iter().enumerate() {
+        let hits = streams_glyph_face_xy(std::slice::from_ref(stream), "Part II");
+        let (face, _x, y) = hits
+            .iter()
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+            .cloned()
+            .unwrap_or_else(|| panic!("page {i}: the styled text is painted nowhere"));
+        assert!(
+            y > 700.0,
+            "page {i}: the highest copy is the header's, above the body: {hits:?}"
+        );
+        assert!(
+            face.to_lowercase().contains("bold"),
+            "page {i}: the header shows the styled text in the field code's face: \
+             {face:?} in {hits:?}"
+        );
+    }
+}
+
+#[test]
+fn an_inserted_header_cell_styleref_with_no_cached_result_paints_unmarked() {
+    // #429 review (CodeAnt, runs.rs): Word recomputes an inserted STYLEREF
+    // and paints its result in the run's own colour, cached or not
+    // (fldrev_p1; `an_inserted_field_word_recomputes_paints_its_result_unmarked`
+    // holds the cached one). The field with no cached result took the
+    // style of the run that holds it after the revision ink, so its result
+    // came out inked in Word mode.
+    let field = probe_styleref_field("styleref CharPartNo", "", None);
+    let inserted =
+        format!("<w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>In</w:t></w:r>{field}</w:ins>");
+    let docx = probe_styleref_table_docx(
+        &inserted,
+        "<w:r><w:rPr><w:rStyle w:val=\"CharPartNo\"/></w:rPr><w:t>Part II</w:t></w:r>\
+         <w:r><w:t xml:space=\"preserve\"> body</w:t></w:r>",
     );
+    // The label's fill and the result's, on every page's header.
+    let fills_of = |pdf: &[u8]| {
+        let (text, fills) = pdf_glyph_fills(pdf);
+        let found: Vec<(String, String)> = text
+            .match_indices("InPart II")
+            .map(|(byte, _)| {
+                let at = text[..byte].chars().count();
+                (fills[at].clone(), fills[at + 2].clone())
+            })
+            .collect();
+        assert_eq!(
+            found.len(),
+            2,
+            "both pages' headers paint the field: {text}"
+        );
+        found
+    };
+    let red = "0.820 0.204 0.220";
+    let word = docx_to_pdf(&docx).expect("word mode");
+    for (label, result) in fills_of(&word) {
+        assert_eq!(label, red, "the inserted label is inked");
+        assert_ne!(result, red, "Word paints the recomputed result unmarked");
+    }
+    // Our own marks keep the inserted result marked, as a cached one.
+    let ours = docx_to_pdf_with(&docx, PdfOptions::default()).expect("default");
+    for (label, result) in fills_of(&ours) {
+        assert_eq!(result, label, "default marks ink the result like its label");
+    }
 }
 
 #[test]
@@ -54316,9 +54672,11 @@ fn a_label_wider_than_its_hang_tabs_the_text_to_the_next_stop() {
 /// breaks the row and its last line goes over.
 #[test]
 fn a_table_row_that_ends_a_page_keeps_the_room_of_its_closing_rule() {
-    // A 12pt exact line and a 6pt table rule (sz=48) leave the row's
-    // content ending at 721pt, a point above the 720pt bottom margin:
-    // the content fits, the rule that closes the row does not. The
+    // The row's two 12pt exact lines (Q and Z) start at 695pt and end at
+    // 719pt, a point above the body's 720pt floor (top-down: the page's
+    // 792pt less its 72pt bottom margin), and a 6pt table rule (sz=48)
+    // would close the row at 725pt: the content fits, the rule that closes
+    // the row does not. The
     // table's top rule is 0.5pt wide (sz=4) and keeps its own width
     // since #430: the rim no longer takes the bottom rule's 6pt, so the
     // row would start 5.5pt higher, and the paragraph above is 110 twips
@@ -54637,7 +54995,8 @@ fn a_tracked_footnote_lays_out_like_a_plain_8pt_footnote() {
 }
 
 /// A keepNext chain of two 16pt headings (before 8pt, after 4pt) and the
-/// plain paragraph after them, under a filler of `fill` exact points.
+/// plain paragraph after them ("Body7:", its marker the 7), under a filler
+/// of `fill` exact points.
 fn keep_next_chain_body(fill: u32) -> String {
     let heading = |text: &str| {
         format!(
@@ -54649,7 +55008,7 @@ fn keep_next_chain_body(fill: u32) -> String {
     };
     format!(
         "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"{}\" w:lineRule=\"exact\"/></w:pPr>\
-         <w:r><w:t>Fill</w:t></w:r></w:p>{}{}<w:p><w:r><w:t>Body:</w:t></w:r></w:p><w:sectPr/>",
+         <w:r><w:t>Fill</w:t></w:r></w:p>{}{}<w:p><w:r><w:t>Body7:</w:t></w:r></w:p><w:sectPr/>",
         fill * 20,
         heading("Case8:"),
         heading("Case9:")
@@ -54675,6 +55034,11 @@ fn a_keep_next_chain_of_two_headings_moves_whole_when_it_overruns_the_foot() {
         "the chain moves to the next page, the first heading with it"
     );
     assert_eq!(page_of(&pdf, "9"), Some(1), "both headings share a page");
+    assert_eq!(
+        page_of(&pdf, "7"),
+        Some(1),
+        "the terminating paragraph starts on the headings' page"
+    );
 }
 
 #[test]
@@ -54696,6 +55060,11 @@ fn a_keep_next_chain_that_fits_keeps_its_first_heading_in_place() {
         Some(0),
         "both headings share the first page"
     );
+    assert_eq!(
+        page_of(&pdf, "7"),
+        Some(0),
+        "the terminating paragraph also fits on the first page"
+    );
 }
 /// The y of every text line the PDF draws, from its Td operators (top
 /// down, like the page). The CJK and Latin lines of a paragraph.
@@ -54706,7 +55075,7 @@ fn text_line_ys(pdf: &[u8]) -> Vec<f32> {
         .filter(|l| l.contains(" Tj") || l.contains(" TJ"))
         .filter_map(|l| {
             let head = &l[..l.find(" Td ")?];
-            head.split_whitespace().rev().next()?.parse::<f32>().ok()
+            head.split_whitespace().next_back()?.parse::<f32>().ok()
         })
         .collect();
     ys.sort_by(|a, b| b.total_cmp(a));
@@ -54747,8 +55116,7 @@ fn a_cjk_paragraph_in_a_latin_font_steps_its_lines_as_word_does() {
                 let Some(td) = l.find(" Td ") else { continue };
                 let Some(y) = l[..td]
                     .split_whitespace()
-                    .rev()
-                    .next()
+                    .next_back()
                     .and_then(|v| v.parse::<f32>().ok())
                 else {
                     continue;
@@ -54841,6 +55209,9 @@ const P413_RUN: &str = "<w:rPr><w:rFonts w:ascii=\"Arial Narrow\" w:hAnsi=\"Aria
 /// #413: a page break at the start of a paragraph keeps that paragraph's
 /// space before at the top of the new page, less the previous paragraph's
 /// space after.
+// The absolute baseline is the embedded Arial Narrow stand-in's: a build
+// without the bundled faces measures a machine face or another substitute.
+#[cfg(feature = "embedded-fonts")]
 #[test]
 fn a_page_break_at_the_start_of_a_deleted_heading_keeps_its_space_before_less_the_credit() {
     // Word (live, 2026-12-11): the page opens inside a Heading2 whose
@@ -54887,11 +55258,12 @@ fn a_page_break_at_the_start_of_a_deleted_heading_keeps_its_space_before_less_th
 fn a_page_break_between_two_plain_paragraphs_keeps_the_next_one_at_the_page_top() {
     // The break is a run of its own paragraph, so the next paragraph is a
     // new one: Word drops its space before after a hard break and it opens
-    // the page at the top margin.
+    // the page at the top margin. "Below" asks for 24pt before, more than
+    // the 9pt after above it, so a kept space before would show.
     let body = format!(
         "<w:p><w:r><w:t>Above</w:t></w:r></w:p>\
          <w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\
-         <w:p><w:r><w:t>Below</w:t></w:r></w:p>{P413_SECT}"
+         <w:p><w:pPr><w:spacing w:before=\"480\"/></w:pPr><w:r><w:t>Below</w:t></w:r></w:p>{P413_SECT}"
     );
     let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
     let pdf = docx_to_pdf(&docx_with_settings_and_styles(
@@ -54914,6 +55286,37 @@ fn a_page_break_between_two_plain_paragraphs_keeps_the_next_one_at_the_page_top(
         (y - y_alone).abs() < 0.1,
         "the paragraph after a plain page break stays at the page top; \
          broken={y} plain={y_alone}"
+    );
+}
+
+/// The #413 restoration is a compatibility-mode-12 probe: in mode 15 a
+/// paragraph opened by its own page break keeps the shape it had before,
+/// its continuation without the space before, even where no earlier body
+/// made the layout drop it (a document that opens with the break).
+#[test]
+fn a_page_break_opening_the_first_paragraph_in_mode_15_keeps_no_space_before() {
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
+    let broken = docx_to_pdf(&docx_with_settings_and_styles(
+        &format!(
+            "<w:p><w:pPr><w:spacing w:before=\"240\"/></w:pPr>\
+             <w:r><w:br w:type=\"page\"/></w:r><w:r><w:t>Text</w:t></w:r></w:p>{P413_SECT}"
+        ),
+        settings,
+        p413_styles(),
+    ))
+    .expect("convert the opening break");
+    let (_, y) = pdf_glyph_text_xy(&broken, "Text").expect("the text paints");
+    let plain = docx_to_pdf(&docx_with_settings_and_styles(
+        &format!("<w:p><w:r><w:t>Text</w:t></w:r></w:p>{P413_SECT}"),
+        settings,
+        p413_styles(),
+    ))
+    .expect("convert the plain paragraph");
+    let (_, y_plain) = pdf_glyph_text_xy(&plain, "Text").expect("the plain text paints");
+    assert!(
+        (y - y_plain).abs() < 0.1,
+        "mode 15 keeps the continuation without its space before; \
+         broken={y} plain={y_plain}"
     );
 }
 
@@ -55067,6 +55470,78 @@ fn a_anchor_outside_its_cell_keeps_the_page_position() {
     );
 }
 
+/// A two-row table whose first cell holds a picture anchored to the page
+/// inside the cell (layoutInCell, positionV page), 200pt tall, wrapped
+/// `wrap` (`behind` paints it behind the text with wrapNone); the second
+/// row says "Below". `None` leaves the picture out.
+fn cell_anchor_table_docx(wrap: Option<&str>) -> Vec<u8> {
+    let picture = match wrap {
+        None => String::new(),
+        Some(wrap) => {
+            let (behind, wrap_xml) = match wrap {
+                "behind" => ("1", "<wp:wrapNone/>"),
+                "none" => ("0", "<wp:wrapNone/>"),
+                _ => ("0", "<wp:wrapSquare wrapText=\"bothSides\"/>"),
+            };
+            format!(
+                "<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" \
+                 simplePos=\"0\" relativeHeight=\"2\" behindDoc=\"{behind}\" locked=\"0\" \
+                 layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/>\
+                 <wp:positionH relativeFrom=\"page\"><wp:posOffset>0</wp:posOffset></wp:positionH>\
+                 <wp:positionV relativeFrom=\"page\"><wp:posOffset>25400</wp:posOffset></wp:positionV>\
+                 <wp:extent cx=\"635000\" cy=\"2540000\"/>{wrap_xml}\
+                 <wp:docPr id=\"1\" name=\"Stamp\"/><a:graphic><a:graphicData \
+                 uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic>\
+                 <pic:nvPicPr><pic:cNvPr id=\"0\" name=\"dot.png\"/><pic:cNvPicPr/></pic:nvPicPr>\
+                 <pic:blipFill><a:blip r:embed=\"rIdImg\"/><a:stretch><a:fillRect/></a:stretch>\
+                 </pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>\
+                 <a:ext cx=\"635000\" cy=\"2540000\"/></a:xfrm><a:prstGeom prst=\"rect\">\
+                 <a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic>\
+                 </wp:anchor></w:drawing></w:r>"
+            )
+        }
+    };
+    drawing_docx(&format!(
+        "<w:tbl><w:tblPr><w:tblW w:w=\"4000\" w:type=\"dxa\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>\
+         <w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>\
+         <w:p>{picture}<w:r><w:t>Above</w:t></w:r></w:p></w:tc></w:tr>\
+         <w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>\
+         <w:p><w:r><w:t>Below</w:t></w:r></w:p></w:tc></w:tr></w:tbl>\
+         <w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+         <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>"
+    ))
+}
+
+fn cell_anchor_below_y(wrap: Option<&str>) -> f32 {
+    let pdf = docx_to_pdf(&cell_anchor_table_docx(wrap)).expect("convert the cell anchor");
+    pdf_literal_td_y(&pdf, "Below").expect("the second row paints")
+}
+
+#[test]
+fn a_cell_anchor_that_floats_over_the_text_does_not_grow_its_cell() {
+    // PR #416 review (CodeAnt, cell_measure.rs): a picture anchored to the
+    // page inside a cell grows the cell only when the text wraps around
+    // it, as cell_image_place says of the cell's own anchors. A wrapNone
+    // picture, in front of the text or behind it (004796b5's stamp),
+    // floats over the row and leaves its height alone.
+    let plain = cell_anchor_below_y(None);
+    for wrap in ["behind", "none"] {
+        let got = cell_anchor_below_y(Some(wrap));
+        assert!(
+            (got - plain).abs() < 0.5,
+            "a {wrap} cell anchor leaves the row as tall as its text: Below at {got}, \
+             without the picture {plain}"
+        );
+    }
+    // The square-wrapped one still makes room for itself (#415).
+    let square = cell_anchor_below_y(Some("square"));
+    assert!(
+        plain - square > 150.0,
+        "a square cell anchor grows its row past the 200pt picture: Below at {square}, \
+         without it {plain}"
+    );
+}
 /// The change bars a PDF paints: the black 0.72pt rects left of the margin.
 /// Each is (x, y, w, h) in PDF coordinates, the y being the rect's bottom.
 fn change_bars(pdf: &[u8]) -> Vec<(f32, f32, f32, f32)> {
@@ -55182,11 +55657,10 @@ fn a_change_bar_does_not_run_through_a_dropped_space_after() {
 /// A revised paragraph whose space after runs past the bottom margin, and
 /// the plain paragraph that follows it.
 fn revised_with_a_space_after_past_the_margin() -> String {
-    format!(
-        "<w:p><w:pPr><w:spacing w:after=\"14000\"/></w:pPr>\
-         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
-         <w:p><w:r><w:t>Plain</w:t></w:r></w:p>"
-    )
+    "<w:p><w:pPr><w:spacing w:after=\"14000\"/></w:pPr>\
+     <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+     <w:p><w:r><w:t>Plain</w:t></w:r></w:p>"
+        .to_string()
 }
 
 /// The guard: a bar never runs past the bottom of the text area (Word 16
@@ -55437,8 +55911,9 @@ fn an_unrevised_header_or_footer_keeps_no_change_bar() {
 }
 
 /// The guard: a revised body paragraph's bar runs through its own space
-/// after, as it did in #417, and a revised header beside it runs through
-/// the header paragraph's own space after.
+/// after, as it did in #417. The body alone: the header's bars have tests
+/// of their own (`a_header_change_bar_runs_through_a_trailing_empty_paragraphs_space_after`
+/// and its neighbours).
 #[test]
 fn a_revised_body_paragraphs_change_bar_stays_as_it_is() {
     let body = "<w:p><w:pPr><w:spacing w:after=\"200\"/></w:pPr>\
@@ -55581,13 +56056,9 @@ fn two_revised_paragraphs_draw_one_change_bar() {
     );
 }
 
-/// The real shape of issue #424: an inserted Heading1 (24pt space before,
-/// none after) under a one-cell table whose paragraph is inserted. Word
-/// 16 probe sb_table (PyMuPDF, 2026-12-11) draws one bar from 648 to
-/// 720: the heading's bar starts at the table's bottom, so the table's
-/// own bar and the heading's are one.
-#[test]
-fn a_change_bar_runs_through_the_space_before_after_a_table() {
+/// An inserted heading after a table whose cell is revised (compatibility
+/// mode 12): the fixture of `a_change_bar_runs_through_the_space_before_after_a_table`.
+fn bar_after_a_table_docx() -> Vec<u8> {
     let body = r#"<w:tbl><w:tblPr><w:tblStyle w:val="TableNormal"/><w:tblW w:w="0" w:type="auto"/><w:tblLook w:val="04A0"/></w:tblPr><w:tblGrid><w:gridCol w:w="9360"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="9360" w:type="dxa"/></w:tcPr><w:p><w:pPr><w:rPr><w:ins w:id="1" w:author="A" w:date="2026-12-11T00:00:00Z"/></w:rPr></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>TBL</w:t></w:r></w:ins></w:p></w:tc></w:tr></w:tbl><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:ins w:id="3" w:author="A"><w:r><w:t>HEAD</w:t></w:r></w:ins></w:p>"#;
     let styles = format!(
         "{DEFAULT_DOC_DEFAULTS}<w:style w:type=\"paragraph\" w:styleId=\"Heading1\">
@@ -55600,8 +56071,18 @@ fn a_change_bar_runs_through_the_space_before_after_a_table() {
     );
     let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
          w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    docx_with_settings_and_styles(body, settings, &styles)
+}
+
+/// The real shape of issue #424: an inserted Heading1 (24pt space before,
+/// none after) under a one-cell table whose paragraph is inserted. Word
+/// 16 probe sb_table (PyMuPDF, 2026-12-11) draws one bar from 648 to
+/// 720: the heading's bar starts at the table's bottom, so the table's
+/// own bar and the heading's are one.
+#[test]
+fn a_change_bar_runs_through_the_space_before_after_a_table() {
     let pdf = docx_to_pdf_with(
-        &docx_with_settings_and_styles(body, settings, &styles),
+        &bar_after_a_table_docx(),
         PdfOptions {
             revisions: RevisionStyle::Word,
             ..PdfOptions::default()
@@ -55622,14 +56103,10 @@ fn a_change_bar_runs_through_the_space_before_after_a_table() {
     );
 }
 
-/// Word 16 probe sb_sect (PyMuPDF, 2026-12-11): a revised paragraph with a
-/// 24pt space before, opening a page after a nextPage section break,
-/// draws its change bar from the top of the text area (720) down to
-/// 680.64: the space before keeps the 14pt it is in excess of the
-/// section-break paragraph's own 10pt space after, and the bar covers
-/// it. Ours started at the text (706.08).
-#[test]
-fn a_change_bar_at_the_top_of_a_page_after_a_section_break_covers_the_space_before() {
+/// A revised paragraph with a space before at the top of a page a
+/// revised section break starts: the fixture of
+/// `a_change_bar_at_the_top_of_a_page_after_a_section_break_covers_the_space_before`.
+fn bar_after_a_section_break_docx() -> Vec<u8> {
     let sect = "<w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
          <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
          w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/>\
@@ -55639,8 +56116,19 @@ fn a_change_bar_at_the_top_of_a_page_after_a_section_break_covers_the_space_befo
     );
     let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
          w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    docx_with_settings_and_styles(&body, settings, DEFAULT_DOC_DEFAULTS)
+}
+
+/// Word 16 probe sb_sect (PyMuPDF, 2026-12-11): a revised paragraph with a
+/// 24pt space before, opening a page after a nextPage section break,
+/// draws its change bar from the top of the text area (720) down to
+/// 680.64: the space before keeps the 14pt it is in excess of the
+/// section-break paragraph's own 10pt space after, and the bar covers
+/// it. Ours started at the text (706.08).
+#[test]
+fn a_change_bar_at_the_top_of_a_page_after_a_section_break_covers_the_space_before() {
     let pdf = docx_to_pdf_with(
-        &docx_with_settings_and_styles(&body, settings, DEFAULT_DOC_DEFAULTS),
+        &bar_after_a_section_break_docx(),
         PdfOptions {
             revisions: RevisionStyle::Word,
             ..PdfOptions::default()
@@ -55667,6 +56155,16 @@ fn a_change_bar_at_the_top_of_a_page_after_a_section_break_covers_the_space_befo
     );
 }
 
+/// A revised paragraph with a space before at the top of a page an
+/// inserted page break starts: the fixture of
+/// `a_change_bar_at_the_top_of_a_page_after_a_page_break_starts_at_its_text`.
+fn bar_after_a_page_break_docx() -> Vec<u8> {
+    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:ins w:id="1" w:author="A"><w:r><w:br w:type="page"/></w:r></w:ins></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    docx_with_settings_and_styles(body, settings, DEFAULT_DOC_DEFAULTS)
+}
+
 /// Word 16 probe sb_pagebreak (PyMuPDF, 2026-12-11): a revised paragraph
 /// with a 24pt space before, opening a page after a manual page break,
 /// draws its change bar from the top of the text area (720) down to
@@ -55674,11 +56172,8 @@ fn a_change_bar_at_the_top_of_a_page_after_a_section_break_covers_the_space_befo
 /// break, so the bar starts at the text.
 #[test]
 fn a_change_bar_at_the_top_of_a_page_after_a_page_break_starts_at_its_text() {
-    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:ins w:id="1" w:author="A"><w:r><w:br w:type="page"/></w:r></w:ins></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
-    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
-         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
     let pdf = docx_to_pdf_with(
-        &docx_with_settings_and_styles(body, settings, DEFAULT_DOC_DEFAULTS),
+        &bar_after_a_page_break_docx(),
         PdfOptions {
             revisions: RevisionStyle::Word,
             ..PdfOptions::default()
@@ -55722,14 +56217,20 @@ fn a_change_bar_at_the_start_of_the_document_covers_the_space_before() {
     );
 }
 
+/// Two revised paragraphs with contextual spacing: the fixture of
+/// `two_revised_paragraphs_with_contextual_spacing_draw_one_change_bar`.
+fn contextual_bars_docx() -> Vec<u8> {
+    let body = r#"<w:p><w:pPr><w:contextualSpacing/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>First</w:t></w:r></w:ins></w:p><w:p><w:pPr><w:contextualSpacing/><w:spacing w:before="480"/></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>Second</w:t></w:r></w:ins></w:p>"#;
+    minimal_docx_body(body)
+}
+
 /// Word 16 probe sb_ctx (PyMuPDF, 2026-12-11): two revised paragraphs of
 /// one style with contextualSpacing draw one bar from 679.2 to 720: the
 /// space before is dropped between them, so the second paragraph's bar
 /// starts where the first one's text ends.
 #[test]
 fn two_revised_paragraphs_with_contextual_spacing_draw_one_change_bar() {
-    let body = r#"<w:p><w:pPr><w:contextualSpacing/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>First</w:t></w:r></w:ins></w:p><w:p><w:pPr><w:contextualSpacing/><w:spacing w:before="480"/></w:pPr><w:ins w:id="2" w:author="A"><w:r><w:t>Second</w:t></w:r></w:ins></w:p>"#;
-    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the revised paragraphs");
+    let pdf = docx_to_pdf(&contextual_bars_docx()).expect("convert the revised paragraphs");
     let bars = change_bars(&pdf);
     assert_eq!(bars.len(), 1, "one change bar for both: {bars:?}");
     let (_, y, _, h) = bars[0];
@@ -55744,6 +56245,17 @@ fn two_revised_paragraphs_with_contextual_spacing_draw_one_change_bar() {
     );
 }
 
+/// A revised paragraph whose space before sums with the plain one's space
+/// after (`w:doNotUseHTMLParagraphAutoSpacing`): the fixture of
+/// `a_change_bar_runs_through_the_space_before_with_summed_paragraph_spacing`.
+fn summed_spacing_bars_docx() -> Vec<u8> {
+    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
+    let settings = "<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>\
+         <w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    minimal_docx_with_settings(body, settings)
+}
+
 /// Word 16 probe sb_sum (PyMuPDF, 2026-12-11): with
 /// `doNotUseHTMLParagraphAutoSpacing` the gap between two paragraphs is
 /// the first's space after plus the second's space before, and the bar
@@ -55756,16 +56268,17 @@ fn two_revised_paragraphs_with_contextual_spacing_draw_one_change_bar() {
 /// than in Word's.
 #[test]
 fn a_change_bar_runs_through_the_space_before_with_summed_paragraph_spacing() {
-    let body = r#"<w:p><w:r><w:t>Plain</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="480"/></w:pPr><w:ins w:id="1" w:author="A"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>"#;
-    let settings = "<w:compat><w:doNotUseHTMLParagraphAutoSpacing/>\
-         <w:compatSetting w:name=\"compatibilityMode\" \
-         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
-    let pdf = docx_to_pdf(&minimal_docx_with_settings(body, settings))
-        .expect("convert the revised paragraph");
+    let pdf = docx_to_pdf(&summed_spacing_bars_docx()).expect("convert the revised paragraph");
     let bars = change_bars(&pdf);
     assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
     let (_, y, _, h) = bars[0];
-    assert!(y < 660.0, "the bar covers the revised line's box: {y}");
+    // Our foot, not Word's (655.2): the summed spaces put the revised
+    // line 10pt lower than Word's maximum does. Bounded, so a bar that
+    // runs on down the page fails.
+    assert!(
+        (y - 645.12).abs() < 0.5,
+        "the bar ends at the revised line's box, 10pt under Word's 655.2: {y}"
+    );
     assert!(
         (y + h - 694.56).abs() < 0.5,
         "the bar starts where the plain paragraph's own space after ends: {}",
@@ -55784,6 +56297,253 @@ fn an_unrevised_paragraph_draws_no_change_bar() {
         "no change bar: {:?}",
         change_bars(&pdf)
     );
+}
+
+// ---- #428 review: where a change bar's space-before top does not apply ----
+
+/// `n` paragraphs of one exact 20pt line each, no spacing.
+fn exact_fill(n: usize) -> String {
+    (0..n)
+        .map(|_| {
+            "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"400\" \
+             w:lineRule=\"exact\"/></w:pPr><w:r><w:t>Fill</w:t></w:r></w:p>"
+        })
+        .collect()
+}
+
+const LETTER_1IN: &str = "<w:pgSz w:w=\"12240\" w:h=\"15840\"/><w:pgMar w:top=\"1440\" \
+     w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" \
+     w:gutter=\"0\"/>";
+
+/// A revised keepLines paragraph that does not fit under column one's 31
+/// lines moves to column two before it is laid. Its bar starts in column
+/// two, at its own text: the column-one y where the paragraph above ended
+/// is no top for it.
+#[test]
+fn a_change_bar_after_a_column_change_starts_in_the_new_column() {
+    let body = format!(
+        "{}<w:p><w:pPr><w:keepLines/><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>R1</w:t><w:br/><w:t>R2</w:t><w:br/>\
+         <w:t>R3</w:t></w:r></w:ins></w:p>\
+         <w:sectPr>{LETTER_1IN}<w:cols w:num=\"2\" w:space=\"720\"/></w:sectPr>",
+        exact_fill(31)
+    );
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert the columns");
+    let (_, r1) = pdf_glyph_text_xy(&pdf, "R1").expect("R1 paints");
+    assert!(r1 > 650.0, "the revised paragraph opens column two: {r1}");
+    let spans = pdf_page_bar_spans(&pdf);
+    assert_eq!(spans.len(), 1, "one page: {spans:?}");
+    assert_eq!(spans[0].len(), 1, "one bar: {spans:?}");
+    let (bottom, top) = spans[0][0];
+    assert!(
+        top > 715.0 && bottom > 650.0,
+        "the bar covers the paragraph's three lines at column two's top, \
+         not column one's foot: {bottom}..{top}"
+    );
+}
+
+/// A revised paragraph whose space before reaches the page foot and whose
+/// first line does not fit there goes to the next page whole: the page it
+/// leaves holds nothing of it, so no bar.
+#[test]
+fn a_change_bar_does_not_mark_a_space_before_the_paragraph_left_behind() {
+    let body = format!(
+        "{}<w:p><w:pPr><w:spacing w:before=\"480\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Moved</w:t></w:r></w:ins></w:p>\
+         <w:sectPr>{LETTER_1IN}</w:sectPr>",
+        exact_fill(31)
+    );
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert the overflow");
+    assert_eq!(
+        page_with_text(&pdf, "Moved"),
+        Some(1),
+        "the paragraph moves on"
+    );
+    let spans = pdf_page_bar_spans(&pdf);
+    assert!(spans[0].is_empty(), "page one keeps no bar: {spans:?}");
+    assert_eq!(spans[1].len(), 1, "page two bars the paragraph: {spans:?}");
+}
+
+/// A picture that leads its line deepens it after the paragraph is laid
+/// (the driver joins it): the next revised paragraph's bar starts under
+/// that line, not where the line ended before the picture moved it down.
+#[test]
+fn a_change_bar_starts_under_a_picture_that_deepened_the_line_above() {
+    // A VML picture is not spliced into the runs: the driver joins it to
+    // the paragraph's first line and moves the line down to its foot.
+    let pic = "<w:pict><v:shape style=\"width:60pt;height:60pt\">\
+         <v:imagedata r:id=\"rIdImg\"/></v:shape></w:pict>";
+    let body = format!(
+        "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:r>{pic}</w:r><w:r><w:t>Above</w:t></w:r></w:p>\
+         <w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+         <w:sectPr>{LETTER_1IN}</w:sectPr>"
+    );
+    let pdf = docx_to_pdf(&drawing_docx(&body)).expect("convert the picture line");
+    let (_, pic_y, _, _) = *pdf_image_boxes(&pdf).first().expect("the picture paints");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        y + h <= pic_y + 0.5,
+        "the bar starts at or under the picture's foot ({pic_y}): {}..{}",
+        y,
+        y + h
+    );
+}
+
+/// Text-box paragraphs, with their spacing in a revised one.
+fn box_with(paras: &str, off: f32) -> String {
+    let emu = |pt: f32| (pt * 12700.0) as i64;
+    format!(
+        "<w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"114300\" distR=\"114300\" \
+           simplePos=\"0\" relativeHeight=\"1\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"1\" \
+           allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/>\
+           <wp:positionH relativeFrom=\"margin\"><wp:align>center</wp:align></wp:positionH>\
+           <wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>{}</wp:posOffset></wp:positionV>\
+           <wp:extent cx=\"{}\" cy=\"{}\"/><wp:wrapNone/>\
+           <wp:docPr id=\"1\" name=\"Box 1\"/>\
+           <a:graphic><a:graphicData uri=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\">\
+             <wps:wsp xmlns:wps=\"http://schemas.microsoft.com/office/word/2010/wordprocessingShape\">\
+               <wps:spPr><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></wps:spPr>\
+               <wps:txbx><w:txbxContent>{paras}</w:txbxContent></wps:txbx>\
+               <wps:bodyPr lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"/></wps:wsp></a:graphicData></a:graphic>\
+         </wp:anchor></w:drawing>",
+        emu(off),
+        emu(300.0),
+        emu(120.0),
+    )
+}
+
+/// In a text box each paragraph lays its own space before: a revised box
+/// paragraph under one with 30pt after starts its bar at its own text,
+/// not at the paragraph above's text.
+#[test]
+fn a_text_box_paragraphs_change_bar_starts_at_its_own_space_before() {
+    let paras = "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"600\"/></w:pPr>\
+         <w:r><w:t>BoxPlain</w:t></w:r></w:p>\
+         <w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>BoxRevised</w:t></w:r></w:ins></w:p>";
+    let body = format!(
+        "<w:p><w:r><w:t>Host</w:t></w:r><w:r>{}</w:r></w:p><w:sectPr>{LETTER_1IN}</w:sectPr>",
+        box_with(paras, 0.0)
+    );
+    let pdf = docx_to_pdf(&drawing_docx(&body)).expect("convert the text box");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one bar: {bars:?}");
+    let (_, _, _, h) = bars[0];
+    assert!(
+        h < 20.0,
+        "the bar covers the revised box line, not the 30pt above it: {h}"
+    );
+}
+
+/// A text box laid after its host paragraph leaves the body's boundary
+/// alone: the revised body paragraph after the host starts its bar under
+/// the host, not at the box's last line.
+#[test]
+fn a_text_box_does_not_move_the_next_body_paragraphs_change_bar() {
+    let paras = "<w:p><w:r><w:t>BoxText</w:t></w:r></w:p>";
+    let body = format!(
+        "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:r><w:t>Host</w:t></w:r><w:r>{}</w:r></w:p>\
+         <w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+         <w:sectPr>{LETTER_1IN}</w:sectPr>",
+        box_with(paras, 300.0)
+    );
+    let pdf = docx_to_pdf(&drawing_docx(&body)).expect("convert the host and box");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one bar: {bars:?}");
+    let (_, _, _, h) = bars[0];
+    assert!(h < 20.0, "the bar covers the revised line alone: {h}");
+}
+
+/// The default revision style draws the change bars the Word-mode tests
+/// above lock, bar for bar, for every fixture they use: their geometry is no Word quirk, so the
+/// conventional mode keeps it (AGENTS.md: a Word-mode test has its
+/// default-mode companion).
+#[test]
+fn change_bars_in_the_default_mode_match_the_word_mode_ones() {
+    let ins = |text: &str, ppr: &str| {
+        format!(
+            "<w:p><w:pPr>{ppr}</w:pPr><w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>{text}</w:t></w:r></w:ins></w:p>"
+        )
+    };
+    let plain = "<w:p><w:r><w:t>Plain</w:t></w:r></w:p>";
+    let hdr = "<w:p><w:pPr><w:spacing w:after=\"200\"/></w:pPr><w:ins w:id=\"1\" w:author=\"A\">\
+               <w:r><w:t>Header</w:t></w:r></w:ins></w:p>";
+    let cases: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "space after",
+            minimal_docx_body(&revised_then_plain(200, 0)),
+        ),
+        (
+            "next space before",
+            minimal_docx_body(&revised_then_plain(200, 480)),
+        ),
+        (
+            "past the margin",
+            minimal_docx_body(&revised_with_a_space_after_past_the_margin()),
+        ),
+        (
+            "space before",
+            minimal_docx_body(&format!(
+                "{plain}{}",
+                ins("Revised", "<w:spacing w:before=\"480\"/>")
+            )),
+        ),
+        (
+            "two revised",
+            minimal_docx_body(&format!(
+                "{}{}",
+                ins("First", ""),
+                ins("Second", "<w:spacing w:before=\"480\"/>")
+            )),
+        ),
+        (
+            "document start",
+            minimal_docx_body(&ins("Revised", "<w:spacing w:before=\"480\"/>")),
+        ),
+        (
+            "column change",
+            minimal_docx_body(&format!(
+                "{}<w:p><w:pPr><w:keepLines/><w:spacing w:before=\"0\" w:after=\"0\"/></w:pPr>\
+                 <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>R1</w:t><w:br/><w:t>R2</w:t></w:r></w:ins></w:p>\
+                 <w:sectPr>{LETTER_1IN}<w:cols w:num=\"2\" w:space=\"720\"/></w:sectPr>",
+                exact_fill(31)
+            )),
+        ),
+        (
+            "overflow",
+            minimal_docx_body(&format!(
+                "{}{}<w:sectPr>{LETTER_1IN}</w:sectPr>",
+                exact_fill(31),
+                ins("Moved", "<w:spacing w:before=\"480\" w:after=\"0\"/>")
+            )),
+        ),
+        ("header", header_part_docx(hdr)),
+        ("footer", footer_part_docx(hdr)),
+        // #428 review: the table, break and spacing fixtures too.
+        ("after a table", bar_after_a_table_docx()),
+        ("after a section break", bar_after_a_section_break_docx()),
+        ("after a page break", bar_after_a_page_break_docx()),
+        ("contextual spacing", contextual_bars_docx()),
+        ("summed spacing", summed_spacing_bars_docx()),
+    ];
+    for (name, docx) in cases {
+        let word = docx_to_pdf(&docx).expect("convert in Word mode");
+        let default = docx_to_pdf_with(&with_default_styles(docx), PdfOptions::default())
+            .expect("convert in the default mode");
+        let word_bars = change_bars(&word);
+        assert!(!word_bars.is_empty(), "{name}: Word mode draws a bar");
+        assert_eq!(
+            change_bars(&default),
+            word_bars,
+            "{name}: the default mode draws Word mode's bars"
+        );
+    }
 }
 
 // ---- #426: a merged cell cut at the page foot carries its text over ----
@@ -55830,8 +56590,8 @@ fn merge_cut_probe(
         probe_cell(
             &merged.iter().map(|t| para(t)).collect::<Vec<_>>(),
             r#"<w:tcPr><w:vMerge w:val="restart"/></w:tcPr>"#
-        ) + &probe_cell(&others[..half].to_vec(), "")
-            + &probe_cell(&others[half..].to_vec(), "")
+        ) + &probe_cell(&others[..half], "")
+            + &probe_cell(&others[half..], "")
     ));
     for tag in ["CONT1", "CONT2"] {
         let cont: Vec<String> = (0..cont_lines)
@@ -56299,4 +57059,35 @@ fn a_single_cell_border_is_painted_solid_as_before() {
         pdf_dash_rules(&pdf).is_empty(),
         "a single rule paints no dash pattern: {boxes:?}"
     );
+}
+
+#[test]
+fn a_split_restart_rows_merged_text_lands_once_whatever_its_length() {
+    // PR #381 review: a restart row cut at the body floor clipped its
+    // merged cell to the part of the row left on the page; merged text
+    // taller than that part must carry on, each line exactly once, and
+    // none may be lost.
+    let merged: Vec<String> = (0..40).map(|i| format!("MM{:02}", i + 1)).collect();
+    let body = merge_cut_probe(&merged, 20, 2, true);
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert split restart row");
+    let streams = pdf_content_streams(&pdf);
+    let texts: Vec<String> = streams.iter().map(|s| stream_glyph_text(s)).collect();
+    assert_eq!(
+        pdf_text_page(&pdf, "OTHER-1"),
+        Some(0),
+        "the restart row starts on page one"
+    );
+    assert!(
+        pdf_text_page(&pdf, "X-20").is_some_and(|p| p > 0),
+        "the restart row itself is cut at the floor"
+    );
+    assert_eq!(
+        pdf_text_page(&pdf, "MM01"),
+        Some(0),
+        "the merged text starts beside it"
+    );
+    for line in &merged {
+        let n: usize = texts.iter().map(|t| t.matches(line.as_str()).count()).sum();
+        assert_eq!(n, 1, "{line} is painted {n} times");
+    }
 }

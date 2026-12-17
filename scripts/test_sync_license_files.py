@@ -9,7 +9,7 @@ package, writes the packages' THIRD_PARTY_NOTICES.md, and refuses a file
 adapted from another project that no notice beside it covers.
 
 Each case builds a small repository in a temporary directory: one crate
-with a ported file and its notice, the renderer's two font licences, and the
+with a ported file and its notice, the renderer's three font licences, and the
 other package folders.
 """
 

@@ -84,6 +84,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
   `docx_to_png`, `docx_to_pdf_report`), the options (`PdfOptions`,
   `RevisionStyle`, `CommentPlacement`), page diffs (`diff_render`) and the
   font report.
+- `registered`: font programs a caller registers at run time under the Word
+  family they stand in for (`register_font`, `registered_font_count`,
+  `clear_registered_fonts`, re-exported at the crate root). A registered
+  face answers when no file on the machine has the family; an installed
+  file keeps priority. Only TrueType (`glyf`) programs are accepted.
 - Re-exported from the layers below: `opc` and `admission` (`jubarte-opc`);
   `xmllinq`, `namespaces` and `util` (`jubarte-dom`).
 

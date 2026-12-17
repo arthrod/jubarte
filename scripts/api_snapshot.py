@@ -75,6 +75,15 @@ def crate_version() -> str:
     raise SystemExit("no version in Cargo.toml")
 
 
+def _have_nightly() -> bool:
+    """Whether rustup lists a nightly toolchain; no rustup means no."""
+    try:
+        out = subprocess.run(["rustup", "toolchain", "list"], capture_output=True, text=True)
+    except FileNotFoundError:
+        return False
+    return "nightly" in out.stdout
+
+
 def build_workspace_docs() -> dict[str, dict]:
     """Rustdoc JSON of every workspace library, by crate name.
 
@@ -83,12 +92,7 @@ def build_workspace_docs() -> dict[str, dict]:
     holds one library, so this returns the facade alone; the machinery is
     what T4.1+ rely on.
     """
-    have_nightly = False
-    try:
-        out = subprocess.run(["rustup", "toolchain", "list"], capture_output=True, text=True)
-        have_nightly = "nightly" in out.stdout
-    except FileNotFoundError:
-        pass
+    have_nightly = _have_nightly()
     meta = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
         capture_output=True,
@@ -123,12 +127,7 @@ def build_workspace_docs() -> dict[str, dict]:
 
 def build_doc_json() -> None:
     """Run rustdoc so target/doc/jubarte.json exists (private items included)."""
-    have_nightly = False
-    try:
-        out = subprocess.run(["rustup", "toolchain", "list"], capture_output=True, text=True)
-        have_nightly = "nightly" in out.stdout
-    except FileNotFoundError:
-        pass
+    have_nightly = _have_nightly()
     # The rustdoc flags go to rustdoc through RUSTDOCFLAGS, never on cargo's
     # command line: mbx refuses `cargo doc --output-format json` before
     # cargo runs ("metadata probing failed", #1769).
@@ -767,7 +766,26 @@ def _module_of(path: str, modules: set[str]) -> str:
     return parts[0]
 
 
-_TRAIT_IMPL = re.compile(r"^(.+)::\(impl (.+)\)$")
+_IMPL_MARK = "::(impl "
+
+
+def _trait_impl(path: str) -> tuple[str, str] | None:
+    """``(type, trait)`` of an impl path ``TYPE::(impl TRAIT)``, else None.
+
+    The type ends at the last ``::(impl `` that leaves a trait before the
+    closing parenthesis. Found by searching from the right, where a pattern
+    with two ``(.+)`` around the mark would backtrack over every split.
+    """
+    path = path.removesuffix("\n")
+    if "\n" in path or not path.endswith(")"):
+        return None
+    end = len(path) - 1
+    at = path.rfind(_IMPL_MARK)
+    while at > 0 and at + len(_IMPL_MARK) >= end:
+        at = path.rfind(_IMPL_MARK, 0, at)
+    if at < 1:
+        return None
+    return path[:at], path[at + len(_IMPL_MARK) : end]
 
 
 def _drift_lines(pairs: list) -> list[str]:
@@ -785,15 +803,15 @@ def _drift_lines(pairs: list) -> list[str]:
                 lines.append(f"        {label}  {surface}{side.vis}{side.detail}".rstrip())
             continue
         sign = "+" if now else "-"
-        trait_impl = _TRAIT_IMPL.match(e.path) if e.kind == "impl" else None
+        trait_impl = _trait_impl(e.path) if e.kind == "impl" else None
         if not trait_impl:
             lines.append(f"  {sign} {e.kind}  {e.path}{e.detail}")
-        elif (sign, trait_impl.group(1)) in impls:
+        elif (sign, trait_impl[0]) in impls:
             # The traits a type gains or loses share one line.
-            lines[impls[sign, trait_impl.group(1)]] += f", {trait_impl.group(2)}"
+            lines[impls[sign, trait_impl[0]]] += f", {trait_impl[1]}"
         else:
-            impls[sign, trait_impl.group(1)] = len(lines)
-            lines.append(f"  {sign} impl  {trait_impl.group(1)}: {trait_impl.group(2)}")
+            impls[sign, trait_impl[0]] = len(lines)
+            lines.append(f"  {sign} impl  {trait_impl[0]}: {trait_impl[1]}")
     return lines
 
 

@@ -169,7 +169,7 @@ impl Numbering {
     /// as a defined list's does.
     fn default_list(&mut self, num_id: &str) -> Option<String> {
         // numId 0 is Word's "no numbering", with or without a part.
-        if !self.no_numbering_part || num_id == "0" {
+        if !self.no_numbering_part || is_no_numbering(num_id) {
             return None;
         }
         let abs = format!("default-{num_id}");
@@ -763,6 +763,12 @@ pub(super) fn resolve_num_pr(
     (None, 0)
 }
 
+/// Whether a `w:numId` names numId 0, Word's "no numbering". The value
+/// is an ST_DecimalNumber, so "00" and " 0" are that number too.
+fn is_no_numbering(num_id: &str) -> bool {
+    num_id.trim().parse::<u64>() == Ok(0)
+}
+
 fn num_pr(dom: &Dom, ppr: NodeId) -> (Option<String>, u32) {
     let Some(num) = first_named(dom, ppr, "numPr") else {
         return (None, 0);
@@ -793,15 +799,32 @@ pub(super) fn apply_mark_rpr(dom: &Dom, rpr: NodeId, style: &mut RunStyle, sheet
 }
 
 /// The text of a list label, as its marker style paints it: `w:caps`
-/// uppercases it, as it does the run text (runs.rs) (#395). A level's
-/// own `w:caps` / `w:smallCaps` reach the label through
-/// `apply_list_level`.
+/// uppercases it, as it does the run text (runs.rs) (#395), and so does
+/// `w:smallCaps`, whose size `label_run` sets. A level's own `w:caps` /
+/// `w:smallCaps` reach the label through `apply_list_level`.
 pub(super) fn label_text(text: &str, style: &RunStyle) -> String {
-    if style.caps && !style.small_caps {
+    if style.caps || style.small_caps {
         text.to_uppercase()
     } else {
         text.to_string()
     }
+}
+
+/// The run that paints a list label in its marker style. A small-caps
+/// label draws its lower case letters as capitals at the small-caps size
+/// (`small_caps_pieces`) while the line keeps the full size. The label
+/// stays one run, as the layout expects of a list marker, so a label
+/// with any lower case letter takes the small size whole; digits and
+/// capitals alone keep the full size.
+pub(super) fn label_run(text: &str, style: &RunStyle) -> TextRun {
+    let mut style = style.clone();
+    if style.small_caps && text.chars().any(char::is_lowercase) {
+        style.box_size = style.size;
+        style.size *= 0.8;
+    }
+    let mut run = TextRun::new(label_text(text, &style), style);
+    run.list_marker = true;
+    run
 }
 
 /// A numbered paragraph's marker style — its mark's pPr/rPr, then the
@@ -996,7 +1019,7 @@ fn prior_list(dom: &Dom, para: NodeId, sheet: &StyleSheet) -> Option<Option<(Str
             .and_then(|sid| sheet.by_id.get(sid))
             .and_then(|named| Some((named.num_id.clone()?, named.ilvl))),
     };
-    Some(direct.filter(|(id, _)| id != "0"))
+    Some(direct.filter(|(id, _)| !is_no_numbering(id)))
 }
 
 /// The revision on a paragraph's mark (`pPr/rPr`) and its author.

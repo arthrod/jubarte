@@ -12,17 +12,42 @@ use super::*;
 /// (003dd497's Calibri spaces before an Arial 25pt title made a Calibri
 /// 25pt line, 1.8pt taller than Word's).
 fn cell_para_face(fonts: &Fonts, para: &CellPara) -> (f32, FaceRef) {
-    cell_runs_face(fonts, &para.runs)
+    cell_runs_face(fonts, &para.runs.iter().collect::<Vec<_>>())
 }
 
 /// The face that paints a run: what its text asks for, after the East
-/// Asian and complex-script faces (`paint_family`).
+/// Asian and complex-script faces (`paint_family`). Where that face lacks
+/// the run's glyphs, the tallest face that paints them, or the Sans
+/// fallback, as the body sizes its lines (`Layout::line_face_metrics`):
+/// 019f3137's "●" in an absent Noto Sans Symbols is Arial in Word (PR #364
+/// review).
 pub(super) fn cell_run_face(fonts: &Fonts, run: &TextRun) -> FaceRef {
-    fonts.resolve(
+    let fid = fonts.resolve(
         paint_family(&run.style, &run.text),
         run.style.bold,
         run.style.italic,
-    )
+    );
+    if !face_lacks_ink(fonts.get(fid), &run.text) {
+        return fid;
+    }
+    let size = run.style.size.max(1.0);
+    ink_pieces(fonts, &run.style, &run.text)
+        .into_iter()
+        .map(|piece| piece.face)
+        .reduce(|a, b| {
+            if fonts.get(b).single_line_pt(size) > fonts.get(a).single_line_pt(size) {
+                b
+            } else {
+                a
+            }
+        })
+        .unwrap_or_else(|| {
+            if run.style.bold {
+                FaceId::SansBold.into()
+            } else {
+                FaceId::SansRegular.into()
+            }
+        })
 }
 
 /// A run that paints in an emoji family (Segoe UI Emoji, Apple Color
@@ -72,8 +97,21 @@ fn cell_run_sizes_higher(fonts: &Fonts, a: &TextRun, b: &TextRun) -> bool {
             .get(cell_run_face(fonts, r))
             .ascent_pt(r.style.size.max(1.0))
     };
-    (line(b) - line(a)).abs() > 0.001 && line(b) > line(a)
-        || ((line(b) - line(a)).abs() <= 0.001 && ascent(b) > ascent(a) + 0.001)
+    line_outranks((line(b), ascent(b)), (line(a), ascent(a)))
+}
+
+/// Whether a face's (line, ascent) outranks another's: the taller line,
+/// then the taller ascent, each to a thousandth of a point. A rounded key,
+/// not a tolerance: a tolerance compare is not transitive, and the face a
+/// fold picked changed with the runs' order (PR #364 review).
+pub(super) fn line_outranks(b: (f32, f32), a: (f32, f32)) -> bool {
+    let key = |(line, ascent): (f32, f32)| {
+        (
+            (line * 1000.0).round() as i64,
+            (ascent * 1000.0).round() as i64,
+        )
+    };
+    key(b) > key(a)
 }
 
 /// The tallest part above the baseline among a cell line's inked runs, an
@@ -92,7 +130,7 @@ pub(super) fn cell_line_ascent(fonts: &Fonts, line: &[TextRun], floor: f32) -> f
         .fold(floor, f32::max)
 }
 
-fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
+fn cell_runs_face(fonts: &Fonts, runs: &[&TextRun]) -> (f32, FaceRef) {
     let size = runs.iter().map(|r| r.style.size).fold(0.0_f32, f32::max);
     let size = if size > 0.0 { size } else { 11.0 };
     let largest = |inked: bool| {
@@ -117,10 +155,12 @@ fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
             })
     };
     let face_id = largest(true)
-        .or_else(|| largest(false))
         // A field placeholder (an uncached STYLEREF) has no text of its
-        // own, but the line it stands on is the field code's line.
+        // own, but the line it stands on is the field code's line: the
+        // result Word computes is ink, where a space run is not (#429
+        // review).
         .or_else(|| runs.iter().find(|r| r.styleref.is_some()))
+        .or_else(|| largest(false))
         // The face that paints the run: Chinese text in a Times New Roman
         // run sets a YaHei line (004c4763's cells step 23.8pt in Word).
         .map(|r| cell_run_face(fonts, r))
@@ -129,8 +169,21 @@ fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
 }
 
 /// A cell paragraph's (size, line box) in `cell_para_face`.
+/// An emoji run sizes it no more than it sizes a line (#363, PR #367
+/// review): a paragraph with text keeps its text's box.
 pub(super) fn cell_para_line_box(fonts: &Fonts, para: &CellPara) -> (f32, f32) {
-    cell_runs_line_box(fonts, &para.runs, &para.style)
+    let has_text = para
+        .runs
+        .iter()
+        .any(|r| !r.text.trim().is_empty() && !run_is_emoji(r));
+    // The measures read the runs where they stand: no copy (#441 review).
+    let mixed = has_text && para.runs.iter().any(run_is_emoji);
+    let runs: Vec<&TextRun> = para
+        .runs
+        .iter()
+        .filter(|r| !mixed || !run_is_emoji(r))
+        .collect();
+    cell_runs_line_box(fonts, &runs, &para.style)
 }
 
 /// A wrapped cell line's (size, face, line box): Word sizes each line by
@@ -147,19 +200,21 @@ pub(super) fn cell_line_metrics(
     let text = |r: &TextRun| !r.text.trim().is_empty();
     // An emoji run sizes no line where a text run does (#363); a line of
     // emoji alone keeps the emoji's.
-    let plain: Vec<TextRun> = line
+    let plain: Vec<&TextRun> = line
         .iter()
         .filter(|r| text(r) && !run_is_emoji(r))
-        .cloned()
         .collect();
-    let inked: Vec<TextRun> = line.iter().filter(|r| text(r)).cloned().collect();
     let runs = if !plain.is_empty() {
-        &plain[..]
-    } else if !inked.is_empty() {
-        &inked[..]
+        plain
     } else {
-        &para.runs
+        let inked: Vec<&TextRun> = line.iter().filter(|r| text(r)).collect();
+        if !inked.is_empty() {
+            inked
+        } else {
+            para.runs.iter().collect()
+        }
     };
+    let runs = &runs[..];
     let (size, face_id) = cell_runs_face(fonts, runs);
     (
         size,
@@ -168,7 +223,11 @@ pub(super) fn cell_line_metrics(
     )
 }
 
-pub(super) fn cell_runs_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle) -> (f32, f32) {
+pub(super) fn cell_runs_line_box(
+    fonts: &Fonts,
+    runs: &[&TextRun],
+    style: &ParaStyle,
+) -> (f32, f32) {
     let (size, box_h) = cell_font_line_box(fonts, runs, style);
     let box_h = line_box_for_math(fonts, runs, size, box_h, style);
     let pic_h = runs
@@ -194,7 +253,7 @@ pub(super) fn cell_runs_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaSt
 /// and the descent (quadratic-in-table's fraction).
 fn line_box_for_math(
     fonts: &Fonts,
-    runs: &[TextRun],
+    runs: &[&TextRun],
     size: f32,
     box_h: f32,
     style: &ParaStyle,
@@ -249,7 +308,7 @@ pub(super) fn cell_baseline_drop(
     }
 }
 
-fn cell_font_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle) -> (f32, f32) {
+fn cell_font_line_box(fonts: &Fonts, runs: &[&TextRun], style: &ParaStyle) -> (f32, f32) {
     let (size, face_id) = cell_runs_face(fonts, runs);
     let grid = para_grid_pitch(style, style.cell_grid);
     if grid > 0.5 {
@@ -282,7 +341,34 @@ fn cell_font_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle) -> (f3
         }
         return (size, line_box_from_natural(natural, st));
     }
-    (size, para_line_box(fonts.get(face_id), size, style))
+    let own = para_line_box(fonts.get(face_id), size, style);
+    // Faces of several families: the line holds the tallest part above the
+    // baseline over the deepest part below it, as in the body
+    // (`Layout::line_face_metrics`). PR #364 review: a Segoe Print 9.5 run
+    // after Times New Roman 10 seated its baseline below the Times line
+    // and the line was not painted; Word's cell line there is Segoe
+    // Print's 16.8, as its body line is.
+    let inked: Vec<&TextRun> = runs
+        .iter()
+        .filter(|r| !r.text.trim().is_empty() && !run_is_emoji(r) && r.math.is_none())
+        .copied()
+        .collect();
+    let families: std::collections::HashSet<String> = inked
+        .iter()
+        .map(|r| paint_family(&r.style, &r.text).to_ascii_lowercase())
+        .collect();
+    if families.len() < 2 || style.line_exact.is_some() {
+        return (size, own);
+    }
+    let (mut up, mut down) = (0.0_f32, 0.0_f32);
+    for run in inked {
+        let face = fonts.get(cell_run_face(fonts, run));
+        let em = run.style.size.max(1.0);
+        let below = face.line_descent_pt(em);
+        up = up.max(face.single_line_pt(em) - below);
+        down = down.max(below);
+    }
+    (size, own.max(line_box_from_natural(up + down, style)))
 }
 
 pub(super) fn cell_para_height(fonts: &Fonts, para: &CellPara, wrap_w: f32) -> f32 {
@@ -613,13 +699,18 @@ pub(super) fn cell_content_height(fonts: &Fonts, cell: &TableCell, col_w: &[f32]
             .sum();
         // An anchor laid out in the cell hangs from its paragraph's top
         // and overlaps the text: the cell is as tall as the object, not
-        // the object plus the text (Word 16 probes, PR #415).
+        // the object plus the text (Word 16 probes, PR #415). Only one
+        // the text wraps around makes that room: a wrapNone anchor, in
+        // front of the text or behind it, floats over the row as the
+        // cell's own anchors do (`cell_image_place`).
         let mut above = 0.0_f32;
         let mut anchored = 0.0_f32;
         for p in &cell.paras[..counted] {
             for img in p.images.iter().filter(|img| cell_anchored(img)) {
-                let (_, _, drop, _) = cell_image_place(img, p.style.align);
-                anchored = anchored.max(above + drop + cell_image_wh(img).1);
+                let (_, _, drop, room) = cell_image_place(img, p.style.align);
+                if room {
+                    anchored = anchored.max(above + drop + cell_image_wh(img).1);
+                }
             }
             above += cell_para_height(fonts, p, wrap_w);
         }
@@ -778,7 +869,14 @@ pub(super) fn split_nested_rows(
                 g.header_rows = 0;
             }
             let mut part_rows = rows[range].to_vec();
-            if let Some((at, cells)) = split {
+            if let Some((at, mut cells)) = split {
+                // A merge the broken row starts spans only the rows this
+                // part keeps (PR #375 review: the head named rows it does
+                // not hold).
+                let left = part_rows.len() - at;
+                for cell in &mut cells {
+                    cell.rowspan = cell.rowspan.clamp(1, left);
+                }
                 part_rows[at] = cells;
                 if let Some(v) = g.row_min.get_mut(at) {
                     *v = 0.0;
@@ -960,6 +1058,78 @@ pub(super) fn keep_lines_need_pt(
     para_first_line_pt(fonts, runs, style, grid_pitch) * lines.len() as f32
 }
 
+/// The kept lines of a followed paragraph, the height of each, and the
+/// tallest inline picture or text box on its first line: the one
+/// measurement both [`keep_next_follow_pt`] and
+/// [`keep_next_follow_box_pt`] read.
+struct KeptLines {
+    lines: usize,
+    line: f32,
+    inline_h: f32,
+}
+
+fn keep_next_kept_lines(
+    fonts: &Fonts,
+    runs: &[TextRun],
+    style: &ParaStyle,
+    images: &[LaidImage],
+    boxes: &[LaidTextBox],
+    grid_pitch: f32,
+    para_lines: usize,
+) -> KeptLines {
+    // Widow/orphan control keeps a 2–3 line paragraph whole and leaves at
+    // least 2 lines of a longer one (011c597c's AFG.316 moves with its
+    // 3-line body); keepLines keeps it all (probe kn8 0930).
+    let lines = if style.keep_lines {
+        para_lines.max(1)
+    } else if style.widow_control {
+        match para_lines {
+            n @ 2..=3 => n,
+            n if n > 3 => 2,
+            _ => 1,
+        }
+    } else {
+        1
+    };
+    // An inline picture or text box stands its first line as tall as
+    // itself (live Word: a keepNext heading moves with a 600pt inline
+    // picture; d20125ec's heading above its 648pt box).
+    let inline_h = images
+        .iter()
+        .filter(|img| matches!(img.slot, ImageSlot::Flow))
+        .map(|img| img.h)
+        .chain(
+            runs.iter()
+                .filter_map(|r| r.pic.as_deref().map(|img| img.h)),
+        )
+        .chain(
+            boxes
+                .iter()
+                .filter(|b| matches!(b.slot, ImageSlot::Flow))
+                .map(|b| b.h),
+        )
+        .fold(0.0_f32, f32::max);
+    let line = para_first_line_pt(fonts, runs, style, grid_pitch).max(inline_h);
+    KeptLines {
+        lines,
+        line,
+        inline_h,
+    }
+}
+
+/// A followed paragraph's fit height: its kept lines, the last on its
+/// single height, as in the layout (an auto multiple's extra leading may
+/// hang into the margin; 00e68cc4's Motivering keeps two 1.5 lines).
+fn paragraph_fit_pt(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle, kept: &KeptLines) -> f32 {
+    let size = runs_size(runs);
+    let face = runs.first().map_or(FaceId::CarlitoRegular.into(), |r| {
+        fonts.resolve(&r.style.family, r.style.bold, r.style.italic)
+    });
+    let face = fonts.get(face);
+    let last = line_fit_need(face.single_line_pt(size), 0.0, style, kept.line).max(kept.inline_h);
+    style.before + kept.line * (kept.lines - 1) as f32 + last
+}
+
 pub(super) fn keep_next_follow_pt(
     fonts: &Fonts,
     avail: f32,
@@ -983,67 +1153,27 @@ pub(super) fn keep_next_follow_pt(
             boxes,
             ..
         } => {
-            // Widow/orphan control keeps a 2–3 line paragraph whole and
-            // leaves at least 2 lines of a longer one (011c597c's AFG.316
-            // moves with its 3-line body); keepLines keeps it all (probe
-            // kn8 0930).
-            let lines = if style.keep_lines {
-                para_lines.max(1)
-            } else if style.widow_control {
-                match para_lines {
-                    n @ 2..=3 => n,
-                    n if n > 3 => 2,
-                    _ => 1,
-                }
-            } else {
-                1
-            };
-            // The last kept line fits on its single height, as in the
-            // layout (an auto multiple's extra leading may hang into the
-            // margin; 00e68cc4's Motivering keeps two 1.5 lines).
-            // An inline picture or text box stands its first line as tall
-            // as itself (live Word: a keepNext heading moves with a 600pt
-            // inline picture; d20125ec's heading above its 648pt box).
-            let inline_h = images
-                .iter()
-                .filter(|img| matches!(img.slot, ImageSlot::Flow))
-                .map(|img| img.h)
-                .chain(
-                    runs.iter()
-                        .filter_map(|r| r.pic.as_deref().map(|img| img.h)),
-                )
-                .chain(
-                    boxes
-                        .iter()
-                        .filter(|b| matches!(b.slot, ImageSlot::Flow))
-                        .map(|b| b.h),
-                )
-                .fold(0.0_f32, f32::max);
-            let line = para_first_line_pt(fonts, runs, style, grid_pitch).max(inline_h);
-            let size = runs_size(runs);
-            let face = runs.first().map_or(FaceId::CarlitoRegular.into(), |r| {
-                fonts.resolve(&r.style.family, r.style.bold, r.style.italic)
-            });
-            let face = fonts.get(face);
-            let last = line_fit_need(face.single_line_pt(size), 0.0, style, line).max(inline_h);
-            style.before + line * (lines - 1) as f32 + last
+            let kept =
+                keep_next_kept_lines(fonts, runs, style, images, boxes, grid_pitch, para_lines);
+            paragraph_fit_pt(fonts, runs, style, &kept)
         }
         Block::PageBreak { .. } | Block::ColumnBreak | Block::SectionCols { .. } => 0.0,
     }
 }
 
-/// The whole box of a followed block: `keep_next_follow_pt` plus the
-/// extra leading its last kept line leaves below its text. A block
-/// another block follows gives that leading up: the next one starts
-/// below the box, not below the text (#398: a keepNext heading over the
-/// heading after it).
-pub(super) fn keep_next_follow_box_pt(
+/// A followed block's fit height ([`keep_next_follow_pt`]) and its whole
+/// box: the fit plus the extra leading its last kept line leaves below its
+/// text, from one measurement. A block another block follows gives that
+/// leading up: the next one starts below the box, not below the text
+/// (#398: a keepNext heading over the heading after it). A block that is
+/// not a paragraph has one height for both.
+pub(super) fn keep_next_follow_fit_and_box_pt(
     fonts: &Fonts,
     avail: f32,
     block: &Block,
     grid_pitch: f32,
     para_lines: usize,
-) -> f32 {
+) -> (f32, f32) {
     match block {
         Block::Paragraph {
             runs,
@@ -1052,41 +1182,17 @@ pub(super) fn keep_next_follow_box_pt(
             boxes,
             ..
         } => {
-            // Widow/orphan control keeps a 2-3 line paragraph whole and
-            // leaves at least 2 lines of a longer one; keepLines keeps it
-            // all (as `keep_next_follow_pt` does).
-            let lines = if style.keep_lines {
-                para_lines.max(1)
-            } else if style.widow_control {
-                match para_lines {
-                    n @ 2..=3 => n,
-                    n if n > 3 => 2,
-                    _ => 1,
-                }
-            } else {
-                1
-            };
-            // An inline picture or text box stands its first line as tall
-            // as itself (as `keep_next_follow_pt` does).
-            let inline_h = images
-                .iter()
-                .filter(|img| matches!(img.slot, ImageSlot::Flow))
-                .map(|img| img.h)
-                .chain(
-                    runs.iter()
-                        .filter_map(|r| r.pic.as_deref().map(|pic| pic.h)),
-                )
-                .chain(
-                    boxes
-                        .iter()
-                        .filter(|b| matches!(b.slot, ImageSlot::Flow))
-                        .map(|b| b.h),
-                )
-                .fold(0.0_f32, f32::max);
-            let line = para_first_line_pt(fonts, runs, style, grid_pitch).max(inline_h);
-            style.before + line * lines as f32
+            let kept =
+                keep_next_kept_lines(fonts, runs, style, images, boxes, grid_pitch, para_lines);
+            (
+                paragraph_fit_pt(fonts, runs, style, &kept),
+                style.before + kept.line * kept.lines as f32,
+            )
         }
-        _ => keep_next_follow_pt(fonts, avail, block, grid_pitch, para_lines),
+        _ => {
+            let fit = keep_next_follow_pt(fonts, avail, block, grid_pitch, para_lines);
+            (fit, fit)
+        }
     }
 }
 

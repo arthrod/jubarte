@@ -247,10 +247,7 @@ pub(super) fn collect_hf_tables(
                 return false;
             }
             // A left frame floats too: it is no text of its own (#380).
-            if !spans_margins
-                && let Some(fp) = frame_pr
-                && hf_left_frame(dom, fp).is_some()
-            {
+            if hf_para_is_left_frame(dom, *p) {
                 return false;
             }
             let (_, base) = para_base(dom, *p, sheet, None);
@@ -279,6 +276,9 @@ pub(super) fn collect_hf_tables(
             .descendants(root, Some(&W::p()))
             .into_iter()
             .filter(|p| p.0 > prev && p.0 < tbl.0 && hf_node_is_top_level(dom, root, *p))
+            // A left frame floats: it adds no line above the table (PR
+            // #383 review).
+            .filter(|p| !hf_para_is_left_frame(dom, *p))
             .map(|p| {
                 let (pstyle, mut mark) = para_base(dom, p, sheet, None);
                 if let Some(rpr) = dom

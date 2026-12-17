@@ -36,7 +36,7 @@ jobs:
     name: tag matches Cargo.toml
     permissions:
       contents: read
-    runs-on: ubuntu-latest
+    runs-on: "${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}"
     outputs:
       version: ${{ steps.check.outputs.version }}
       skill-matrix: ${{ steps.skill-matrix.outputs.matrix }}
@@ -93,13 +93,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: "${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}"
             target: x86_64-unknown-linux-gnu
             artifact: linux-x86_64
           - os: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
             artifact: linux-aarch64
-          - os: ubuntu-latest
+          - os: "${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}"
             target: x86_64-unknown-linux-musl
             artifact: linux-musl-x86_64
           - os: ubuntu-24.04-arm
@@ -270,9 +270,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@89b12181fb390509a0842a86cc55eeb8eb928c1d # stable, pinned 2026-10-01
         with:
           targets: ${{ matrix.target }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      # No package-manager cache: this job packs shipped MCPBs from a clean
+      # state (zizmor cache-poisoning).
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+          package-manager-cache: false
       - name: Pinned pnpm
         run: |
           corepack enable
@@ -283,7 +286,8 @@ jobs:
         run: |
           set -euo pipefail
           if [[ "$TARGET" == *unknown-linux-musl ]]; then
-            docker run --rm -v "$PWD":/work -w /work rust:1-alpine \
+            # The binaries job's image, pinned by the same digest (#2559).
+            docker run --rm -v "$PWD":/work -w /work rust:1-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 \
               sh scripts/build_skill.sh "$TARGET" "$EXE"
             # The container builds as root; package_skill.py then stages in
             # .scratch/ as the runner user (0.21.0: EACCES there).
@@ -349,7 +353,7 @@ jobs:
   skill-gate:
     name: Validate skill assets and record digests
     needs: [version, skill]
-    runs-on: ubuntu-latest
+    runs-on: "${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}"
     permissions:
       contents: read
     steps:
@@ -391,7 +395,7 @@ jobs:
         env:
           VER: ${{ needs.version.outputs.version }}
         run: python3 scripts/check_skill_release.py dist --version "$VER"
-      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: |
             dist/*.zip
@@ -412,7 +416,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          - os: "${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}"
             target: x86_64
             manylinux: "2_28"
             container: quay.io/pypa/manylinux_2_28_x86_64:2026.11.27-1@sha256:138aa47510791068def4919c447e639cbcf5b40ccd70950015782bfda3f0503f
@@ -422,7 +426,7 @@ jobs:
             manylinux: "2_28"
             container: quay.io/pypa/manylinux_2_28_aarch64:2026.11.27-1@sha256:e54f92a88be36c7a085264875afa7d21251f20dd9dccc9e2fbddaa554f45ba82
             artifact: manylinux-aarch64
-          - os: ubuntu-latest
+          - os: "${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}"
             target: x86_64
             manylinux: musllinux_1_2
             container: ghcr.io/rust-cross/rust-musl-cross:x86_64-musl@sha256:3f1010eb48311dfde5d51f011163451940af34bd317355c4a8652ce6b4b61051
@@ -475,17 +479,38 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      # pip installs that one file by its SHA-256, as a wheel only, from no
+      # index and with no dependency: nothing is resolved, fetched or built
+      # (SonarCloud S8541, S8544).
       - if: runner.os != 'Linux' || matrix.manylinux == '2_28'
         shell: bash
         run: |
           set -euo pipefail
-          python -m pip install --no-index --no-deps jubarte-python/dist/jubarte_docx-*.whl
+          python - <<'PY'
+          import glob, hashlib, os, pathlib
+          wheels = glob.glob("jubarte-python/dist/jubarte_docx-*.whl")
+          assert len(wheels) == 1, wheels
+          wheel = pathlib.Path(wheels[0]).resolve()
+          digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+          pathlib.Path(os.environ["RUNNER_TEMP"], "wheel-requirements.txt").write_text(
+              f"{wheel.as_posix()} --hash=sha256:{digest}\n")
+          PY
+          python -m pip install --force-reinstall --no-index --no-deps --only-binary :all: --require-hashes \
+            -r "$RUNNER_TEMP/wheel-requirements.txt"
           python -c "import jubarte as j; print(j.capabilities()['engine_version'])"
       - if: matrix.manylinux == 'musllinux_1_2'
         run: |
           set -euo pipefail
-          docker run --rm -v "$PWD/jubarte-python/dist:/dist:ro" python:3.12-alpine \
-            sh -ec 'python -m pip install --no-index --no-deps /dist/jubarte_docx-*.whl && python -c "import jubarte as j; print(j.capabilities()[\"engine_version\"])"'
+          set -- jubarte-python/dist/jubarte_docx-*.whl
+          [ "$#" -eq 1 ] || { echo "expected one wheel, found: $*" >&2; exit 1; }
+          req="$RUNNER_TEMP/wheel-check"
+          mkdir -p "$req"
+          printf '/dist/%s --hash=sha256:%s\n' "$(basename "$1")" "$(sha256sum "$1" | cut -d' ' -f1)" \
+            > "$req/requirements.txt"
+          # python:3.12-alpine, pinned by digest.
+          docker run --rm -v "$PWD/jubarte-python/dist:/dist:ro" -v "$req:/req:ro" \
+            python:3.12-alpine@sha256:cacea6413405af7efdaae645a67f890109dc8a3b5f138162491a2e56e87306a8 \
+            sh -ec 'python -m pip install --no-index --no-deps --only-binary :all: --require-hashes -r /req/requirements.txt && python -c "import jubarte as j; print(j.capabilities()[\"engine_version\"])"'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wheel-${{ needs.version.outputs.version }}-${{ matrix.artifact }}
@@ -500,7 +525,7 @@ jobs:
   sdist:
     name: PyPI sdist
     needs: version
-    runs-on: ubuntu-latest
+    runs-on: "${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}"
     permissions:
       contents: read
     steps:
@@ -519,7 +544,10 @@ jobs:
 
   # zipsign, built on a machine that never sees the signing key. Its
   # dependencies' build scripts run here; a process one of them left
-  # behind dies with this job instead of reading the key in `sign`.
+  # behind dies with this job instead of reading the key in `sign`. Always
+  # a fresh GitHub-hosted runner, never RELEASE_RUNNER: `sign` runs this
+  # binary beside the key, so no earlier job may have touched the machine
+  # that built it.
   zipsign:
     name: build zipsign
     needs: version
@@ -545,6 +573,7 @@ jobs:
   sign:
     name: sign archives
     needs: [binaries, zipsign]
+    # Never RELEASE_RUNNER: a persistent runner outlives the job that held the key.
     runs-on: ubuntu-latest
     environment: signing
     permissions:
@@ -831,7 +860,7 @@ jobs:
         with:
           persist-credentials: false
       # Python 3.12, the scripts' floor (see ci.yml's convert-sweep-unit).
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
           activate-environment: true
@@ -899,7 +928,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"

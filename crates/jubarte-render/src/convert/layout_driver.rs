@@ -431,6 +431,7 @@ pub(super) fn layout_with_facts(
                                     shift_op_y(op, -dy);
                                 }
                                 lay.y -= dy;
+                                lay.lower_rev_gap_top(dy);
                                 if let Some(end) = lay.last_line_end.as_mut() {
                                     end.1 -= dy;
                                 }
@@ -515,6 +516,7 @@ pub(super) fn layout_with_facts(
                                 shift_op_x(op, dx);
                             }
                             lay.y -= dy;
+                            lay.lower_rev_gap_top(dy);
                             baseline -= dy;
                             x += dx;
                             l.room -= dw;
@@ -685,7 +687,7 @@ pub(super) fn layout_with_facts(
                     // drop. Do not retry.
                     // The next paragraph's space before starts where this
                     // paragraph's own space after ends (Word 16, #424).
-                    lay.rev_gap_top = Some((lay.pages.len(), lay.y - lay.rev_bar_after));
+                    lay.rev_gap_top = Some((lay.pages.len(), lay.col_i, lay.y - lay.rev_bar_after));
                     lay.y -= style.after;
                 }
                 let label = lay.chap_page_label();

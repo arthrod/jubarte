@@ -64,6 +64,21 @@ fn a_package_without_a_numbering_part_numbers_its_paragraphs() {
 }
 
 #[test]
+fn a_zero_num_id_with_leading_zeros_is_no_numbering_without_a_part() {
+    // w:numId is an ST_DecimalNumber: "00" is the number 0, Word's "no
+    // numbering", not a list of its own (review of #388).
+    let mut n = Numbering::without_numbering_part();
+    for zero in ["00", "000", " 0"] {
+        assert_eq!(n.next_marker(zero, 0), "", "numId {zero:?} numbers nothing");
+    }
+    assert_eq!(
+        n.next_marker("01", 0),
+        "1.\t",
+        "numId 01 is a list of its own"
+    );
+}
+
+#[test]
 fn a_numbering_part_keeps_an_undefined_num_id_unnumbered() {
     // #385: a package with a numbering part keeps Word's behaviour: a
     // numId it does not define is no numbering at all.
@@ -427,4 +442,41 @@ fn default_suff_with_num_tab_appends_tab() {
     );
     n.levels.insert("0".into(), lvls);
     assert_eq!(n.next_marker("1", 0), "Section 1\t");
+}
+
+#[test]
+fn a_small_caps_label_paints_as_small_capitals() {
+    // Review of #399: a level or mark w:smallCaps draws the label's lower
+    // case letters as capitals at the small-caps size (wrap.rs
+    // `small_caps_pieces`), as Word does the run text; the line keeps the
+    // full size. A label without lower case letters keeps its size.
+    let mut style = Defaults::word().run;
+    style.size = 10.0;
+    style.small_caps = true;
+    let run = label_run("iv.\t", &style);
+    assert_eq!(run.text, "IV.\t");
+    assert!(run.list_marker);
+    assert!(
+        (run.style.size - 8.0).abs() < 1e-4,
+        "size={}",
+        run.style.size
+    );
+    assert!(
+        (run.style.box_size - 10.0).abs() < 1e-4,
+        "box={}",
+        run.style.box_size
+    );
+    let digits = label_run("1.\t", &style);
+    assert_eq!(digits.text, "1.\t");
+    assert!((digits.style.size - 10.0).abs() < 1e-4);
+    // caps without small caps: full-size capitals, as before (#395).
+    let mut caps = Defaults::word().run;
+    caps.size = 10.0;
+    caps.caps = true;
+    let run = label_run("iv.\t", &caps);
+    assert_eq!(run.text, "IV.\t");
+    assert!((run.style.size - 10.0).abs() < 1e-4);
+    // Neither: the label as typed.
+    let plain = label_run("iv.\t", &Defaults::word().run);
+    assert_eq!(plain.text, "iv.\t");
 }

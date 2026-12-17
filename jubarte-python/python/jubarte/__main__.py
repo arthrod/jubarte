@@ -634,16 +634,14 @@ def _markup_authors(docx: bytes) -> list[str]:
     from . import _native
 
     authors: set[str] = set()
-    try:
+    # A listing that cannot be read adds no names; the other still counts.
+    unreadable = (json.JSONDecodeError, _native.JubarteError, TypeError, AttributeError)
+    with contextlib.suppress(*unreadable):
         for change in json.loads(_native.list_changes_json(docx)):
             authors.add(change.get("author") or "<no author>")
-    except (json.JSONDecodeError, _native.JubarteError, TypeError, AttributeError):
-        pass
-    try:
+    with contextlib.suppress(*unreadable):
         for comment in json.loads(_native.list_comments_json(docx)):
             authors.add(comment.get("author") or "<no author>")
-    except (json.JSONDecodeError, _native.JubarteError, TypeError, AttributeError):
-        pass
     return sorted(authors)
 
 
@@ -1693,7 +1691,7 @@ def build_parser() -> SharedParser:
 
 #: A number of seconds as Rust's ``f64`` parse reads one (the binary's
 #: ``JUBARTE_TIMEOUT``): no white space, underscores or hex.
-_SECONDS = re.compile(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
+_SECONDS = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 #: The words Rust's parse reads as infinity or NaN, refused as not finite.
 _NOT_FINITE = re.compile(r"[+-]?(?:inf|infinity|nan)", re.IGNORECASE)
 
