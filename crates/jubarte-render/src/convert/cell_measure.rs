@@ -997,6 +997,64 @@ pub(super) fn keep_next_follow_pt(
     }
 }
 
+/// The whole box of a followed block: `keep_next_follow_pt` plus the
+/// extra leading its last kept line leaves below its text. A block
+/// another block follows gives that leading up: the next one starts
+/// below the box, not below the text (#398: a keepNext heading over the
+/// heading after it).
+pub(super) fn keep_next_follow_box_pt(
+    fonts: &Fonts,
+    avail: f32,
+    block: &Block,
+    grid_pitch: f32,
+    para_lines: usize,
+) -> f32 {
+    match block {
+        Block::Paragraph {
+            runs,
+            style,
+            images,
+            boxes,
+            ..
+        } => {
+            // Widow/orphan control keeps a 2-3 line paragraph whole and
+            // leaves at least 2 lines of a longer one; keepLines keeps it
+            // all (as `keep_next_follow_pt` does).
+            let lines = if style.keep_lines {
+                para_lines.max(1)
+            } else if style.widow_control {
+                match para_lines {
+                    n @ 2..=3 => n,
+                    n if n > 3 => 2,
+                    _ => 1,
+                }
+            } else {
+                1
+            };
+            // An inline picture or text box stands its first line as tall
+            // as itself (as `keep_next_follow_pt` does).
+            let inline_h = images
+                .iter()
+                .filter(|img| matches!(img.slot, ImageSlot::Flow))
+                .map(|img| img.h)
+                .chain(
+                    runs.iter()
+                        .filter_map(|r| r.pic.as_deref().map(|pic| pic.h)),
+                )
+                .chain(
+                    boxes
+                        .iter()
+                        .filter(|b| matches!(b.slot, ImageSlot::Flow))
+                        .map(|b| b.h),
+                )
+                .fold(0.0_f32, f32::max);
+            let line = para_first_line_pt(fonts, runs, style, grid_pitch).max(inline_h);
+            style.before + line * lines as f32
+        }
+        _ => keep_next_follow_pt(fonts, avail, block, grid_pitch, para_lines),
+    }
+}
+
 pub(super) fn block_is_blank(block: &Block) -> bool {
     match block {
         Block::Paragraph {

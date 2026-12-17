@@ -53458,3 +53458,65 @@ fn a_tracked_footnote_lays_out_like_a_plain_8pt_footnote() {
         );
     }
 }
+
+/// A keepNext chain of two 16pt headings (before 8pt, after 4pt) and the
+/// plain paragraph after them, under a filler of `fill` exact points.
+fn keep_next_chain_body(fill: u32) -> String {
+    let heading = |text: &str| {
+        format!(
+            "<w:p><w:pPr><w:keepNext/><w:keepLines/>\
+             <w:spacing w:before=\"160\" w:after=\"80\" w:line=\"276\" w:lineRule=\"auto\"/>\
+             <w:rPr><w:sz w:val=\"32\"/></w:rPr></w:pPr>\
+             <w:r><w:rPr><w:sz w:val=\"32\"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"
+        )
+    };
+    format!(
+        "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"{}\" w:lineRule=\"exact\"/></w:pPr>\
+         <w:r><w:t>Fill</w:t></w:r></w:p>{}{}<w:p><w:r><w:t>Body:</w:t></w:r></w:p><w:sectPr/>",
+        fill * 20,
+        heading("Case8:"),
+        heading("Case9:")
+    )
+}
+
+#[test]
+fn a_keep_next_chain_of_two_headings_moves_whole_when_it_overruns_the_foot() {
+    // #398: two keepNext headings (before 8pt, after 4pt, 16pt) back to
+    // back, then a plain paragraph. The chain's height must count the
+    // whole box of the heading the paragraph follows: the next heading
+    // starts below that box, not below its text. With this filler the
+    // chain overruns the foot of the page by a hair, so Word moves it
+    // whole to the next page; we left the first heading alone at the
+    // foot of the first page.
+    let mode15 = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
+    let body = keep_next_chain_body(571);
+    let pdf = docx_to_pdf(&minimal_docx_with_settings(&body, mode15)).expect("keep next chain");
+    assert_eq!(
+        page_of(&pdf, "8"),
+        Some(1),
+        "the chain moves to the next page, the first heading with it"
+    );
+    assert_eq!(page_of(&pdf, "9"), Some(1), "both headings share a page");
+}
+
+#[test]
+fn a_keep_next_chain_that_fits_keeps_its_first_heading_in_place() {
+    // The same chain with less filler: it fits with room to spare, so
+    // the first heading stays where it is.
+    let mode15 = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+         w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
+    let body = keep_next_chain_body(566);
+    let pdf =
+        docx_to_pdf(&minimal_docx_with_settings(&body, mode15)).expect("keep next chain fits");
+    assert_eq!(
+        page_of(&pdf, "8"),
+        Some(0),
+        "the chain fits on the first page"
+    );
+    assert_eq!(
+        page_of(&pdf, "9"),
+        Some(0),
+        "both headings share the first page"
+    );
+}

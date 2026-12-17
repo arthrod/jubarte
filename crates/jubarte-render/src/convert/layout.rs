@@ -3743,7 +3743,10 @@ impl<'a> Layout<'a> {
     /// block the chain ends on. The paragraph's own space
     /// after already holds the next block's before (max of the two), and
     /// the chain's gaps are the same max, so no space counts twice
-    /// (sd_2517's TOC chapter lines 18pt apart).
+    /// (sd_2517's TOC chapter lines 18pt apart). Every member but the
+    /// last one is measured by its whole box, the leading its last line
+    /// leaves below the text included: the member after it starts below
+    /// that box (#398).
     pub(super) fn keep_next_chain_follow(
         &mut self,
         blocks: &[Block],
@@ -3753,6 +3756,7 @@ impl<'a> Layout<'a> {
         let mut total = 0.0;
         let mut first = 0.0;
         let mut prev_after = None;
+        let mut prev_leading = 0.0;
         let mut j = from;
         while let Some(b) = blocks.get(j) {
             let lines = match b {
@@ -3761,7 +3765,14 @@ impl<'a> Layout<'a> {
                 } => self.para_line_count(runs, style, *list),
                 _ => 1,
             };
-            let need = keep_next_follow_pt(
+            let fit = keep_next_follow_pt(
+                self.fonts,
+                self.content_width(),
+                b,
+                self.page.grid_pitch,
+                lines,
+            );
+            let box_h = keep_next_follow_box_pt(
                 self.fonts,
                 self.content_width(),
                 b,
@@ -3770,7 +3781,12 @@ impl<'a> Layout<'a> {
             );
             let (before, after) = block_para_style(b).map_or((0.0, 0.0), |s| (s.before, s.after));
             let gap = prev_after.map_or(0.0, |a: f32| a.max(before));
-            let need = need - before + gap;
+            // A member another member follows gives up its last line's
+            // extra leading: the next one starts below its box, not below
+            // its text (#398). The chain's last member keeps it: its
+            // leading hangs into the margin, as the layout fits it.
+            let need = fit - before + gap + prev_leading;
+            prev_leading = (box_h - fit).max(0.0);
             if total <= page_h {
                 total += need;
             }
