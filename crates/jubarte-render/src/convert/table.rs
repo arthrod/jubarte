@@ -389,7 +389,9 @@ pub(super) fn table_block(
                     cell_align = pstyle.align;
                 }
                 if let Some(style) = mark_style {
-                    let mut run = TextRun::new(mark, style);
+                    // The label's text as its marker style paints it: a
+                    // caps style capitals the label (#395).
+                    let mut run = TextRun::new(label_text(&mark, &style), style);
                     run.list_marker = true;
                     runs.insert(0, run);
                     revise_list_label(

@@ -31,6 +31,12 @@ pub(super) struct NumLevel {
     pub(super) underline: bool,
     pub(super) bold: bool,
     pub(super) italic: bool,
+    /// lvl `w:rPr/w:caps`: Some(true) capitals the label, Some(false)
+    /// (`w:val="0"`) takes the capitals away, None leaves the
+    /// paragraph's own caps alone.
+    pub(super) caps: Option<bool>,
+    /// lvl `w:rPr/w:smallCaps`, with the same three states as `caps`.
+    pub(super) small_caps: Option<bool>,
 }
 
 #[derive(Default, Clone)]
@@ -145,6 +151,8 @@ impl Numbering {
             underline: parent.underline,
             bold: parent.bold,
             italic: parent.italic,
+            caps: parent.caps,
+            small_caps: parent.small_caps,
         };
         self.levels
             .entry(abs.to_string())
@@ -183,6 +191,8 @@ impl Numbering {
                 underline: false,
                 bold: false,
                 italic: false,
+                caps: None,
+                small_caps: None,
             });
         }
         Some(abs)
@@ -607,6 +617,7 @@ pub(super) fn parse_num_level(dom: &Dom, lvl: NodeId) -> NumLevel {
     let (left, hanging) = lvl_indent(dom, lvl);
     let family = lvl_marker_family(dom, lvl, fmt, &text);
     let (size, underline, bold, italic) = lvl_marker_rpr(dom, lvl);
+    let (caps, small_caps) = lvl_marker_case(dom, lvl);
     let suff_nothing = first_named(dom, lvl, "suff")
         .and_then(|n| attr_any(dom, n, "val"))
         .is_some_and(|v| v.eq_ignore_ascii_case("nothing"));
@@ -638,6 +649,8 @@ pub(super) fn parse_num_level(dom: &Dom, lvl: NodeId) -> NumLevel {
         underline,
         bold,
         italic,
+        caps,
+        small_caps,
     }
 }
 
@@ -695,6 +708,18 @@ fn lvl_marker_rpr(dom: &Dom, lvl: NodeId) -> (Option<f32>, bool, bool, bool) {
     let bold = first_named(dom, rpr, "b").is_some_and(|n| !val_is_false(dom, Some(n)));
     let italic = first_named(dom, rpr, "i").is_some_and(|n| !val_is_false(dom, Some(n)));
     (size, underline, bold, italic)
+}
+
+/// The level's own `w:rPr/w:caps` and `w:rPr/w:smallCaps`: Some(true)
+/// turns them on for the label, Some(false) (`w:val="0"`) turns them
+/// off, None leaves the paragraph's own setting alone. The level's own
+/// `w:rPr` child, not the paragraph mark's `w:pPr/w:rPr`.
+fn lvl_marker_case(dom: &Dom, lvl: NodeId) -> (Option<bool>, Option<bool>) {
+    let Some(rpr) = dom.element(lvl, &W::r_pr()) else {
+        return (None, None);
+    };
+    let toggle = |name: &str| first_named(dom, rpr, name).map(|n| !val_is_false(dom, Some(n)));
+    (toggle("caps"), toggle("smallCaps"))
 }
 
 fn lvl_indent(dom: &Dom, lvl: NodeId) -> (f32, f32) {
@@ -767,6 +792,18 @@ pub(super) fn apply_mark_rpr(dom: &Dom, rpr: NodeId, style: &mut RunStyle, sheet
     apply_rpr(dom, rpr, style, &sheet.theme);
 }
 
+/// The text of a list label, as its marker style paints it: `w:caps`
+/// uppercases it, as it does the run text (runs.rs) (#395). A level's
+/// own `w:caps` / `w:smallCaps` reach the label through
+/// `apply_list_level`.
+pub(super) fn label_text(text: &str, style: &RunStyle) -> String {
+    if style.caps && !style.small_caps {
+        text.to_uppercase()
+    } else {
+        text.to_string()
+    }
+}
+
 /// A numbered paragraph's marker style — its mark's pPr/rPr, then the
 /// level's rPr — with the level's indent and tabs applied to `pstyle`.
 /// Body and cell paragraphs share it (00297360's cell "1." is 10pt and
@@ -804,6 +841,15 @@ pub(super) fn apply_list_level(
         }
         if lvl.italic {
             marker_style.italic = true;
+        }
+        // The level's own w:caps / w:smallCaps win over the mark's
+        // (and the style's): they are the last word on the label's
+        // case (#395).
+        if let Some(caps) = lvl.caps {
+            marker_style.caps = caps;
+        }
+        if let Some(small_caps) = lvl.small_caps {
+            marker_style.small_caps = small_caps;
         }
         // Numbering lvl pPr/ind overrides the paragraph style (ListParagraph
         // start=720 vs Strict01 ilvl start=18pt/36pt). Direct pPr/ind wins
@@ -994,7 +1040,8 @@ pub(super) fn revise_list_label(
     else {
         return;
     };
-    let plain = label.with_text(old.trim_end_matches(['\t', ' ']));
+    // The old number draws in the label's own style, capitals included.
+    let plain = label.with_text(label_text(old.trim_end_matches(['\t', ' ']), &label.style));
     apply_rev(
         &mut label.style,
         RevMark::Ins,
