@@ -12,7 +12,7 @@ use super::*;
 /// (003dd497's Calibri spaces before an Arial 25pt title made a Calibri
 /// 25pt line, 1.8pt taller than Word's).
 fn cell_para_face(fonts: &Fonts, para: &CellPara) -> (f32, FaceRef) {
-    cell_runs_face(fonts, &para.runs)
+    cell_runs_face(fonts, &para.runs.iter().collect::<Vec<_>>())
 }
 
 /// The face that paints a run: what its text asks for, after the East
@@ -130,7 +130,7 @@ pub(super) fn cell_line_ascent(fonts: &Fonts, line: &[TextRun], floor: f32) -> f
         .fold(floor, f32::max)
 }
 
-fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
+fn cell_runs_face(fonts: &Fonts, runs: &[&TextRun]) -> (f32, FaceRef) {
     let size = runs.iter().map(|r| r.style.size).fold(0.0_f32, f32::max);
     let size = if size > 0.0 { size } else { 11.0 };
     let largest = |inked: bool| {
@@ -155,10 +155,12 @@ fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
             })
     };
     let face_id = largest(true)
-        .or_else(|| largest(false))
         // A field placeholder (an uncached STYLEREF) has no text of its
-        // own, but the line it stands on is the field code's line.
+        // own, but the line it stands on is the field code's line: the
+        // result Word computes is ink, where a space run is not (#429
+        // review).
         .or_else(|| runs.iter().find(|r| r.styleref.is_some()))
+        .or_else(|| largest(false))
         // The face that paints the run: Chinese text in a Times New Roman
         // run sets a YaHei line (004c4763's cells step 23.8pt in Word).
         .map(|r| cell_run_face(fonts, r))
@@ -174,16 +176,14 @@ pub(super) fn cell_para_line_box(fonts: &Fonts, para: &CellPara) -> (f32, f32) {
         .runs
         .iter()
         .any(|r| !r.text.trim().is_empty() && !run_is_emoji(r));
-    if has_text && para.runs.iter().any(run_is_emoji) {
-        let runs: Vec<TextRun> = para
-            .runs
-            .iter()
-            .filter(|r| !run_is_emoji(r))
-            .cloned()
-            .collect();
-        return cell_runs_line_box(fonts, &runs, &para.style);
-    }
-    cell_runs_line_box(fonts, &para.runs, &para.style)
+    // The measures read the runs where they stand: no copy (#441 review).
+    let mixed = has_text && para.runs.iter().any(run_is_emoji);
+    let runs: Vec<&TextRun> = para
+        .runs
+        .iter()
+        .filter(|r| !mixed || !run_is_emoji(r))
+        .collect();
+    cell_runs_line_box(fonts, &runs, &para.style)
 }
 
 /// A wrapped cell line's (size, face, line box): Word sizes each line by
@@ -200,19 +200,21 @@ pub(super) fn cell_line_metrics(
     let text = |r: &TextRun| !r.text.trim().is_empty();
     // An emoji run sizes no line where a text run does (#363); a line of
     // emoji alone keeps the emoji's.
-    let plain: Vec<TextRun> = line
+    let plain: Vec<&TextRun> = line
         .iter()
         .filter(|r| text(r) && !run_is_emoji(r))
-        .cloned()
         .collect();
-    let inked: Vec<TextRun> = line.iter().filter(|r| text(r)).cloned().collect();
     let runs = if !plain.is_empty() {
-        &plain[..]
-    } else if !inked.is_empty() {
-        &inked[..]
+        plain
     } else {
-        &para.runs
+        let inked: Vec<&TextRun> = line.iter().filter(|r| text(r)).collect();
+        if !inked.is_empty() {
+            inked
+        } else {
+            para.runs.iter().collect()
+        }
     };
+    let runs = &runs[..];
     let (size, face_id) = cell_runs_face(fonts, runs);
     (
         size,
@@ -221,7 +223,11 @@ pub(super) fn cell_line_metrics(
     )
 }
 
-pub(super) fn cell_runs_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle) -> (f32, f32) {
+pub(super) fn cell_runs_line_box(
+    fonts: &Fonts,
+    runs: &[&TextRun],
+    style: &ParaStyle,
+) -> (f32, f32) {
     let (size, box_h) = cell_font_line_box(fonts, runs, style);
     let box_h = line_box_for_math(fonts, runs, size, box_h, style);
     let pic_h = runs
@@ -247,7 +253,7 @@ pub(super) fn cell_runs_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaSt
 /// and the descent (quadratic-in-table's fraction).
 fn line_box_for_math(
     fonts: &Fonts,
-    runs: &[TextRun],
+    runs: &[&TextRun],
     size: f32,
     box_h: f32,
     style: &ParaStyle,
@@ -302,7 +308,7 @@ pub(super) fn cell_baseline_drop(
     }
 }
 
-fn cell_font_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle) -> (f32, f32) {
+fn cell_font_line_box(fonts: &Fonts, runs: &[&TextRun], style: &ParaStyle) -> (f32, f32) {
     let (size, face_id) = cell_runs_face(fonts, runs);
     let grid = para_grid_pitch(style, style.cell_grid);
     if grid > 0.5 {
@@ -345,6 +351,7 @@ fn cell_font_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle) -> (f3
     let inked: Vec<&TextRun> = runs
         .iter()
         .filter(|r| !r.text.trim().is_empty() && !run_is_emoji(r) && r.math.is_none())
+        .copied()
         .collect();
     let families: std::collections::HashSet<String> = inked
         .iter()
@@ -692,13 +699,18 @@ pub(super) fn cell_content_height(fonts: &Fonts, cell: &TableCell, col_w: &[f32]
             .sum();
         // An anchor laid out in the cell hangs from its paragraph's top
         // and overlaps the text: the cell is as tall as the object, not
-        // the object plus the text (Word 16 probes, PR #415).
+        // the object plus the text (Word 16 probes, PR #415). Only one
+        // the text wraps around makes that room: a wrapNone anchor, in
+        // front of the text or behind it, floats over the row as the
+        // cell's own anchors do (`cell_image_place`).
         let mut above = 0.0_f32;
         let mut anchored = 0.0_f32;
         for p in &cell.paras[..counted] {
             for img in p.images.iter().filter(|img| cell_anchored(img)) {
-                let (_, _, drop, _) = cell_image_place(img, p.style.align);
-                anchored = anchored.max(above + drop + cell_image_wh(img).1);
+                let (_, _, drop, room) = cell_image_place(img, p.style.align);
+                if room {
+                    anchored = anchored.max(above + drop + cell_image_wh(img).1);
+                }
             }
             above += cell_para_height(fonts, p, wrap_w);
         }

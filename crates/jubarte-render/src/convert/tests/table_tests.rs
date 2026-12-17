@@ -540,3 +540,52 @@ fn parse_grid_table4_reads_firstrow_white() {
     assert!((color[2] - 1.0).abs() < 0.01);
     assert!(parsed.first_row_bold);
 }
+
+#[test]
+fn a_placeholder_line_takes_the_field_code_face_before_a_space_runs() {
+    // #429 review (CodeAnt, cell_measure.rs): a cell line that holds only
+    // an uncached STYLEREF's placeholder and a space run is the field
+    // code's line: the result Word computes is painted in that face. The
+    // space run's face set it, because any non-empty run came before the
+    // placeholder.
+    let mut fonts = Fonts::new();
+    fonts.insert_embedded("Memory Mono", false, false, FaceId::MonoRegular.bytes());
+    fonts.insert_embedded("Field Face", false, false, FaceId::CarlitoBold.bytes());
+    let mut space_style = Defaults::word().run;
+    space_style.family = "Memory Mono".into();
+    space_style.size = 12.0;
+    let space = TextRun::new(" ", space_style);
+    let mut field_style = Defaults::word().run;
+    field_style.family = "Field Face".into();
+    field_style.size = 12.0;
+    let mut placeholder = TextRun::new("", field_style);
+    placeholder.styleref = Some(std::rc::Rc::new(StyleRef {
+        id: "CharPartNo".into(),
+        last: false,
+    }));
+    let want = fonts.resolve("Field Face", false, false);
+    assert_ne!(
+        want,
+        fonts.resolve("Memory Mono", false, false),
+        "the two runs paint in different faces"
+    );
+    for runs in [
+        vec![space.clone(), placeholder.clone()],
+        vec![placeholder, space],
+    ] {
+        let para = CellPara {
+            runs: runs.clone(),
+            images: Vec::new(),
+            boxes: Vec::new(),
+            style: Defaults::word().para,
+            bookmarks: Vec::new(),
+            blank_bookmarks: Vec::new(),
+            continued: false,
+            vertical: false,
+            squeeze: Squeeze::NONE,
+            hang_spaces: false,
+        };
+        let (_, face, _) = cell_line_metrics(&fonts, &para, &runs);
+        assert_eq!(face, want, "the placeholder's face sets the line");
+    }
+}

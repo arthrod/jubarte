@@ -337,7 +337,10 @@ fn agreed_in_room(
         .zip(&mins)
         .map(|(w, min)| w.max(*min))
         .collect();
+    // The spacing around and between the cells comes out of the room
+    // before the columns share it, as in a content fit (#418 review).
     let gap = 2.0 * geom.cell_spacing;
+    let room = (room - gap * (agreed.len() as f32 + 1.0)).max(0.0);
     share_room(&mins, &maxs, room, gap, true)
 }
 

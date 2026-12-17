@@ -89,6 +89,10 @@ struct RunCollect<'a> {
     /// The formatting of the run that holds the field's own code: Word
     /// paints a field's result in the field code's face.
     field_base: Option<RunStyle>,
+    /// That run's formatting before an insertion's ink, when it is
+    /// inserted: Word recomputes an inserted STYLEREF and paints the
+    /// result unmarked, cached or not (#429 review).
+    field_base_inserted: Option<RunStyle>,
     /// A FORMDROPDOWN's chosen entry, painted by its instruction run.
     dropdown: Option<String>,
     /// Inside a FORMDROPDOWN: its result runs never paint.
@@ -151,6 +155,7 @@ pub(super) fn collect_runs_in(
         field_result: false,
         field_emitted: false,
         field_base: None,
+        field_base_inserted: None,
         dropdown: None,
         in_dropdown: false,
         math_vert: VertAlign::Baseline,
@@ -623,9 +628,15 @@ fn finish_field(ctx: &RunCollect<'_>, runs: &mut Vec<TextRun>) {
     // A STYLEREF with no cached result: the page fills it in from the body
     // text in that style (Word 16 probe sref_p2, 2026-12-11).
     if let Some(target) = ctx.styleref.as_ref() {
-        // The result is painted in the field code's own face.
-        let style = ctx.field_base.as_ref().unwrap_or(ctx.base);
-        let mut run = field_run(String::new(), style);
+        // The result is painted in the field code's own face, without an
+        // insertion's ink when Word recomputes it, as a cached result.
+        let mut style = ctx.field_base.as_ref().unwrap_or(ctx.base).clone();
+        if let Some(plain) = ctx.field_base_inserted.as_ref()
+            && word_recomputes_field(&ctx.field_instr)
+        {
+            unmark_field_number(&mut style, plain, RevMark::Ins);
+        }
+        let mut run = field_run(String::new(), &style);
         run.styleref = Some(target.clone());
         runs.push(run);
     }
@@ -841,6 +852,10 @@ fn collect_runs_rec(
         // them: Word paints a field's result in its field code's face
         // (`collect_hf_rev_runs` does the same for a header).
         let outer_field = ctx.field_base.replace(style.clone());
+        let outer_inserted = std::mem::replace(
+            &mut ctx.field_base_inserted,
+            (mark == RevMark::Ins).then(|| unmarked.clone()),
+        );
         for idx in 0..ctx.dom.child_count(node) {
             let child = ctx.dom.child_at(node, idx);
             if ctx.dom.name_is(child, &W::comment_range_start())
@@ -854,6 +869,7 @@ fn collect_runs_rec(
             }
         }
         ctx.field_base = outer_field;
+        ctx.field_base_inserted = outer_inserted;
         if run_hidden(ctx.dom, &rprs, ctx.styles, ctx.base.hidden) {
             // webHidden is web-view only (ECMA-376 17.3.2.42). Word print
             // and Save-as-PDF still paint those runs (TOC leaders / PAGEREF).

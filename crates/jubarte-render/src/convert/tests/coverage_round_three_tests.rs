@@ -578,6 +578,56 @@ fn rtl_tables_mirror_columns_cell_margins_and_border_edges_once() {
 }
 
 #[test]
+fn rtl_table_borders_mirror_their_edge_widths_with_the_edges() {
+    // #433 review (CodeAnt, shape_paint.rs): w:bidiVisual trades the
+    // table's left and right rims, and each rim's width goes with it, as
+    // its line style does (#431): a 3pt left rim and a 0.5pt dotted right
+    // one come out as a 0.5pt dotted left rim and a 3pt right one, not as
+    // a 3pt dotted left rim. The LTR table keeps them where they are.
+    for rtl in [false, true] {
+        let source = format!(
+            r#"<w:tbl><w:tblPr>{}<w:tblBorders><w:left w:val="single" w:sz="24" w:color="000000"/><w:right w:val="dotted" w:sz="4" w:color="000000"/></w:tblBorders></w:tblPr><w:tblGrid><w:gridCol w:w="1000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>A</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>B</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+            if rtl { "<w:bidiVisual/>" } else { "" }
+        );
+        let Block::Table { borders, rows, .. } = table(&source, &sheet()) else {
+            panic!("table")
+        };
+        let b = borders.expect("the table's borders");
+        let rims = (
+            (b.left, b.widths.left, b.lines.left),
+            (b.right, b.widths.right, b.lines.right),
+        );
+        let (thick, thin) = (
+            (true, 3.0, BorderLine::Single),
+            (true, 0.5, BorderLine::Dotted),
+        );
+        if rtl {
+            assert_eq!(
+                rims,
+                (thin, thick),
+                "the mirrored rims keep their own widths"
+            );
+        } else {
+            assert_eq!(rims, (thick, thin));
+        }
+        // The cells read the same rims: the first column's left rule and
+        // the last column's right rule.
+        let ncols = 2;
+        let first = rows[0].iter().find(|c| c.col == 0).expect("first column");
+        let last = rows[0].iter().find(|c| c.col == 1).expect("last column");
+        let (left, right) = (
+            cell_left_rule(first, Some(b)),
+            cell_right_rule(last, Some(b), ncols),
+        );
+        if rtl {
+            assert_eq!((left, right), (0.5, 3.0));
+        } else {
+            assert_eq!((left, right), (3.0, 0.5));
+        }
+    }
+}
+
+#[test]
 fn rtl_cells_mirror_their_edge_line_styles_with_the_edges() {
     // #431 review: a cell's double left edge and dotted right edge trade
     // sides under w:bidiVisual, line style and all; the LTR table keeps

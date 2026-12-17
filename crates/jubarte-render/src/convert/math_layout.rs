@@ -975,14 +975,26 @@ fn phantom(
         out.rules.clear();
         out.struts.clear();
     }
+    // The flags zero the space a hidden phantom inside keeps too: its
+    // strut would otherwise give it back to the box around (#441 review).
     if pr.is_some_and(|p| flag_on(dom, p, "zeroWid")) {
         out.width = 0.0;
+        for s in &mut out.struts {
+            s.x = 0.0;
+            s.w = 0.0;
+        }
     }
     if pr.is_some_and(|p| flag_on(dom, p, "zeroAsc")) {
         out.ascent = 0.0;
+        for s in &mut out.struts {
+            s.top = s.top.min(0.0);
+        }
     }
     if pr.is_some_and(|p| flag_on(dom, p, "zeroDesc")) {
         out.descent = 0.0;
+        for s in &mut out.struts {
+            s.bottom = s.bottom.max(0.0);
+        }
     }
     if hidden {
         // Nothing paints, but the box around the phantom measures the
@@ -1954,6 +1966,44 @@ mod tests {
             b.glyphs.iter().any(|g| g.text.contains(italic('x'))),
             "the phantom's content is gone: {b:?}"
         );
+    }
+
+    #[test]
+    fn math_layout_a_visible_phantom_zeroes_the_space_a_hidden_one_inside_keeps() {
+        // #441 review (CodeRabbit): a visible phantom with m:zeroWid,
+        // m:zeroAsc or m:zeroDesc around a hidden one zeroes the space the
+        // hidden one keeps, as a hidden phantom with the same flags does:
+        // the fraction around it does not grow back to the hidden content.
+        let font = stix();
+        let xyz = "<m:e><m:r><m:t>xyz</m:t></m:r></m:e>";
+        let hide = r#"<m:show m:val="0"/>"#;
+        let frac = |num: String| {
+            lay(
+                &font,
+                true,
+                &format!("<m:f><m:num>{num}</m:num><m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>"),
+            )
+        };
+        for flag in ["zeroWid", "zeroAsc", "zeroDesc"] {
+            let zero = format!(r#"<m:{flag} m:val="1"/>"#);
+            let nested = frac(format!(
+                "<m:phant><m:phantPr>{zero}</m:phantPr><m:e>\
+                 <m:phant><m:phantPr>{hide}</m:phantPr>{xyz}</m:phant></m:e></m:phant>"
+            ));
+            let single = frac(format!(
+                "<m:phant><m:phantPr>{zero}{hide}</m:phantPr>{xyz}</m:phant>"
+            ));
+            for (what, a, b) in [
+                ("width", nested.width, single.width),
+                ("ascent", nested.ascent, single.ascent),
+                ("descent", nested.descent, single.descent),
+            ] {
+                assert!(
+                    (a - b).abs() < 0.05,
+                    "{flag}: the nested phantom keeps the {what} the single one zeroes: {a} vs {b}"
+                );
+            }
+        }
     }
 
     #[test]
