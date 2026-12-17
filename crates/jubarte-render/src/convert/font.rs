@@ -1406,6 +1406,17 @@ impl<'a> Face<'a> {
         };
     }
 
+    /// Measure as the slot's own face does, in this program's units:
+    /// its line, its descent and its paint ascent, scaled to this
+    /// program's em. The glyphs and their advances stay this program's.
+    fn measure_slot_line(&mut self, slot: &Face) {
+        let scale = self.upem / slot.upem;
+        self.descent = slot.descent * scale;
+        self.line_height = slot.line_height * scale;
+        self.line_descent = slot.line_descent * scale;
+        self.paint_ascent = slot.paint_ascent * scale;
+    }
+
     #[cfg(not(any(feature = "embedded-fonts", test)))]
     fn embedded(_: FaceId) -> Option<Self> {
         None
@@ -2316,10 +2327,14 @@ impl<'a> Fonts<'a> {
             return;
         }
         let ps = ttf_postscript_name(bytes).unwrap_or_else(|| family.to_string());
-        let Some(face) = Face::from_bytes(FaceId::CarlitoRegular, bytes, sanitize_pdf_name(&ps))
+        let Some(mut face) =
+            Face::from_bytes(FaceId::CarlitoRegular, bytes, sanitize_pdf_name(&ps))
         else {
             return;
         };
+        // A machine without the family paints this copy where Word paints
+        // the installed face, so it is measured on that face's line (#403).
+        Self::measure_on_slot_line(&mut face, family, bold, italic);
         let Ok(idx) = u16::try_from(self.extra.len()) else {
             return;
         };
@@ -2335,6 +2350,44 @@ impl<'a> Fonts<'a> {
             },
             idx,
         );
+    }
+
+    /// Measure an embedded face on the line of the catalogue slot that
+    /// paints its family (#403).
+    ///
+    /// Word draws the installed face of a family the catalogue paints,
+    /// so a machine without it paints the document's embedded copy in
+    /// that face's line: the copy of Times New Roman Word embeds (its
+    /// private DFonts 7.00, an hhea line gap of 0) is measured on the
+    /// slot's line (the installed 5.01's, hhea 1825 / -443 / 87: 13.80
+    /// pt at 12 pt), not on its own (13.29 pt). The copy keeps its own
+    /// glyphs and advances.
+    ///
+    /// A family with no slot of its own keeps its own line: Palatino
+    /// lands on Book Antiqua's slot, and Word lays Palatino in
+    /// Palatino's line ([stand_in_family_line]).
+    fn measure_on_slot_line(face: &mut Face, family: &str, bold: bool, italic: bool) {
+        let family = family_token(family);
+        let key = family
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "")
+            .replace("mt", "");
+        let Some(slot) = Self::mapped_face(&key, bold, italic) else {
+            return;
+        };
+        if !names_family(family, slot.logical_family()) {
+            return;
+        }
+        // The slot's own line where it has one (its stand-in program's
+        // metrics are not the family's), else the line of the face the
+        // slot paints.
+        if let Some(line) = slot.family_line() {
+            face.measure_family_line(&line);
+            return;
+        }
+        if let Some(slot_face) = catalogue_face(slot) {
+            face.measure_slot_line(slot_face);
+        }
     }
 
     /// A face for `family` in every style, where the catalogue has no slot
@@ -7073,6 +7126,66 @@ mod tests {
             fonts.resolve("SomeRare", false, false),
             FaceId::CambriaRegular,
             "leaving all conversion scopes must restore the default table"
+        );
+    }
+
+    /// The offset of a table in an sfnt face, through its directory.
+    fn table_offset_of(bytes: &[u8], tag: &[u8; 4]) -> usize {
+        let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+        (0..count)
+            .map(|i| 12 + 16 * i)
+            .find(|&at| &bytes[at..at + 4] == tag)
+            .map(|at| u32::from_be_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize)
+            .expect("the table is in the directory")
+    }
+
+    /// The bundled Liberation Serif with its hhea lineGap set to 0: the
+    /// copy of Times New Roman Word embeds (its private DFonts 7.00 has
+    /// an hhea line gap of 0, so a 12 pt line of 13.29 pt).
+    fn times_new_roman_without_a_line_gap() -> Vec<u8> {
+        let mut bytes = FaceId::SerifRegular.bytes().to_vec();
+        let hhea = table_offset_of(&bytes, b"hhea");
+        bytes[hhea + 8..hhea + 10].copy_from_slice(&0i16.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn an_embedded_times_new_roman_is_measured_on_the_catalogue_slot_line() {
+        // Word lays Times on its installed 5.01 (hhea 1825 / -443 / 87):
+        // 12 pt lines step 13.80 pt. A machine without the family paints
+        // the document's embedded copy, whose own hhea (the private
+        // DFonts 7.00: line gap 0) would step 13.29 pt (#403).
+        //
+        // The slot's face is the bundled program (the scope's loader), so
+        // the test does not read the machine's fonts: a machine with
+        // Times New Roman installed would otherwise measure the copy on
+        // that file's line.
+        let bytes = times_new_roman_without_a_line_gap();
+        let line = with_slot_loader(
+            |id| Some(Face::bundled(id)),
+            || {
+                let mut fonts = Fonts::new();
+                fonts.insert_embedded("times new roman", false, false, &bytes);
+                let face = fonts.get(fonts.resolve("Times New Roman", false, false));
+                face.single_line_pt(12.0)
+            },
+        );
+        assert!(
+            (line - 13.80).abs() < 0.02,
+            "the embedded Times is measured on the slot's line, 13.80 pt; got {line}"
+        );
+    }
+
+    #[test]
+    fn an_embedded_face_of_a_family_the_catalogue_has_no_slot_for_keeps_its_own_line() {
+        let bytes = times_new_roman_without_a_line_gap();
+        let mut fonts = Fonts::new();
+        fonts.insert_embedded("Fictional Antiqua", false, false, &bytes);
+        let face = fonts.get(fonts.resolve("Fictional Antiqua", false, false));
+        let line = face.single_line_pt(12.0);
+        assert!(
+            (line - 13.29).abs() < 0.02,
+            "a family the catalogue has no slot for keeps its own line, 13.29 pt; got {line}"
         );
     }
 
