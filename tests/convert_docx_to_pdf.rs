@@ -23068,16 +23068,17 @@ fn pdf_to_unicode_map(stream: &str) -> std::collections::HashMap<u16, String> {
         else {
             continue;
         };
-        let mut out = String::new();
-        for chunk in text.as_bytes().chunks(4) {
-            if chunk.len() < 4 {
-                break;
-            }
-            let hex = std::str::from_utf8(chunk).unwrap_or("0000");
-            if let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
-                out.push(c);
-            }
-        }
+        // The text is UTF-16: an astral character is a surrogate pair
+        // (PR #386 review).
+        let units: Vec<u16> = text
+            .as_bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter_map(|chunk| std::str::from_utf8(chunk).ok())
+            .filter_map(|hex| u16::from_str_radix(hex, 16).ok())
+            .collect();
+        let out: String = char::decode_utf16(units).filter_map(Result::ok).collect();
         if !out.is_empty() {
             map.insert(gid, out);
         }
@@ -23094,9 +23095,30 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
     let mut maps: std::collections::HashMap<usize, std::collections::HashMap<u16, String>> =
         std::collections::HashMap::new();
     let mut faces: Vec<(String, usize)> = Vec::new();
+    // Each Type0 font's object, in `faces` order.
+    let mut face_objs: Vec<usize> = Vec::new();
+    // A page's resource name for each font object: a face with a simple
+    // entry names its Type0 resource `…CID` while its `/BaseFont` keeps
+    // the face's name (PR #386 review).
+    let mut resources: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (num, body) in &objects {
         if body.contains("beginbfchar") {
             maps.insert(*num, pdf_to_unicode_map(body));
+        }
+        if let Some(fonts) = body
+            .split("/Font <<")
+            .nth(1)
+            .and_then(|s| s.split(">>").next())
+        {
+            let tokens: Vec<&str> = fonts.split_whitespace().collect();
+            for entry in tokens.windows(4) {
+                if let [name, obj, "0", "R"] = entry
+                    && let Some(name) = name.strip_prefix('/')
+                    && let Ok(obj) = obj.parse::<usize>()
+                {
+                    resources.insert(name.to_string(), obj);
+                }
+            }
         }
         if body.contains("/Subtype /Type0") {
             let name = body
@@ -23112,6 +23134,7 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(0);
             faces.push((name, cmap));
+            face_objs.push(*num);
         }
     }
     let mut painted: Vec<(String, String)> = faces
@@ -23128,7 +23151,10 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
         while i < tokens.len() {
             if tokens[i] == "Tf" && i >= 2 {
                 let name = tokens[i - 2].trim_start_matches('/');
-                current = faces.iter().position(|(face, _)| face == name);
+                current = resources
+                    .get(name)
+                    .and_then(|obj| face_objs.iter().position(|o| o == obj))
+                    .or_else(|| faces.iter().position(|(face, _)| face == name));
                 i += 1;
                 continue;
             }
@@ -23157,6 +23183,29 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
         }
     }
     painted
+}
+
+#[test]
+fn the_to_unicode_reader_joins_a_surrogate_pair() {
+    // PR #386 review: pdf.rs writes `/ToUnicode` text as UTF-16, so an
+    // astral character is a surrogate pair; the reader dropped it.
+    let map = pdf_to_unicode_map("1 beginbfchar\n<0003> <D83DDE00>\n<0004> <4F5C>\nendbfchar\n");
+    assert_eq!(map.get(&3).map(String::as_str), Some("\u{1F600}"));
+    assert_eq!(map.get(&4).map(String::as_str), Some("作"));
+}
+
+#[test]
+fn the_face_text_reader_follows_the_resource_name_to_its_font() {
+    // PR #386 review: a face with a simple and a CID entry names its Type0
+    // resource `…CID` while its `/BaseFont` stays the face's name; the
+    // reader matched the resource name with the `/BaseFont` and lost the
+    // face's text.
+    let pdf = "1 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /Sans /ToUnicode 2 0 R >>\nendobj\n\
+               2 0 obj\n<< >>\nstream\n1 beginbfchar\n<0005> <0041>\nendbfchar\nendstream\nendobj\n\
+               3 0 obj\n<< /Type /Page /Resources << /Font << /SansCID 1 0 R >> >> >>\nendobj\n\
+               4 0 obj\n<< >>\nstream\nBT /SansCID 12 Tf <0005> Tj ET\nendstream\nendobj\n";
+    let painted = pdf_face_texts(pdf.as_bytes());
+    assert_eq!(painted, vec![("Sans".to_string(), "A".to_string())]);
 }
 
 #[test]
