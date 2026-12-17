@@ -4600,7 +4600,8 @@ fn footnote_part_routes_structural_types_and_preserves_authored_separator_and_sp
                 },
                 content.into_bytes(),
             );
-            let (notes, separator) = load_footnotes(&pkg, "word/document.xml", &sheet());
+            let parts = load_footnote_parts(&pkg, "word/document.xml", &sheet());
+            let (notes, separator) = (parts.notes, parts.separator);
             assert_eq!(notes.len(), 1);
             let p = &notes["7"][0];
             assert_eq!(run_text(&p.runs), "Owned");
@@ -4636,7 +4637,8 @@ fn footnote_part_routes_structural_types_and_preserves_authored_separator_and_sp
             }
         }
     }
-    let (notes, separator) = load_footnotes(&package(), "word/document.xml", &sheet());
+    let parts = load_footnote_parts(&package(), "word/document.xml", &sheet());
+    let (notes, separator) = (parts.notes, parts.separator);
     assert!(notes.is_empty() && separator.is_empty());
 }
 
@@ -4674,12 +4676,16 @@ fn footnote_reservation_claims_once_and_note_paint_preserves_line_and_indent_geo
                 fonts.get(FaceId::CarlitoRegular).single_line_pt(11.0)
             };
             assert!((lay.added_footnote_h(&[reference.clone()]) - 25.0 - sep).abs() < 0.001);
-            lay.claim_line_footnotes(&[reference.clone(), reference.clone()]);
-            assert_eq!(lay.page_fn_ids, ["7"]);
+            let floor = lay.body_floor;
+            lay.place_line_notes(&[reference.clone(), reference.clone()], floor + 500.0);
+            assert_eq!(lay.page_notes, vec![NotePart::whole("7", 1)]);
             assert!((lay.body_floor - before - 25.0 - sep).abs() < 0.001);
             assert_eq!(lay.added_footnote_h(&[reference]), 0.0);
-            assert_eq!(lay.paint_one_footnote("missing", 200.0, 252.0), 200.0);
-            let end = lay.paint_one_footnote("7", 200.0, 252.0);
+            assert_eq!(
+                lay.paint_note_part(&NotePart::whole("missing", 0), 200.0, 252.0),
+                200.0
+            );
+            let end = lay.paint_note_part(&NotePart::whole("7", 1), 200.0, 252.0);
             assert!((end - 175.0).abs() < 0.001);
             let ink = lay.pages[0]
                 .ops

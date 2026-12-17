@@ -700,6 +700,12 @@ pub(super) fn layout_with_facts(
     if lay.pages.len() == 1 {
         lay.center_first_page_body();
     }
+    // A note that did not fit under its reference opens the footnote area
+    // of the page that follows; on the last page that page is opened
+    // here, so a note never overlaps the body (Word, #370).
+    while !lay.carried_notes.is_empty() {
+        lay.new_page();
+    }
     lay.paint_page_footnotes();
     lay.patch_chap_page();
     lay.patch_pagerefs();

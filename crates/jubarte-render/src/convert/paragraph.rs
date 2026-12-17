@@ -593,6 +593,7 @@ pub(super) fn paragraph_block(
         && runs.iter().all(|r| {
             !r.list_marker
                 && !r.note_rule
+                && !r.note_cont
                 && matches!(r.field, FieldKind::None)
                 && r.text.chars().all(|c| matches!(c, ' ' | '\u{3000}' | '\t'))
         });

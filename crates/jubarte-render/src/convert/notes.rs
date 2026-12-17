@@ -253,20 +253,25 @@ pub(super) fn number_endnote_refs(blocks: &mut [Block], (fmt, start): (NumFmt, u
     });
 }
 
-/// The footnotes part's notes by id, and the separator note's paragraphs
-/// (Word's default one when the part declares none).
-pub(super) fn load_footnotes(
-    pkg: &PartFs,
-    main: &str,
-    sheet: &StyleSheet,
-) -> (HashMap<String, Vec<FootnotePara>>, Vec<FootnotePara>) {
+/// The footnotes part's notes by id, the separator note's paragraphs and
+/// the continuation separator note's (Word's default ones when the part
+/// declares none).
+pub(super) fn load_footnote_parts(pkg: &PartFs, main: &str, sheet: &StyleSheet) -> FootnoteParts {
     let Some(xml) = part_xml_by_rel_kind(pkg, main, "footnotes") else {
-        return (HashMap::new(), Vec::new());
+        return FootnoteParts {
+            notes: HashMap::new(),
+            separator: Vec::new(),
+            continuation: Vec::new(),
+        };
     };
     let mut ndom = Dom::new();
     let doc = ndom.parse_xdocument(&xml);
     let Some(root) = ndom.root(doc) else {
-        return (HashMap::new(), Vec::new());
+        return FootnoteParts {
+            notes: HashMap::new(),
+            separator: Vec::new(),
+            continuation: Vec::new(),
+        };
     };
     let comments = load_comments(pkg, main);
     let sects: Vec<NodeId> = Vec::new();
@@ -282,9 +287,12 @@ pub(super) fn load_footnotes(
     let mut numbering = load_numbering(pkg);
     let mut out = HashMap::new();
     let mut separator = Vec::new();
+    let mut continuation = Vec::new();
     for note in ndom.descendants(root, Some(&W::footnote())) {
-        let is_separator = attr_any(&ndom, note, "type") == Some("separator");
-        if note_is_structural(&ndom, note) && !is_separator {
+        let kind = attr_any(&ndom, note, "type");
+        let is_separator = kind == Some("separator");
+        let is_continuation = kind == Some("continuationSeparator");
+        if note_is_structural(&ndom, note) && !is_separator && !is_continuation {
             continue;
         }
         let id = attr_any(&ndom, note, "id").unwrap_or("").to_string();
@@ -304,6 +312,8 @@ pub(super) fn load_footnotes(
         }
         if is_separator {
             separator = paras;
+        } else if is_continuation {
+            continuation = paras;
         } else if !paras.is_empty() {
             out.insert(id, paras);
         }
@@ -311,7 +321,33 @@ pub(super) fn load_footnotes(
     if separator.is_empty() {
         separator.push(default_separator_para(sheet));
     }
-    (out, separator)
+    if continuation.is_empty() {
+        continuation.push(default_continuation_para(sheet));
+    }
+    FootnoteParts {
+        notes: out,
+        separator,
+        continuation,
+    }
+}
+
+/// Word's continuation separator when the part declares none: one
+/// `w:continuationSeparator` run of the default font on a single line
+/// with no spacing, drawn as a rule as wide as the column (#370).
+fn default_continuation_para(sheet: &StyleSheet) -> FootnotePara {
+    let mut run = TextRun::new(String::new(), sheet.defaults.run.clone());
+    run.strut = true;
+    run.note_cont = true;
+    let mut style = sheet.defaults.para.clone();
+    style.before = 0.0;
+    style.after = 0.0;
+    style.line_mult = 1.0;
+    style.line_exact = None;
+    style.line_at_least = None;
+    FootnotePara {
+        runs: vec![run],
+        style,
+    }
 }
 
 /// Word's separator when the part declares none: one `w:separator` run

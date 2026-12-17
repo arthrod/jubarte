@@ -837,11 +837,12 @@ fn with_layout<T>(
                 let display = number_footnote_refs(&mut blocks);
                 resolve_cell_fields(&mut blocks);
                 keep_opening_row_mark(&mut blocks);
-                let (notes, separator) = load_footnotes(&pkg, &main, &sheet);
+                let parts = load_footnote_parts(&pkg, &main, &sheet);
                 let footnotes = FootnoteCatalog {
-                    notes,
+                    notes: parts.notes,
                     display,
-                    separator,
+                    separator: parts.separator,
+                    continuation: parts.continuation,
                 };
                 let (mut pages, facts) =
                     layout_with_facts(&fonts, &page, &hf, &blocks, compat_mode, footnotes);
@@ -1050,6 +1051,11 @@ mod flow_picture_branch_tests;
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/layout_scenario_branch_tests.rs"]
 mod layout_scenario_branch_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/footnote_carry_tests.rs"]
+mod footnote_carry_tests;
 
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
