@@ -49,6 +49,7 @@ function fakeFetch(routes) {
         init.signal?.addEventListener("abort", () => reject(init.signal.reason));
       });
     }
+    if (route === "reject") return Promise.reject(new TypeError("fetch failed"));
     if (route === undefined) return Promise.resolve(new Response("", { status: 404 }));
     return Promise.resolve(new Response(route));
   };
@@ -124,4 +125,52 @@ test("fontPack: false loads nothing", async () => {
     await module.__jubarteFontPackInit(engineInit)({ fontPack: false });
     assert.deepEqual(asked, []);
   });
+});
+
+// Review of #441 (CodeRabbit, CodeAnt): a hoisted manifest whose request
+// fails outright (a network error, not a 404) does not end the search.
+test("a rejected request for the hoisted manifest goes on to the nested pack", async () => {
+  const { module, nodeModules } = await loadModule();
+  const nested = `${nodeModules}jubarte-wasm/node_modules/jubarte-fonts/`;
+  await withFetch(
+    {
+      [`${nodeModules}jubarte-fonts/manifest.json`]: "reject",
+      [`${nested}manifest.json`]: manifest("fonts/a.ttf"),
+      [`${nested}fonts/a.ttf`]: "AB",
+    },
+    async () => {
+      assert.equal(await module.__jubarteFontPackInit(engineInit)(), "instance");
+      assert.equal(globalThis.__jubarteFontsTest.registered.length, 1, "the nested pack registered");
+    },
+  );
+});
+
+// An abort is the budget running out: the search stops there.
+test("an aborted request ends the search", async () => {
+  const { module, nodeModules } = await loadModule();
+  const nested = `${nodeModules}jubarte-wasm/node_modules/jubarte-fonts/manifest.json`;
+  await withFetch(
+    { [`${nodeModules}jubarte-fonts/manifest.json`]: "stall", [nested]: manifest("fonts/a.ttf") },
+    async ({ asked }) => {
+      await module.__jubarteFontPackInit(engineInit)({ fontPackTimeout: 20 });
+      assert.ok(!asked.includes(nested), `the nested manifest was asked for after the abort: ${asked}`);
+    },
+  );
+});
+
+// Review of #441 (CodeRabbit): with no AbortController there is no budget
+// to bound the pack by, so the optional pack is skipped and init() returns
+// at once.
+test("a runtime without AbortController skips the pack", async () => {
+  const { module, nodeModules } = await loadModule();
+  const saved = globalThis.AbortController;
+  globalThis.AbortController = undefined;
+  try {
+    await withFetch({ [`${nodeModules}jubarte-fonts/manifest.json`]: "stall" }, async ({ asked }) => {
+      assert.equal(await module.__jubarteFontPackInit(engineInit)(), "instance");
+      assert.deepEqual(asked, [], "no request without a budget to bound it");
+    });
+  } finally {
+    globalThis.AbortController = saved;
+  }
 });

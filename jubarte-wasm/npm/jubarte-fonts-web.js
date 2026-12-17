@@ -58,7 +58,15 @@ async function __jubarteLoadFontPack(location, signal) {
   let manifest;
   let manifestUrl;
   for (const candidate of candidates) {
-    const answer = await fetch(candidate, { signal });
+    let answer;
+    try {
+      answer = await fetch(candidate, { signal });
+    } catch (error) {
+      // An abort is the budget running out: the search ends there. Any
+      // other failure (a network error) leaves the next place to try.
+      if (signal?.aborted) throw error;
+      continue;
+    }
     if (answer.ok) {
       manifest = answer;
       manifestUrl = candidate;
@@ -93,16 +101,19 @@ function __jubarteFontPackInit(engineInit) {
       forwarded = "module_or_path" in settings ? { module_or_path: settings.module_or_path } : undefined;
     }
     const instance = await engineInit(forwarded);
-    if (fontPack !== false) {
-      // A request that stalls must not hold init(): past the budget every
-      // request is aborted and the engine goes on with the fonts it
-      // embeds. The fonts registered by then stay registered.
-      const controller = typeof AbortController === "function" ? new AbortController() : undefined;
-      const timer = controller
-        ? setTimeout(() => controller.abort(new Error(`font pack: no answer in ${timeout} ms`)), timeout)
-        : undefined;
+    // A request that stalls must not hold init(): past the budget every
+    // request is aborted and the engine goes on with the fonts it embeds.
+    // The fonts registered by then stay registered. A runtime without
+    // AbortController has no way to bound the requests, so it goes on
+    // without the optional pack at once (review of #441).
+    if (fontPack !== false && typeof AbortController === "function") {
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(new Error(`font pack: no answer in ${timeout} ms`)),
+        timeout,
+      );
       try {
-        await __jubarteLoadFontPack(fontPack, controller?.signal);
+        await __jubarteLoadFontPack(fontPack, controller.signal);
       } catch (error) {
         // The pack is optional: no pack, a broken pack or a font that will
         // not register is not a failure of the engine.
@@ -110,7 +121,7 @@ function __jubarteFontPackInit(engineInit) {
           console.debug("jubarte: the font pack was not loaded:", error);
         }
       } finally {
-        if (timer !== undefined) clearTimeout(timer);
+        clearTimeout(timer);
       }
     }
     return instance;
