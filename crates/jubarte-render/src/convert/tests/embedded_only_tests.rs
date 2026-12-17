@@ -368,3 +368,224 @@ fn a_slot_filled_from_the_hosts_open_substitute_measures_the_slots_familys_line(
         "a file of the family's own keeps its tables (Liberation Sans's here): 11.50; got {line}"
     );
 }
+#[test]
+fn a_family_on_anothers_slot_keeps_its_own_line() {
+    // #348, #356. These families have no slot of their own: Palatino lands
+    // on Book Antiqua's (Word draws it in macOS Palatino, 1.1001 em, where
+    // Book Antiqua's is 1.2056), Trebuchet MS, Tahoma and Arial Narrow on
+    // Arial's (1.1499 em), Century Gothic, Segoe UI and Poppins on Cambria's
+    // (1.1724 em), Helvetica on Arial's where Word gives it 1.2 em. Word
+    // lays each in its own line: its PDFs step Palatino 12.00 / 12.24 at
+    // 11 pt, Segoe UI 13.20 / 13.44 at 10 pt, Poppins 16.32 / 16.56 at 11.
+    for (family, line) in [
+        ("Palatino", 12.10),
+        ("Trebuchet MS", 12.77),
+        ("Tahoma", 13.28),
+        ("Arial Narrow", 12.62),
+        ("Century Gothic", 13.49),
+        ("Segoe UI", 14.63),
+        ("Poppins", 16.50),
+        ("Helvetica", 13.20),
+    ] {
+        let docx = normal_style_docx(BARE_PARAGRAPH_BODY, family, 22);
+        let (pitch, empty) = text_pitch_and_empty_line(&docx);
+        assert!(
+            (pitch - line).abs() < 0.02 && (empty - line).abs() < 0.02,
+            "{family} 11 pt steps {line}; got {pitch}, empty line {empty}"
+        );
+    }
+}
+
+#[test]
+fn a_stand_in_face_paints_the_slots_program_and_is_reported_as_one() {
+    use super::font_table::parse_font_table_xml;
+    // The stand-in is the program of the slot the family resolves to, with
+    // the family's tables; the font report says the family was substituted.
+    let run = || {
+        let table = parse_font_table_xml(
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+        );
+        let mut fonts = Fonts::new();
+        font::add_stand_in_faces(&mut fonts, &table, ["Palatino", "Tahoma", "Calibri"]);
+        let palatino = fonts.classify_in("Palatino", false, false, &table);
+        let tahoma = fonts.classify_in("Tahoma", true, false, &table);
+        let calibri = fonts.classify_in("Calibri", false, false, &table);
+        let palatino_program = std::ptr::eq(
+            fonts.get(palatino.0).bytes(),
+            Face::bundled(FaceId::BookAntiquaRegular).bytes(),
+        );
+        let tahoma_program = std::ptr::eq(
+            fonts.get(tahoma.0).bytes(),
+            Face::bundled(FaceId::SansBold).bytes(),
+        );
+        let line = fonts.get(palatino.0).single_line_pt(11.0);
+        (
+            palatino_program,
+            tahoma_program,
+            line,
+            palatino.1,
+            tahoma.1,
+            calibri.1.step,
+            fonts,
+        )
+    };
+    let (palatino_program, tahoma_program, line, palatino, tahoma, calibri, _fonts) =
+        embedded_fonts_only(run);
+    assert!(
+        palatino_program,
+        "Palatino paints the Book Antiqua slot's program"
+    );
+    assert!(
+        tahoma_program,
+        "bold Tahoma paints Arial's slot's bold program"
+    );
+    assert!(
+        (line - 12.10).abs() < 0.01,
+        "Palatino's line at 11 pt is 12.10; got {line}"
+    );
+    assert_eq!(palatino.step, FontStep::OpenFallback);
+    assert!(palatino.substituted(), "{palatino:?}");
+    assert!(!palatino.synthetic, "{palatino:?}");
+    assert_eq!(tahoma.step, FontStep::OpenFallback);
+    assert!(tahoma.substituted(), "{tahoma:?}");
+    assert!(
+        !tahoma.synthetic,
+        "bold Tahoma is the slot's bold: {tahoma:?}"
+    );
+    // A family the catalogue paints is not given a stand-in.
+    assert_eq!(calibri, FontStep::OpenFallback);
+}
+
+/// `BARE_PARAGRAPH_BODY` in runs of `family` at 11 pt, with a `word/fontTable.xml`
+/// whose entry for the family names `alt` as its `w:altName`.
+fn alt_name_docx(family: &str, alt: &str) -> Vec<u8> {
+    let rpr = format!(
+        r#"<w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:cs="{family}"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>"#
+    );
+    let body = format!(
+        r#"<w:p><w:r>{rpr}<w:t>First line</w:t></w:r></w:p><w:p><w:r>{rpr}<w:t>Second line</w:t></w:r></w:p><w:p><w:pPr>{rpr}</w:pPr></w:p><w:p><w:r>{rpr}<w:t>Fourth line</w:t></w:r></w:p>"#
+    );
+    let types = r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/fontTable.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml"/></Types>"#;
+    let rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let doc_rels = r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/fontTable" Target="fontTable.xml"/></Relationships>"#;
+    let styles = format!(
+        r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>"#
+    );
+    let document = format!(
+        r#"<w:document xmlns:w="{W}"><w:body>{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
+    );
+    let font_table = format!(
+        r#"<w:fonts xmlns:w="{W}"><w:font w:name="{family}"><w:altName w:val="{alt}"/></w:font></w:fonts>"#
+    );
+    package(&[
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", rels),
+        ("word/_rels/document.xml.rels", doc_rels),
+        ("word/document.xml", &document),
+        ("word/styles.xml", &styles),
+        ("word/fontTable.xml", &font_table),
+    ])
+}
+
+#[test]
+fn a_family_known_by_its_alt_name_lays_that_familys_line() {
+    // Word follows `w:altName`: a document that asks for "Myriad Pro", whose
+    // entry names Segoe UI, is set in Segoe UI and in its line (Word's PDFs
+    // step Segoe UI 13.20 / 13.44 at 10 pt). The package resolved the name
+    // to Segoe UI's slot and measured that slot's own line (Cambria's,
+    // 12.90 at 11 pt).
+    let docx = alt_name_docx("Myriad Pro", "Segoe UI");
+    let (pitch, empty) = text_pitch_and_empty_line(&docx);
+    assert!(
+        (pitch - 14.63).abs() < 0.02 && (empty - 14.63).abs() < 0.02,
+        "Myriad Pro (altName Segoe UI) 11 pt steps 14.63; got {pitch}, empty line {empty}"
+    );
+}
+
+#[test]
+fn a_stand_in_on_a_slot_of_one_style_is_synthetic_and_an_italic_one_is_the_slots_italic() {
+    use super::font_table::parse_font_table_xml;
+    // "Segoe UI Symbol" bold resolves to the Symbol slot, which has a
+    // regular program alone: its stand-in is that program, marked synthetic
+    // as the slot itself is, and measured in Segoe UI's line. Lato bold
+    // italic is Cambria's slot's bold italic program, in Lato's line.
+    let run = || {
+        let table = parse_font_table_xml(
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+        );
+        let mut fonts = Fonts::new();
+        font::add_stand_in_faces(&mut fonts, &table, ["Segoe UI Symbol", "Lato"]);
+        let symbol = fonts.classify_in("Segoe UI Symbol", true, false, &table);
+        let lato = fonts.classify_in("Lato", true, true, &table);
+        let symbol_program = std::ptr::eq(
+            fonts.get(symbol.0).bytes(),
+            Face::bundled(FaceId::Symbol).bytes(),
+        );
+        let symbol_line = fonts.get(symbol.0).single_line_pt(11.0);
+        let lato_program = std::ptr::eq(
+            fonts.get(lato.0).bytes(),
+            Face::bundled(FaceId::CambriaBoldItalic).bytes(),
+        );
+        let lato_line = fonts.get(lato.0).single_line_pt(11.0);
+        (
+            symbol_program,
+            symbol_line,
+            symbol.1.synthetic,
+            symbol.1.substituted(),
+            lato_program,
+            lato_line,
+            lato.1.synthetic,
+            fonts,
+        )
+    };
+    let (
+        symbol_program,
+        symbol_line,
+        symbol_synthetic,
+        symbol_substituted,
+        lato_program,
+        lato_line,
+        lato_synthetic,
+        _fonts,
+    ) = embedded_fonts_only(run);
+    assert!(
+        symbol_program,
+        "Segoe UI Symbol is the Symbol slot's program"
+    );
+    assert!(
+        (symbol_line - 14.63).abs() < 0.02,
+        "Segoe UI Symbol's line at 11 pt is Segoe UI's, 14.63; got {symbol_line}"
+    );
+    assert!(symbol_synthetic, "bold on a regular-only slot is synthetic");
+    assert!(symbol_substituted);
+    assert!(
+        lato_program,
+        "Lato bold italic is Cambria's slot's bold italic"
+    );
+    assert!(
+        (lato_line - 13.20).abs() < 0.02,
+        "Lato's line at 11 pt is 13.20; got {lato_line}"
+    );
+    assert!(!lato_synthetic);
+}
+
+#[test]
+fn a_family_with_an_embedded_copy_gets_no_stand_in() {
+    use super::font_table::parse_font_table_xml;
+    // A document's embedded copy wins over the stand-in, as over an
+    // installed face.
+    let run = || {
+        let table = parse_font_table_xml(
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+        );
+        let mut fonts = Fonts::new();
+        fonts.insert_embedded("Palatino", false, false, FaceId::SerifItalic.bytes());
+        font::add_stand_in_faces(&mut fonts, &table, ["Palatino"]);
+        let palatino = fonts.classify_in("Palatino", false, false, &table);
+        let own = std::ptr::eq(fonts.get(palatino.0).bytes(), FaceId::SerifItalic.bytes());
+        (own, palatino.1.step == FontStep::Embedded, fonts)
+    };
+    let (own, embedded_step, _fonts) = embedded_fonts_only(run);
+    assert!(own, "the embedded Palatino is the one painted");
+    assert!(embedded_step, "and the report says so");
+}

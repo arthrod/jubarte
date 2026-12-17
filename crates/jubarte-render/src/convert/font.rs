@@ -1062,8 +1062,29 @@ const fn line(
     win_ascent: u16,
     win_descent: u16,
 ) -> FamilyLine {
+    scaled(
+        2048,
+        ascent,
+        descent,
+        line_gap,
+        run_descent,
+        win_ascent,
+        win_descent,
+    )
+}
+
+/// [`line()`] in a font of another em.
+const fn scaled(
+    upem: u16,
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    run_descent: i16,
+    win_ascent: u16,
+    win_descent: u16,
+) -> FamilyLine {
     FamilyLine {
-        upem: 2048,
+        upem,
         ascent,
         descent,
         line_gap,
@@ -1071,6 +1092,102 @@ const fn line(
         win_ascent,
         win_descent,
     }
+}
+
+/// The vertical tables of a family that lands on another family's slot
+/// ([`Fonts::mapped_face`], [`Fonts::resolve_walk`]), read as
+/// [`FaceId::family_line`] reads a slot's: the stand-in paints the slot's
+/// program and measures this line (#348, #356). Keyed by the family's name
+/// in lower case, as [`family_token`] leaves it.
+///
+/// The files Word used. Word's own DFonts: Palatino Linotype 5.02i, Book
+/// Antiqua's twin for advances and not for its line; Century Gothic 2.35,
+/// Century 1.25, Century Schoolbook 2.35; Gill Sans MT 1.65, Bookman Old
+/// Style 2.35, Baskerville Old Face 1.51, Garamond 2.40, Segoe UI Symbol
+/// 6.18 and Segoe UI Historic 1.02, Segoe Print 5.02; Lucida Sans 1.67, Lucida Bright 1.69,
+/// Lucida Console 5.00, Franklin Gothic Book 2.01; Constantia 5.90. macOS:
+/// Palatino 22.0d2e1 (Book Antiqua's slot painted it 1.2056 em where Word
+/// lays it 1.1001), Tahoma 6.98, Trebuchet MS 5.00x, Arial Narrow 2.38.1x,
+/// Comic Sans MS 5.00x, Wingdings 5.03, Wingdings 2 and 3 1.55x, Webdings
+/// 5.00x, Impact 5.00x, Arial Black 5.00.1x, Arial Rounded MT Bold 1.51x,
+/// Arial Unicode MS 1.01x, Baskerville, Geneva, Avenir, Avenir Next and
+/// Lucida Grande 22.0d2e1.
+///
+/// Helvetica's single line is 1.2 em with the Windows descent below the
+/// baseline, as [`Face::from_bytes`] reads it from the file. Segoe UI,
+/// Poppins, Roboto, Lato, Ubuntu, Montserrat, Open Sans, Source Sans Pro,
+/// Libre Baskerville, DM Sans and Amatic SC are Office's cloud
+/// fonts, which this code cannot read: their line is the hhea table of the
+/// program Word's own PDFs embed (270 of the set's, 2026-12-07), which
+/// keeps no OS/2, so a run keeps hhea's descender and a first line hhea's
+/// ascent and gap; Segoe UI's two are its Symbol's and Historic's.
+///
+/// Not here: Lucida Sans Unicode (its file says 1.537 em; Word's PDFs step
+/// it 11.04 pt at 9 pt and a fixed 15 pt at 10 to 12 pt: its single line is
+/// not established), and Noto Sans (Word steps it 17.28 pt at 15.12 pt,
+/// 1.143 em, where the table its PDFs embed says 1.3618 em: that row made
+/// its one document of the set lose 37 points).
+fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
+    const SEGOE_UI: FamilyLine = line(2210, -514, 0, -431, 2210, 514);
+    const CENTURY: FamilyLine = line(2019, -443, 0, -399, 2019, 442);
+    const LUCIDA: FamilyLine = line(1980, -432, 0, 420, 1900, 432);
+    const AVENIR_NEXT: FamilyLine = scaled(1000, 1000, -366, 0, -366, 1000, 366);
+    const OPEN_SANS: FamilyLine = line(2189, -600, 0, -600, 2189, 600);
+    // The line is 2458 units (1.2 em is 2457.6): 461 below the baseline.
+    const HELVETICA: FamilyLine = line(1997, -461, 0, -348, 1946, 461);
+    Some(match family_token(family).to_ascii_lowercase().as_str() {
+        "palatino" => line(1685, -568, 0, -568, 2403, 989),
+        "palatino linotype" => line(2150, -613, 0, -582, 2150, 613),
+        "tahoma" => line(2049, -423, 0, -423, 2049, 423),
+        "trebuchet ms" => line(1923, -455, 0, -420, 1923, 455),
+        "arial narrow" => line(1916, -434, 0, -431, 1888, 431),
+        "arial black" => line(2254, -634, 0, 434, 2254, 634),
+        "arial rounded mt bold" => line(1938, -432, 0, -430, 1938, 432),
+        "century gothic" => line(2060, -451, 0, -426, 1989, 451),
+        "century" | "century schoolbook" => CENTURY,
+        "comic sans ms" => line(2257, -597, 0, -597, 2257, 597),
+        "gill sans mt" => line(1903, -472, 0, -471, 1903, 472),
+        "bookman old style" => line(1929, -475, 0, -461, 1831, 473),
+        "constantia" => line(1538, -510, 452, -510, 1950, 550),
+        "franklin gothic book" | "franklin gothic medium" | "franklin gothic medium cond" => {
+            line(1877, -445, 0, -389, 1877, 445)
+        }
+        "wingdings" => line(1841, -432, 0, 420, 1841, 432),
+        "wingdings 2" => line(1727, -432, 0, 420, 1727, 432),
+        "wingdings 3" => line(1900, -432, 0, 420, 1900, 432),
+        "webdings" => line(1638, -410, 0, -410, 1638, 410),
+        "impact" => line(2066, -432, 0, -229, 2066, 432),
+        "baskerville" => line(1839, -504, 0, -504, 1968, 705),
+        "baskerville old face" => line(1536, -512, 0, -366, 1805, 531),
+        "garamond" => line(1765, -539, 0, -539, 1765, 539),
+        "geneva" => line(2048, -512, 171, -434, 1924, 481),
+        "avenir" => scaled(1000, 1000, -366, 0, -325, 1000, 325),
+        "avenir next" => AVENIR_NEXT,
+        // The cloud font: the hhea table of the program Word's PDFs
+        // embed, which they step 13.20 / 13.44 at 11.04 pt.
+        "avenir next lt pro" => line(1972, -512, 0, -512, 1972, 512),
+        "lucida grande" => line(1980, -432, 0, -419, 1980, 432),
+        "lucida sans" => LUCIDA,
+        // Lucida Bright's typographic descender is below the baseline; Lucida Sans's is above it.
+        "lucida bright" => line(1980, -432, 0, -420, 1900, 432),
+        "lucida console" => line(1616, -432, 0, -420, 1616, 432),
+        "segoe ui" | "segoe ui semibold" | "segoe ui black" | "segoe ui light"
+        | "segoe ui historic" | "segoe ui symbol" | "segoe ui emoji" => SEGOE_UI,
+        "segoe print" => line(2555, -1014, 46, -638, 2555, 1014),
+        "helvetica" => HELVETICA,
+        "helvetica neue" => scaled(1000, 952, -213, 28, -213, 952, 213),
+        "poppins" => scaled(1000, 1050, -350, 100, -350, 1050, 350),
+        "roboto" => line(1900, -500, 0, -500, 1900, 500),
+        "lato" => scaled(2000, 1974, -426, 0, -426, 1974, 426),
+        "ubuntu" => scaled(1000, 932, -189, 28, -189, 932, 189),
+        "montserrat" => scaled(1000, 968, -251, 0, -251, 968, 251),
+        "open sans" => OPEN_SANS,
+        "source sans pro" => scaled(1000, 984, -273, 0, -273, 984, 273),
+        "libre baskerville" => scaled(1000, 970, -270, 0, -270, 970, 270),
+        "dm sans" => scaled(1000, 992, -310, 0, -310, 992, 310),
+        "amatic sc" => scaled(1000, 1016, -245, 0, -245, 1016, 245),
+        _ => return None,
+    })
 }
 
 /// The vertical tables of the family a slot's embedded program stands in
@@ -1160,6 +1277,12 @@ type PlanKey = (
 
 impl<'a> Face<'a> {
     pub(crate) fn bytes(&self) -> &[u8] {
+        self.bytes
+    }
+
+    /// The program for as long as the face's bytes live: a stand-in is
+    /// built from the slot's and outlives the borrow of the slot.
+    fn program(&self) -> &'a [u8] {
         self.bytes
     }
 
@@ -1990,6 +2113,9 @@ pub(crate) struct Fonts<'a> {
     /// the slot its family maps to. Every glyph asks, and answering took
     /// string matching (a quarter of fixtures_500 88b46971's conversion).
     catalogue_slots: Mutex<HashMap<FaceId, FaceRef>>,
+    /// The faces in `extra` that stand in for a family the catalogue has no
+    /// slot for, and whether that style is faked on them.
+    stand_ins: HashMap<u16, bool>,
 }
 
 impl<'a> Fonts<'a> {
@@ -1998,6 +2124,7 @@ impl<'a> Fonts<'a> {
             extra: Vec::new(),
             extra_index: HashMap::new(),
             catalogue_slots: Mutex::new(HashMap::new()),
+            stand_ins: HashMap::new(),
         }
     }
 
@@ -2047,6 +2174,72 @@ impl<'a> Fonts<'a> {
             },
             idx,
         );
+    }
+
+    /// A face for `family` in every style, where the catalogue has no slot
+    /// for it: the program of the slot the family resolves to, measuring the
+    /// family's own line (#348, #356). Word lays a run out with the font it
+    /// names where another program paints it. Called only for a family
+    /// with no installed or document-embedded face.
+    /// [`stand_in_family_line`] names a family it does not, or [`None`]:
+    /// when the family has no row of its own, the row of the family its
+    /// `w:altName` chain ends in, with that family's name, as Word follows
+    /// the chain (a document asking for "Myriad Pro", whose entry names
+    /// Segoe UI, is set in Segoe UI).
+    fn stand_in_line(
+        &self,
+        family: &str,
+        table: &super::font_table::FontTable,
+    ) -> Option<(FamilyLine, String)> {
+        let mut current = family;
+        let mut seen = HashSet::new();
+        loop {
+            if let Some(line) = stand_in_family_line(current) {
+                return Some((line, current.to_ascii_lowercase()));
+            }
+            // A face of its own ends the chain, as in `resolve_walk`.
+            if !seen.insert(current.to_ascii_lowercase())
+                || self.embedded_index(current, false, false).is_some()
+            {
+                return None;
+            }
+            current = family_token(table.alt_name(current)?);
+        }
+    }
+
+    fn insert_stand_in(
+        &mut self,
+        family: &str,
+        family_line: FamilyLine,
+        table: &super::font_table::FontTable,
+    ) {
+        let key = family_token(family).to_ascii_lowercase();
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut visited = HashSet::new();
+            let (id, _) = self.resolve_walk(family, bold, italic, table, &mut visited);
+            let slot = self.get(FaceRef::Catalogue(id));
+            let (program, name) = (slot.program(), slot.pdf_name().to_string());
+            let Some(mut face) = Face::from_bytes(id, program, name) else {
+                continue;
+            };
+            face.measure_family_line(&family_line);
+            let Ok(idx) = u16::try_from(self.extra.len()) else {
+                break;
+            };
+            self.stand_ins.insert(
+                idx,
+                (bold && !id.is_bold_style()) || (italic && !id.is_italic_style()),
+            );
+            self.extra.push(face);
+            self.extra_index.insert(
+                FaceKey {
+                    family: key.clone(),
+                    bold,
+                    italic,
+                },
+                idx,
+            );
+        }
     }
 
     /// Word's face for an East Asian family it does not have: Microsoft
@@ -2269,15 +2462,23 @@ impl<'a> Fonts<'a> {
                 bold,
                 italic,
             });
+            // A stand-in is the slot's program under another family's name:
+            // the report says the family was substituted, as it does for
+            // the slot.
+            let stand_in = self.stand_ins.get(&idx).copied();
             return (
                 face,
                 FontReportEntry {
                     requested: family.to_string(),
-                    step: FontStep::Embedded,
+                    step: if stand_in.is_some() {
+                        FontStep::OpenFallback
+                    } else {
+                        FontStep::Embedded
+                    },
                     physical: self.get(face).pdf_name().to_string(),
                     bold,
                     italic,
-                    synthetic: (bold || italic) && !exact,
+                    synthetic: ((bold || italic) && !exact) || stand_in.unwrap_or(false),
                 },
             );
         }
@@ -4459,6 +4660,31 @@ pub(crate) fn add_installed_faces(
     }
 }
 
+/// Stand-ins ([`Fonts::insert_stand_in`]) for every family in `names`
+/// whose line [`stand_in_family_line`] knows, its own or the one at the end
+/// of its `w:altName` chain ([`Fonts::stand_in_line`]), and that has no face
+/// of its own (#356): the native lanes read the family from the machine
+/// where it is installed, and a document's embedded copy wins too.
+pub(crate) fn add_stand_in_faces<'n>(
+    fonts: &mut Fonts<'_>,
+    table: &super::font_table::FontTable,
+    names: impl IntoIterator<Item = &'n str>,
+) {
+    let mut seen = HashSet::new();
+    for name in names {
+        let primary = family_token(name);
+        let Some((line, line_family)) = fonts.stand_in_line(primary, table) else {
+            continue;
+        };
+        if !seen.insert(primary.to_ascii_lowercase())
+            || fonts.embedded_index(&line_family, false, false).is_some()
+        {
+            continue;
+        }
+        fonts.insert_stand_in(primary, line, table);
+    }
+}
+
 /// The catalogue slot for `family` really is that family, not a stand-in
 /// (Tahoma, Trebuchet and Roboto all fold into the Arial slot).
 pub(crate) fn catalogue_paints_family(family: &str) -> bool {
@@ -4663,6 +4889,26 @@ fn sanitize_pdf_name(name: &str) -> String {
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 mod tests {
+
+    #[test]
+    fn noto_sans_is_left_to_its_slot_and_avenir_next_lt_pro_has_its_own_line() {
+        // Word's PDFs step Noto Sans 17.28 pt at 15.12 pt (1.143 em) where
+        // the hhea table of the program they embed says 1.3618 em: no table
+        // read here gives its line, so it takes its slot's. Avenir Next LT
+        // Pro's embedded table is 1972 / -512 / 0, and Word steps it 13.20 /
+        // 13.44 at 11.04 pt.
+        assert!(
+            stand_in_family_line("Noto Sans").is_none(),
+            "Noto Sans has no row"
+        );
+        assert!(stand_in_family_line("Open Sans").is_some());
+        let line = stand_in_family_line("Avenir Next LT Pro").expect("the row");
+        assert_eq!((line.ascent, line.descent, line.line_gap), (1972, -512, 0));
+        assert_eq!(
+            (line.run_descent, line.win_ascent, line.win_descent),
+            (-512, 1972, 512)
+        );
+    }
 
     // Review of #288 (CodeAnt): an injected scope reuses one catalogue per
     // loader instead of leaking a new one on every call.

@@ -761,7 +761,20 @@ fn with_layout<T>(
             &["Mangal", "Kohinoor Devanagari", "Devanagari MT"],
         );
     }
-    let fonts = Fonts::for_document(&embedded);
+    let mut fonts = Fonts::for_document(&embedded);
+    // A family the catalogue has no slot for keeps its line on the slot's
+    // program (#348, #356). Numbering names the fonts of its bullets in its
+    // own part, in no other list.
+    let numbering_names = numbering.as_deref().map(rfont_names).unwrap_or_default();
+    font::add_stand_in_faces(
+        &mut fonts,
+        &table,
+        family_names
+            .iter()
+            .chain(run_faces.iter())
+            .chain(&numbering_names)
+            .map(String::as_str),
+    );
     let (laid, unavailable) = font::with_font_failure(|| {
         font::with_font_table(table, || {
             let _math = MathAlphanumerics::set(if has_math {
