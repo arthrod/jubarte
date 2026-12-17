@@ -556,6 +556,9 @@ jobs:
       - run: python3 scripts/test_publish_crates.py
       - run: python3 scripts/test_glibc_floor.py
       - run: python3 scripts/test_gen_docs.py
+      # The font advance table's collector and generator (#362, #365).
+      - run: python3 scripts/test_collect_font_advances.py
+      - run: python3 scripts/test_gen_font_widths.py
       # pyyaml for the four workflow-review tests: hash-verified wheels only.
       - run: uv pip install --no-build --require-hashes -r scripts/ci-requirements.txt
       - run: python3 scripts/test_release_workflow.py

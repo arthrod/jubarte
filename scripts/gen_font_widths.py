@@ -12,7 +12,7 @@ thousandths of an em, as Word's own PDFs give it. The output is checked in
 in the commit what changed.
 
 A family whose open twin shares its advances is left out (Arial, Times New Roman, Courier New, Calibri's four
-styles). So are characters from U+2500 up and any character a font sets fewer than three times. The space is
+styles). So are characters from U+2500 up and any character a font sets fewer than twice. The space is
 the one character taken from what the lines step by where the export declares no width for it (Cambria's
 subsets on macOS): the collector reports those steps as observed. The script says how many families and
 entries it wrote, and which spaces it read off the lines.
@@ -62,13 +62,16 @@ def squash(s: str) -> str:
 
 
 def observed_space(rec: dict) -> int | None:
-    """The space's advance where the export declares none: the step most lines take (a justified line takes
-    a wider one), averaged with the value next to it where that carries nearly as many lines."""
+    """The space's advance where the export declares none: the narrowest step that at least half as many
+    lines take as the commonest (justification only widens a space, and a document of justified lines that
+    share one stretch can outnumber its plain ones), averaged with the value next to it where that carries
+    nearly as many lines."""
     seen = {int(v): n for v, n in (rec.get("space") or {}).items()}
     total = sum(seen.values())
     if total < MIN_SPACES:
         return None
-    best = max(seen, key=lambda v: (seen[v], -v))
+    peak = max(seen.values())
+    best = min(v for v in seen if seen[v] >= 0.5 * peak)
     near = [v for v in seen if abs(v - best) == 1 and seen[v] >= 0.75 * seen[best]]
     return round(sum(v * seen[v] for v in [best, *near]) / sum(seen[v] for v in [best, *near]))
 
