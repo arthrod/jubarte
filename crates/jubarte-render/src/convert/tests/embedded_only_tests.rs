@@ -1327,6 +1327,50 @@ fn an_equation_without_cambria_math_paints_in_the_embedded_math_face() {
 }
 
 #[test]
+fn the_nary_union_is_painted_in_the_embedded_math_face() {
+    // #389 review: that Jubarte Math is embedded does not say which face
+    // set the n-ary union. Its /ToUnicode CMap maps a glyph to U+22C3 only
+    // when the page painted ⋃ in that face.
+    let body = format!(
+        r#"<w:p><m:oMathPara xmlns:m="{M}"><m:oMath><m:nary><m:naryPr><m:chr m:val="&#x22C3;"/></m:naryPr><m:sub><m:r><m:t>i</m:t></m:r></m:sub><m:sup/><m:e><m:r><m:t>A</m:t></m:r></m:e></m:nary></m:oMath></m:oMathPara></w:p>"#
+    );
+    let docx = normal_style_docx(&body, "Calibri", 22);
+    let options = PdfOptions {
+        compress: false,
+        ..PdfOptions::default()
+    };
+    let pdf = embedded_fonts_only(|| docx_to_pdf_with(&docx, options)).expect("union converts");
+    let text = String::from_utf8_lossy(&pdf);
+    let cmap_of = |font: &str| -> Option<String> {
+        let at = text.find(&format!("/Subtype /Type0 /BaseFont /{font} "))?;
+        let rest = &text[at..];
+        let refs = rest[rest.find("/ToUnicode ")? + "/ToUnicode ".len()..]
+            .split(' ')
+            .next()?
+            .to_string();
+        let obj = text.find(&format!("\n{refs} 0 obj\n"))?;
+        let body = &text[obj..];
+        Some(body[..body.find("endstream")?].to_string())
+    };
+    let math = base_fonts(&pdf)
+        .into_iter()
+        .find(|n| n.contains("JubarteMath"))
+        .expect("the union's face is embedded");
+    let cmap = cmap_of(&math).expect("Jubarte Math carries a /ToUnicode CMap");
+    assert!(
+        cmap.contains("> <22C3>"),
+        "the n-ary union is a glyph of Jubarte Math; cmap={cmap}"
+    );
+    for other in base_fonts(&pdf).iter().filter(|n| **n != math) {
+        let other_cmap = cmap_of(other).unwrap_or_default();
+        assert!(
+            !other_cmap.contains("> <22C3>"),
+            "no other face paints the union: {other}"
+        );
+    }
+}
+
+#[test]
 fn the_math_stand_in_has_a_math_table_and_the_nary_union() {
     // The face an equation resolves for Cambria Math, when the machine
     // has none, lays out on its own MATH constants and draws U+22C3.
