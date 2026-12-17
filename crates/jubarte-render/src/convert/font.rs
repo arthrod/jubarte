@@ -1212,7 +1212,8 @@ const fn cjk(
 /// Antiqua's twin for advances and not for its line; Century Gothic 2.35,
 /// Century 1.25, Century Schoolbook 2.35; Gill Sans MT 1.65, Bookman Old
 /// Style 2.35, Baskerville Old Face 1.51, Garamond 2.40, Segoe UI Symbol
-/// 6.18 and Segoe UI Historic 1.02, Segoe Print 5.02; Lucida Sans 1.67, Lucida Bright 1.69,
+/// 6.18 and Segoe UI Historic 1.02, Segoe Print 5.02, Bookshelf Symbol 7 1.03;
+/// Lucida Sans 1.67, Lucida Bright 1.69,
 /// Lucida Console 5.00, Franklin Gothic Book 2.01; Constantia 5.90. macOS:
 /// Palatino 22.0d2e1 (Book Antiqua's slot painted it 1.2056 em where Word
 /// lays it 1.1001), Tahoma 6.98, Trebuchet MS 5.00x, Arial Narrow 2.38.1x,
@@ -1300,6 +1301,8 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
         "wingdings 2" => line(1727, -432, 0, 420, 1727, 432),
         "wingdings 3" => line(1900, -432, 0, 420, 1900, 432),
         "webdings" => line(1638, -410, 0, -410, 1638, 410),
+        // 256 units: Symbol's slot measured it at Symbol's 1.2251 em (PR #351 review).
+        "bookshelf symbol 7" => scaled(256, 220, -36, 0, -36, 220, 36),
         "impact" => line(2066, -432, 0, -229, 2066, 432),
         "baskerville" => line(1839, -504, 0, -504, 1968, 705),
         "baskerville old face" => line(1536, -512, 0, -366, 1805, 531),
@@ -1346,6 +1349,22 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
         "pmingliu" | "mingliu" | "新細明體" | "細明體" => MINGLIU,
         _ => return None,
     })
+}
+
+/// A style of a [`stand_in_family_line`] family whose file has a line of
+/// its own (PR #357 review): macOS HelveticaNeue.ttc's italic is 957 /
+/// -213 / 28 and its bold and bold italic 975 / -217 / 29, where the
+/// regular row is 952 / -213 / 28. [`None`] keeps the family's row.
+fn stand_in_style_line(family: &str, bold: bool, italic: bool) -> Option<FamilyLine> {
+    match (
+        family_token(family).to_ascii_lowercase().as_str(),
+        bold,
+        italic,
+    ) {
+        ("helvetica neue", true, _) => Some(scaled(1000, 975, -217, 29, -217, 975, 217)),
+        ("helvetica neue", false, true) => Some(scaled(1000, 957, -213, 28, -213, 957, 213)),
+        _ => None,
+    }
 }
 
 /// The line of the Word family a registered program stands in for, where
@@ -2799,7 +2818,9 @@ impl<'a> Fonts<'a> {
             let Some(mut face) = Face::from_bytes(id, program, name) else {
                 continue;
             };
-            face.measure_family_line(&family_line);
+            face.measure_family_line(
+                &stand_in_style_line(widths_family, bold, italic).unwrap_or(family_line),
+            );
             face.measure_family_advances(super::font_widths::advances(widths_family, bold, italic));
             let Ok(idx) = u16::try_from(self.extra.len()) else {
                 break;

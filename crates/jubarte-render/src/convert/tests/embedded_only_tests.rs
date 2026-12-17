@@ -442,6 +442,30 @@ fn a_slot_filled_from_the_hosts_open_substitute_measures_the_slots_familys_line(
         (line - 11.50).abs() < 0.005,
         "a file of the family's own keeps its tables (Liberation Sans's here): 11.50; got {line}"
     );
+    // Every slot of #348 measures its family's line from the open
+    // substitute too, not Symbol's alone (PR #353 review).
+    for (id, want) in [
+        (FaceId::VerdanaRegular, 12.153),
+        (FaceId::CambriaRegular, 11.724),
+        (FaceId::BookAntiquaRegular, 12.056),
+        (FaceId::ConsolasRegular, 11.709),
+        (FaceId::GeorgiaRegular, 11.362),
+    ] {
+        let substitute = |family: &str| {
+            if family == id.logical_family() {
+                Vec::new()
+            } else {
+                vec![((false, false), sans.clone())]
+            }
+        };
+        let line = font::host_program_with(id, &substitute)
+            .expect("the open substitute")
+            .single_line_pt(10.0);
+        assert!(
+            (line - want).abs() < 0.005,
+            "{id:?}'s line at 10 pt from the open substitute is {want}; got {line}"
+        );
+    }
     // The substitute's program measures the family's advances too (#362):
     // "m m" is 1.182 of its width in Arial in Verdana, whose slot it fills.
     let arial = Face::bundled(FaceId::SansRegular).width_pt("m m", 100.0);
@@ -610,6 +634,53 @@ fn a_family_on_anothers_slot_keeps_its_own_line() {
         assert!(
             (pitch - line).abs() < 0.02 && (empty - line).abs() < 0.02,
             "{family} 11 pt steps {line}; got {pitch}, empty line {empty}"
+        );
+    }
+}
+
+#[test]
+fn a_symbol_named_family_keeps_its_own_line_on_symbols_slot() {
+    // PR #351 review: every family with "symbol" in its name lands on
+    // Symbol's slot, and Bookshelf Symbol 7 took Symbol's 1.2251 em line.
+    // Word's file (DFonts, 256 units: 220 / -36 / 0) is 1.0 em, and Word's
+    // PDF steps it 11.04 / 11.04 / 10.80 at 11 pt where it steps Symbol
+    // 13.44 / 13.68 / 13.44. Wingdings keeps its 1.1099 em (#356).
+    for (family, line) in [
+        ("Bookshelf Symbol 7", 11.0),
+        ("Symbol", 13.48),
+        ("Wingdings", 12.21),
+    ] {
+        let docx = normal_style_docx(BARE_PARAGRAPH_BODY, family, 22);
+        let (pitch, empty) = text_pitch_and_empty_line(&docx);
+        assert!(
+            (pitch - line).abs() < 0.02 && (empty - line).abs() < 0.02,
+            "{family} 11 pt steps {line}; got {pitch}, empty line {empty}"
+        );
+    }
+}
+
+#[test]
+fn a_stand_ins_bold_and_italic_take_their_own_files_line() {
+    // PR #357 review: one row covered every style of a family, and Helvetica
+    // Neue's differ (macOS HelveticaNeue.ttc: regular 952 / -213 / 28,
+    // italic 957 / -213 / 28, bold and bold italic 975 / -217 / 29), 0.33 pt
+    // a line at 12 pt.
+    for (props, line) in [
+        ("", 14.32),
+        ("<w:i/>", 14.38),
+        ("<w:b/>", 14.65),
+        ("<w:b/><w:i/>", 14.65),
+    ] {
+        let para =
+            |text: &str| format!("<w:p><w:r><w:rPr>{props}</w:rPr><w:t>{text}</w:t></w:r></w:p>");
+        let body = format!("{}{}{}", para("First"), para("Second"), para("Third"));
+        let docx = normal_style_docx(&body, "Helvetica Neue", 24);
+        let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+        assert_eq!(ys.len(), 3, "three text lines: {ys:?}");
+        let pitch = ys[0] - ys[1];
+        assert!(
+            (pitch - line).abs() < 0.02 && (ys[1] - ys[2] - line).abs() < 0.02,
+            "Helvetica Neue {props:?} at 12 pt steps {line}; got {ys:?}"
         );
     }
 }
