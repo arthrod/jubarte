@@ -2467,6 +2467,25 @@ impl<'a> Fonts<'a> {
             .map(FaceRef::Embedded)
     }
 
+    /// Word's East Asian fallback cascade: the face a run's East Asian
+    /// family falls back to (MS Gothic for Times New Roman, else MS
+    /// Mincho), then Yu Gothic, then Microsoft JhengHei. A character
+    /// takes the first face whose cmap has it (#382).
+    pub(crate) fn cjk_fallback_cascade(&self, bold: bool, ea: Option<&str>) -> Vec<FaceRef> {
+        let Some(first) = self.cjk_glyph_fallback(bold, ea) else {
+            return Vec::new();
+        };
+        let mut cascade = vec![first];
+        for key in [CJK_FALLBACK_JA, CJK_FALLBACK_HENGHEI] {
+            if let Some(idx) = self.embedded_index(key, bold, false)
+                && !cascade.contains(&FaceRef::Embedded(idx))
+            {
+                cascade.push(FaceRef::Embedded(idx));
+            }
+        }
+        cascade
+    }
+
     /// Word's Hangul face (Malgun Gothic) for a glyph the resolved face
     /// lacks: YaHei, the CJK fallback, has no Hangul.
     pub(crate) fn hangul_glyph_fallback(&self, bold: bool) -> Option<FaceRef> {
@@ -4073,6 +4092,9 @@ pub(crate) const CJK_FALLBACK_KO: &str = "@cjk-ko";
 pub(crate) const CJK_FALLBACK_KO_SERIF: &str = "@cjk-ko-serif";
 pub(crate) const CJK_FALLBACK_GOTHIC: &str = "@cjk-gothic";
 pub(crate) const CJK_FALLBACK_MINCHO: &str = "@cjk-mincho";
+/// Embedded-map key of the Microsoft JhengHei face, the last of Word's
+/// East Asian fallback cascade (#382).
+pub(crate) const CJK_FALLBACK_HENGHEI: &str = "@cjk-henghei";
 /// Embedded-map key of the Thaana fallback face.
 pub(crate) const THAANA_FALLBACK: &str = "@thaana";
 /// Embedded-map key of the Thai fallback face.
@@ -4718,6 +4740,11 @@ pub(crate) fn add_cjk_fallbacks(embedded: &mut EmbeddedFonts) {
         (CJK_FALLBACK_KO_SERIF, "Batang", &["batang"][..]),
         (CJK_FALLBACK_GOTHIC, "MS Gothic", &["msgothic"][..]),
         (CJK_FALLBACK_MINCHO, "MS Mincho", &["msmincho"][..]),
+        (
+            CJK_FALLBACK_HENGHEI,
+            "Microsoft JhengHei",
+            &["msjh", "msjhbd"][..],
+        ),
     ] {
         for ((bold, italic), bytes) in cached_faces(key, || cjk_family_faces(family, stems)) {
             embedded.insert((key.to_string(), bold, italic), bytes);

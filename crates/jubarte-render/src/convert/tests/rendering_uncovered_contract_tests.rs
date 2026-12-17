@@ -3429,7 +3429,7 @@ fn missing_thaana_face_routes_owned_text_to_style_specific_bundled_fallback() {
             style.family = "Arial".into();
             style.bold = bold;
             assert!(fonts.thaana_glyph_fallback(bold).is_none());
-            assert!(script_glyph_fallback(&fonts, &style, text).is_none());
+            assert!(script_glyph_fallback(&fonts, &style, text).is_empty());
             let actual = ink_face(&fonts, &style, text);
             let expected = if thaana {
                 if bold {

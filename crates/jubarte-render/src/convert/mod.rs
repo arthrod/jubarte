@@ -1071,3 +1071,8 @@ mod font_source_tests;
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/embedded_only_tests.rs"]
 mod embedded_only_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/cjk_fallback_cascade_tests.rs"]
+mod cjk_fallback_cascade_tests;

@@ -951,3 +951,28 @@ fn an_emoji_run_sizes_no_line_of_the_body() {
         "a line of Aptos 12 pt that ends in an emoji in Segoe UI Emoji steps 14.65 on the body, as a plain line; got {first} then {second} (ys {ys:?})"
     );
 }
+
+#[test]
+fn a_symbol_the_embedded_face_lacks_paints_in_the_sans_fallback() {
+    // fixtures_500 7166fa4199 p8: a bold "\u{2610}" in an Aptos run. The
+    // embedded Aptos has no ballot box, so the npm package painted it from
+    // the Sans face; #382's cascade kept text no script fallback takes in
+    // its own face, and the ballot box came out as Aptos's .notdef box.
+    let body = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>\u{2610}</w:t></w:r></w:p>";
+    let docx = normal_style_docx(body, "Aptos", 22);
+    let pdf = embedded_fonts_only(|| docx_to_pdf(&docx)).expect("ballot box converts");
+    let hay = String::from_utf8_lossy(&pdf).into_owned();
+    let names: Vec<&str> = hay
+        .split("/BaseFont /")
+        .skip(1)
+        .filter_map(|s| s.split(|c: char| c.is_whitespace() || c == '/').next())
+        .collect();
+    assert!(
+        !names.iter().any(|n| n.ends_with("Aptos-Bold")),
+        "the ballot box is not painted as Aptos's .notdef; fonts={names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n.ends_with("Sans-Bold")),
+        "the bold Sans fallback paints the ballot box; fonts={names:?}"
+    );
+}

@@ -21776,6 +21776,181 @@ fn east_asian_text_its_face_lacks_paints_in_ms_gothic_or_ms_mincho() {
     }
 }
 
+/// The PDF's objects: their number and their body.
+fn pdf_numbered_objects(hay: &str) -> Vec<(usize, &str)> {
+    let mut out = Vec::new();
+    let mut rest = hay;
+    while let Some(i) = rest.find(" 0 obj") {
+        let num = rest[..i]
+            .rsplit(|c: char| !c.is_ascii_digit())
+            .find(|s| !s.is_empty())
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(0);
+        let body = &rest[i + " 0 obj".len()..];
+        let end = body.find("endobj").unwrap_or(body.len());
+        out.push((num, &body[..end]));
+        rest = &body[end..];
+    }
+    out
+}
+
+/// The `/ToUnicode` map of a CMap stream: glyph id to text.
+fn pdf_to_unicode_map(stream: &str) -> std::collections::HashMap<u16, String> {
+    let mut map = std::collections::HashMap::new();
+    let mut in_chars = false;
+    for line in stream.lines() {
+        let line = line.trim();
+        if line.ends_with("beginbfchar") {
+            in_chars = true;
+            continue;
+        }
+        if line.ends_with("endbfchar") {
+            in_chars = false;
+            continue;
+        }
+        if !in_chars {
+            continue;
+        }
+        let Some(rest) = line.strip_prefix('<') else {
+            continue;
+        };
+        let Some((gid, text)) = rest.split_once('>') else {
+            continue;
+        };
+        let Ok(gid) = u16::from_str_radix(gid, 16) else {
+            continue;
+        };
+        let Some(text) = text
+            .trim()
+            .strip_prefix('<')
+            .and_then(|t| t.strip_suffix('>'))
+        else {
+            continue;
+        };
+        let mut out = String::new();
+        for chunk in text.as_bytes().chunks(4) {
+            if chunk.len() < 4 {
+                break;
+            }
+            let hex = std::str::from_utf8(chunk).unwrap_or("0000");
+            if let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
+                out.push(c);
+            }
+        }
+        if !out.is_empty() {
+            map.insert(gid, out);
+        }
+    }
+    map
+}
+
+/// The text each face of a PDF paints: the face's name and its text.
+/// A glyph the face has no `/ToUnicode` entry for is a `.notdef`, which
+/// the map never carries.
+fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
+    let hay = String::from_utf8_lossy(pdf);
+    let objects = pdf_numbered_objects(&hay);
+    let mut maps: std::collections::HashMap<usize, std::collections::HashMap<u16, String>> =
+        std::collections::HashMap::new();
+    let mut faces: Vec<(String, usize)> = Vec::new();
+    for (num, body) in &objects {
+        if body.contains("beginbfchar") {
+            maps.insert(*num, pdf_to_unicode_map(body));
+        }
+        if body.contains("/Subtype /Type0") {
+            let name = body
+                .split("/BaseFont /")
+                .nth(1)
+                .and_then(|s| s.split(|c: char| c.is_whitespace() || c == '/').next())
+                .unwrap_or("")
+                .to_string();
+            let cmap = body
+                .split("/ToUnicode ")
+                .nth(1)
+                .and_then(|s| s.split_whitespace().next())
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(0);
+            faces.push((name, cmap));
+        }
+    }
+    let mut painted: Vec<(String, String)> = faces
+        .iter()
+        .map(|(name, _)| (name.clone(), String::new()))
+        .collect();
+    for (_, body) in &objects {
+        if !body.contains(" Tf") {
+            continue;
+        }
+        let tokens: Vec<&str> = body.split_whitespace().collect();
+        let mut current: Option<usize> = None;
+        let mut i = 0;
+        while i < tokens.len() {
+            if tokens[i] == "Tf" && i >= 2 {
+                let name = tokens[i - 2].trim_start_matches('/');
+                current = faces.iter().position(|(face, _)| face == name);
+                i += 1;
+                continue;
+            }
+            if tokens[i] == "Tj" && i >= 1 {
+                let lit = tokens[i - 1];
+                if let Some(fi) = current
+                    && let Some(map) = maps.get(&faces[fi].1)
+                    && lit.starts_with('<')
+                    && lit.ends_with('>')
+                {
+                    for chunk in lit[1..lit.len() - 1].as_bytes().chunks(4) {
+                        if chunk.len() < 4 {
+                            continue;
+                        }
+                        let hex = std::str::from_utf8(chunk).unwrap_or("0000");
+                        let gid = u16::from_str_radix(hex, 16).unwrap_or(0);
+                        if let Some(text) = map.get(&gid) {
+                            painted[fi].1.push_str(text);
+                        }
+                    }
+                }
+                i += 1;
+                continue;
+            }
+            i += 1;
+        }
+    }
+    painted
+}
+
+#[test]
+fn a_cjk_character_the_fallback_face_lacks_falls_down_words_cascade() {
+    // #382: Word's East Asian fallback is a cascade, and a character
+    // takes the first face of it that has the glyph: MS Mincho, then Yu
+    // Gothic, then Microsoft JhengHei. We painted a whole run in the
+    // first face, so 强 and 为 came out as .notdef boxes.
+    if !word_dfonts_available() {
+        return;
+    }
+    let body = "<w:p><w:r><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" \
+         w:eastAsia=\"Calibri\"/></w:rPr><w:t>作强为</w:t></w:r></w:p><w:sectPr/>";
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert a CJK cascade");
+    let painted = pdf_face_texts(&pdf);
+    let face_of = |c: char| {
+        painted
+            .iter()
+            .find(|(_, text)| text.contains(c))
+            .map(|(face, _)| face.clone())
+    };
+    assert!(
+        face_of('作').is_some_and(|face| face.contains("Mincho")),
+        "作 paints in MS Mincho: {painted:?}"
+    );
+    assert!(
+        face_of('强').is_some_and(|face| face.contains("YuGothic")),
+        "强 paints in Yu Gothic: {painted:?}"
+    );
+    assert!(
+        face_of('为').is_some_and(|face| face.contains("JhengHei")),
+        "为 paints in Microsoft JhengHei: {painted:?}"
+    );
+}
+
 /// Whether a hex Identity-H operand holds glyph 0, .notdef.
 fn has_notdef(hex: &str) -> bool {
     hex.as_bytes().chunks(4).any(|g| g == b"0000")
