@@ -255,10 +255,12 @@ class TrustedPublishing(unittest.TestCase):
             else:
                 self.assertNotIn("id-token", perms, name)
 
-    def test_the_attesting_job_cannot_pass_for_a_publisher(self) -> None:
-        # The registries trust tokens from the release environment only; a
-        # token minted outside it carries no environment claim they accept.
-        self.assertNotIn("environment", self.jobs["release"])
+    def test_the_attesting_job_is_gated_without_publisher_identity(self) -> None:
+        # A reviewer gates contents:write, while the distinct environment
+        # claim cannot satisfy a registry trust rooted at `release`.
+        self.assertEqual(env_name(self.jobs["release"]), "github-release")
+        holders = [name for name, job in self.jobs.items() if env_name(job) == "github-release"]
+        self.assertEqual(holders, ["release"])
 
     def test_no_registry_secret_is_read_anywhere(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
