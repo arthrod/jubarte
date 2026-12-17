@@ -55623,3 +55623,197 @@ fn an_unrevised_paragraph_draws_no_change_bar() {
         change_bars(&pdf)
     );
 }
+
+// ---- #426: a merged cell cut at the page foot carries its text over ----
+
+/// A cell with `paras` paragraphs.
+fn probe_cell(paras: &[String], tcpr: &str) -> String {
+    format!("<w:tc>{tcpr}{}</w:tc>", paras.join(""))
+}
+
+/// Word 16 probes for #426 (2026-12-11): a landscape page whose table
+/// starts 130pt above the bottom margin, with a repeated header row, a
+/// restart row whose merged first cell holds one paragraph per line while
+/// its other cells hold `other_lines` lines, and two continuation rows.
+/// The merged cell's text is longer than what is left of the page, so
+/// Word closes the merge at the page foot and continues it on the next
+/// page over the rows that are left in it.
+fn merge_cut_probe(
+    merged: &[String],
+    other_lines: usize,
+    cont_lines: usize,
+    header: bool,
+) -> String {
+    let sp = r#"<w:spacing w:after="0" w:line="240" w:lineRule="exact"/>"#;
+    let para = |t: &str| {
+        format!(r#"<w:p><w:pPr>{sp}</w:pPr><w:r><w:t xml:space="preserve">{t}</w:t></w:r></w:p>"#)
+    };
+    let mut rows = String::new();
+    if header {
+        rows.push_str(&format!(
+            "<w:tr><w:trPr><w:tblHeader/></w:trPr>{}</w:tr>",
+            ["HEAD", "OTHER", "THIRD"]
+                .iter()
+                .map(|t| probe_cell(&[para(t)], ""))
+                .collect::<String>()
+        ));
+    }
+    let mut others: Vec<String> = (0..other_lines)
+        .map(|i| para(&format!("OTHER-{}", i + 1)))
+        .collect();
+    others.extend((0..other_lines).map(|i| para(&format!("X-{}", i + 1))));
+    let half = others.len() / 2;
+    rows.push_str(&format!(
+        "<w:tr>{}</w:tr>",
+        probe_cell(
+            &merged.iter().map(|t| para(t)).collect::<Vec<_>>(),
+            r#"<w:tcPr><w:vMerge w:val="restart"/></w:tcPr>"#
+        ) + &probe_cell(&others[..half].to_vec(), "")
+            + &probe_cell(&others[half..].to_vec(), "")
+    ));
+    for tag in ["CONT1", "CONT2"] {
+        let cont: Vec<String> = (0..cont_lines)
+            .map(|i| para(&format!("{tag}-{}", i + 1)))
+            .collect();
+        rows.push_str(&format!(
+            "<w:tr>{}</w:tr>",
+            probe_cell(&[para("")], r#"<w:tcPr><w:vMerge/></w:tcPr>"#)
+                + &probe_cell(&cont, "")
+                + &probe_cell(&[para(&format!("{tag}B"))], "")
+        ));
+    }
+    format!(
+        r#"<w:p><w:pPr><w:spacing w:after="0" w:line="7950" w:lineRule="exact"/></w:pPr></w:p>
+<w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblLayout w:type="fixed"/>
+<w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+<w:left w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+<w:bottom w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+<w:right w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+<w:insideH w:val="single" w:sz="4" w:space="0" w:color="auto"/>
+<w:insideV w:val="single" w:sz="4" w:space="0" w:color="auto"/></w:tblBorders>
+<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/>
+<w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/></w:tblCellMar></w:tblPr>
+<w:tblGrid><w:gridCol w:w="2200"/><w:gridCol w:w="3400"/><w:gridCol w:w="3400"/></w:tblGrid>
+{rows}</w:tbl>
+<w:sectPr><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/>
+<w:pgMar w:top="720" w:right="720" w:bottom="720" w:left="720" w:header="360" w:footer="360" w:gutter="0"/>
+<w:cols w:space="720"/><w:docGrid w:linePitch="360"/></w:sectPr>"#
+    )
+}
+
+/// The baseline a probe's text is painted at, in the PDF's own points.
+fn probe_baseline(pdf: &[u8], text: &str) -> f32 {
+    pdf_glyph_text_xy(pdf, text)
+        .unwrap_or_else(|| panic!("{text} painted"))
+        .1
+}
+
+#[test]
+fn a_merged_cell_cut_at_the_page_foot_carries_its_text_to_the_next_page() {
+    // Word 16 probe p426_real (2026-12-11): the restart row's own cells
+    // fit on the page, the rows the merge continues over move to the next
+    // one, and the merged cell's text is longer than what is left of the
+    // page. Word keeps the ten lines that fit above the cut (M01 at
+    // 156.00 .. M10 at 48.00) and carries the rest into the merge's
+    // continuation on the next page, under the repeated header row
+    // (M11 at 553.44, M12 at 541.44).
+    let merged: Vec<String> = (0..12).map(|i| format!("M{:02}", i + 1)).collect();
+    let body = merge_cut_probe(&merged, 10, 2, true);
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert merged cell cut");
+    assert_eq!(pdf_text_page(&pdf, "M01"), Some(0), "the first line stays");
+    assert_eq!(
+        pdf_text_page(&pdf, "M10"),
+        Some(0),
+        "the last line that fits stays"
+    );
+    assert_eq!(
+        pdf_text_page(&pdf, "M11"),
+        Some(1),
+        "the text below the cut continues on the next page"
+    );
+    assert_eq!(pdf_text_page(&pdf, "M12"), Some(1));
+    for (text, want) in [
+        ("M01", 156.00),
+        ("M10", 48.00),
+        ("M11", 553.44),
+        ("M12", 541.44),
+    ] {
+        let got = probe_baseline(&pdf, text);
+        assert!((got - want).abs() < 0.5, "{text} at {got}, Word {want}");
+    }
+}
+
+#[test]
+fn a_merged_cell_cut_at_the_page_foot_splits_its_paragraph_at_the_line() {
+    // Word 16 probe p426_widow (2026-12-11): the merged cell's paragraphs
+    // hold three lines each. Word cuts the paragraph that does not fit
+    // between its lines, widow control or not: the first line of L04
+    // stays on the page (48.00) and its other two continue on the next
+    // page (553.44, 541.44), where L05 follows at 529.44.
+    let merged: Vec<String> = (0..8)
+        .map(|i| {
+            let n = i + 1;
+            format!(
+                "L{n:02} {}",
+                (0..8)
+                    .map(|j| format!("w{n:02}{}", (b'a' + j) as char))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )
+        })
+        .collect();
+    let body = merge_cut_probe(&merged, 10, 2, true);
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert merged cell paragraph cut");
+    assert_eq!(
+        pdf_text_page(&pdf, "L04"),
+        Some(0),
+        "the paragraph's first line stays on the page"
+    );
+    assert_eq!(
+        pdf_text_page(&pdf, "L05"),
+        Some(1),
+        "the rest of the paragraph continues on the next page"
+    );
+    for (text, want) in [("L01", 156.00), ("L04", 48.00), ("L05", 529.44)] {
+        let got = probe_baseline(&pdf, text);
+        assert!((got - want).abs() < 0.5, "{text} at {got}, Word {want}");
+    }
+}
+
+#[test]
+fn a_merged_cell_carried_over_does_not_grow_the_continuation_rows() {
+    // Word 16 probe p426_long (2026-12-11): the rows the merge continues
+    // over hold one line each and the carried text is longer than they
+    // are. Word does not grow them: the carried lines open the next
+    // page's merged column (M11 at 553.44, M12 at 541.44) and the rows
+    // keep their own height (CONT1-1 at 553.44, CONT2-1 at 541.44).
+    let merged: Vec<String> = (0..12).map(|i| format!("M{:02}", i + 1)).collect();
+    let body = merge_cut_probe(&merged, 10, 1, true);
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert long carry");
+    assert_eq!(pdf_text_page(&pdf, "M11"), Some(1));
+    for (text, want) in [
+        ("M11", 553.44),
+        ("M12", 541.44),
+        ("CONT1-1", 553.44),
+        ("CONT2-1", 541.44),
+    ] {
+        let got = probe_baseline(&pdf, text);
+        assert!((got - want).abs() < 0.5, "{text} at {got}, Word {want}");
+    }
+}
+
+#[test]
+fn a_merged_cell_that_fits_is_painted_where_it_is() {
+    // The guard: a merged cell whose text fits on the page is painted
+    // whole, where it always was (#426 does not touch it).
+    let merged: Vec<String> = (0..4).map(|i| format!("M{:02}", i + 1)).collect();
+    let body = merge_cut_probe(&merged, 10, 2, true);
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert merged cell that fits");
+    for text in ["M01", "M02", "M03", "M04"] {
+        assert_eq!(pdf_text_page(&pdf, text), Some(0), "{text} stays");
+    }
+    for (text, want) in [("M01", 156.00), ("M04", 120.00)] {
+        let got = probe_baseline(&pdf, text);
+        assert!((got - want).abs() < 0.5, "{text} at {got}, Word {want}");
+    }
+}

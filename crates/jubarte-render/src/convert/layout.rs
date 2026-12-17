@@ -8601,6 +8601,10 @@ impl<'a> Layout<'a> {
             if self.pages.len() > pages_before {
                 self.drop_below_side_float(used);
             }
+            // A merged cell cut at the page foot carries the rest of
+            // its text into the merge's continuation on the next page
+            // (#426).
+            let mut carry: Option<(usize, usize, usize, Vec<CellPara>)> = None;
             let paint: Vec<usize> = if will_break {
                 (0..header_n).chain(std::iter::once(ri)).collect()
             } else {
@@ -8633,10 +8637,18 @@ impl<'a> Layout<'a> {
                     // A merged cell's box never crosses the page foot:
                     // Word closes the merge there and continues it on
                     // the next page over the rows that are left in it
-                    // (#378).
-                    let room = y_top - self.body_floor;
-                    let cut = cell.rowspan > 1 && span > room;
-                    let h: f32 = if cut { room.max(0.0) } else { span };
+                    // (#378). The merge's region ends at the bottom of
+                    // the last row of its span that stays on this page:
+                    // the rows that move to the next page take the rest
+                    // of the merged cell's text with them (#426).
+                    let (on_page, region_bottom, moved) =
+                        self.merge_region_end(&work, ri, cell.rowspan, y_top, &col_w, geom);
+                    let cut = cell.rowspan > 1 && on_page < cell.rowspan;
+                    let h: f32 = if cut {
+                        (y_top - region_bottom).max(0.0)
+                    } else {
+                        span
+                    };
                     let bottom = y_top - h;
                     // In compatibilityMode 15 the text starts its margin, or
                     // half its own left rule when wider, past the grid line
@@ -8711,7 +8723,11 @@ impl<'a> Layout<'a> {
                             slack / 2.0
                         };
                     }
-                    for (pi, (para, (lines, breaks))) in
+                    // Where the merged cell's text stops on this page,
+                    // and the text that continues in the merge's next
+                    // page (#426).
+                    let mut cut_at: Option<(usize, usize, f32, f32)> = None;
+                    'para: for (pi, (para, (lines, breaks))) in
                         cell.paras.iter().zip(para_lines).enumerate()
                     {
                         for (k, nested) in cell
@@ -8880,7 +8896,11 @@ impl<'a> Layout<'a> {
                                     grid_pad,
                                 );
                             if ty < bottom {
-                                break;
+                                // The line does not fit: the text that is
+                                // left continues in the merge's next page
+                                // (#426).
+                                cut_at = Some((pi, li, para_top, y_line));
+                                break 'para;
                             }
                             // The paragraph's own w:ind (signed firstLine /
                             // hanging on its first line), as in the body.
@@ -9092,6 +9112,31 @@ impl<'a> Layout<'a> {
                         y_line = y_line.min(para_top - float_bottom);
                         y_line -= para.style.after;
                     }
+                    // The text of a merged cell cut at the page foot that
+                    // did not fit continues in the merge's continuation on
+                    // the next page (#426).
+                    if let Some((pi, li, para_top, cut_y)) = cut_at {
+                        let para = &cell.paras[pi];
+                        let mut tail: Vec<CellPara> = Vec::new();
+                        if li == 0 {
+                            tail.push(para.clone());
+                        } else {
+                            // The paragraph is cut between its lines: the
+                            // head keeps the lines that fit here.
+                            let left = para.style.before + (para_top - cut_y);
+                            let rest = self
+                                .split_cell_para(para, left, wrap_w)
+                                .map(|(_, tail)| tail)
+                                .unwrap_or_else(|| para.clone());
+                            tail.push(rest);
+                        }
+                        tail.extend(cell.paras[pi + 1..].iter().cloned());
+                        carry = if moved {
+                            Some((ri, cell.col, on_page, tail))
+                        } else {
+                            None
+                        };
+                    }
                     for (nested, _) in cell
                         .nested
                         .iter()
@@ -9112,6 +9157,35 @@ impl<'a> Layout<'a> {
                         self.current().changed = true;
                     }
                     self.paint_rev_bar(self.rev_bar_x(), self.y, y_top);
+                }
+            }
+            // The merge continues on the next page over the rows that are
+            // left in it: the first of them holds the text that did not
+            // fit here (#426).
+            if let Some((r, ci, on_page, tail)) = carry.take() {
+                let merged = {
+                    let cells = Self::own_cells(&mut work, r);
+                    let left = cells
+                        .get(ci)
+                        .map_or(0, |c| c.rowspan.saturating_sub(on_page));
+                    if let Some(cell) = cells.get_mut(ci) {
+                        cell.rowspan = on_page.max(1);
+                    }
+                    cells.get(ci).cloned().map(|c| (c, left))
+                };
+                if let Some((merged, left)) = merged {
+                    let at = r + on_page;
+                    if at < work.len() && left > 0 {
+                        let mut cont = Self::continuation_cell(&merged, left);
+                        cont.hide_mark = tail.is_empty();
+                        cont.paras = tail;
+                        let cells = Self::own_cells(&mut work, at);
+                        let pos = cells
+                            .iter()
+                            .position(|c| c.col >= merged.col)
+                            .unwrap_or(cells.len());
+                        cells.insert(pos, cont);
+                    }
                 }
             }
             // The rest of a row cut at the page end starts the next page,
@@ -10878,6 +10952,64 @@ impl<'a> Layout<'a> {
             CHAP_PAGE_MARK.to_string()
         } else {
             self.section_page_label()
+        }
+    }
+
+    /// The rows of a merged cell's span that stay on this page, the
+    /// bottom of the merge's region here, and whether the row that did
+    /// not fit moved whole.
+    ///
+    /// The merge's region ends at the bottom of the last row of its span
+    /// that stays on this page: the rows that move to the next page take
+    /// the rest of the merged cell's text with them (#426). A row that
+    /// Word cuts at the page foot keeps the merge's region open down to
+    /// the foot (#378).
+    fn merge_region_end(
+        &self,
+        work: &[(RowSrc<'_>, f32, bool, f32)],
+        ri: usize,
+        rowspan: usize,
+        y_top: f32,
+        col_w: &[f32],
+        geom: &TableGeom,
+    ) -> (usize, f32, bool) {
+        let mut y = y_top - work[ri].1;
+        let mut k = 1;
+        while k < rowspan && ri + k < work.len() {
+            let row = work[ri + k].0.cells();
+            let h = work[ri + k].1;
+            if y - h < self.body_floor {
+                // The row does not fit here. Word cuts it when its cells
+                // can be split, and the merge's region then reaches the
+                // page foot; a row that moves whole ends the region at
+                // the row above it.
+                let orig = Self::orig_row_index(work, ri + k);
+                let rules = row_top_rule(row, geom, orig) + split_bottom_rule(row, geom);
+                let room = y - self.body_floor - rules;
+                if self.split_row_cells(row, room, col_w).is_some() {
+                    return (k, self.body_floor, false);
+                }
+                return (k, y, true);
+            }
+            y -= h;
+            k += 1;
+        }
+        (k.min(rowspan), y, false)
+    }
+
+    /// A work entry's cells, owned so they can be changed: a parsed row
+    /// cannot.
+    fn own_cells<'w>(
+        work: &'w mut [(RowSrc<'_>, f32, bool, f32)],
+        r: usize,
+    ) -> &'w mut Vec<TableCell> {
+        if matches!(work[r].0, RowSrc::Orig(_)) {
+            let owned = work[r].0.cells().to_vec();
+            work[r].0 = RowSrc::Owned(owned);
+        }
+        match &mut work[r].0 {
+            RowSrc::Owned(cells) | RowSrc::Head(cells) => cells,
+            RowSrc::Orig(_) => unreachable!(),
         }
     }
 
