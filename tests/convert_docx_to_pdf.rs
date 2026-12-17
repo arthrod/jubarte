@@ -53972,3 +53972,101 @@ fn a_latin_calibri_paragraph_keeps_its_line_pitch() {
         );
     }
 }
+
+/// #413: a page break at the start of a deleted-mark Heading2.
+fn p413_styles() -> &'static str {
+    // The real document's styles: Normal (Arial, after 180, line 264 auto)
+    // and Heading2 (Normal + keepNext + before 240 + bold).
+    r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:spacing w:after="180" w:line="264" w:lineRule="auto"/><w:jc w:val="both"/></w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/></w:rPr></w:style>
+<w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="240"/><w:outlineLvl w:val="1"/></w:pPr><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:b/></w:rPr></w:style>
+</w:styles>"#
+}
+
+/// The A4 page the real document uses: 11907 by 16839 twips, 1417-twip
+/// margins (70.85pt).
+const P413_SECT: &str = "<w:sectPr><w:pgSz w:w=\"11907\" w:h=\"16839\" w:code=\"9\"/><w:pgMar w:top=\"1417\" w:right=\"1417\" w:bottom=\"1417\" w:left=\"1417\" w:header=\"709\" w:footer=\"709\" w:gutter=\"0\"/><w:cols w:space=\"708\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>";
+
+/// The run properties of the real document's deleted Heading2 runs.
+const P413_RUN: &str = "<w:rPr><w:rFonts w:ascii=\"Arial Narrow\" w:hAnsi=\"Arial Narrow\"/><w:bCs/><w:sz w:val=\"21\"/><w:szCs w:val=\"21\"/></w:rPr>";
+
+/// #413: a page break at the start of a paragraph keeps that paragraph's
+/// space before at the top of the new page, less the previous paragraph's
+/// space after.
+#[test]
+fn a_page_break_at_the_start_of_a_deleted_heading_keeps_its_space_before_less_the_credit() {
+    // Word (live, 2026-12-11): the page opens inside a Heading2 whose
+    // first thing is a deleted page break. The break starts the page and
+    // the paragraph's space before (240 = 12pt) reaches it, less the
+    // previous paragraph's space after (180 = 9pt): the "SCOPE" baseline
+    // sits 12.94pt under the top margin (83.79pt from the page top),
+    // where we put it 3.1pt higher (80.68pt).
+    let empty = "<w:p><w:pPr><w:pStyle w:val=\"Heading2\"/><w:spacing w:line=\"288\" w:lineRule=\"auto\"/><w:ind w:left=\"630\"/><w:rPr><w:del w:id=\"431\" w:author=\"Comparison\" w:date=\"2026-09-25T20:03:00Z\"/>"
+        .to_string()
+        + P413_RUN
+        + "</w:rPr></w:pPr></w:p>";
+    let scope = format!(
+        "<w:p><w:pPr><w:pStyle w:val=\"Heading2\"/><w:spacing w:line=\"288\" w:lineRule=\"auto\"/><w:rPr><w:del w:id=\"439\" w:author=\"Comparison\" w:date=\"2026-09-25T20:03:00Z\"/>{P413_RUN}</w:rPr></w:pPr>\
+         <w:del w:id=\"440\" w:author=\"Comparison\" w:date=\"2026-09-25T20:03:00Z\">\
+         <w:r>{P413_RUN}<w:br w:type=\"page\"/></w:r>\
+         <w:r>{P413_RUN}<w:delText>SCOPE</w:delText></w:r>\
+         </w:del></w:p>"
+    );
+    let body = format!("{empty}{empty}{empty}{scope}{P413_SECT}");
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    let pdf = docx_to_pdf(&docx_with_settings_and_styles(
+        &body,
+        settings,
+        p413_styles(),
+    ))
+    .expect("convert the deleted heading");
+    let (x, y) = pdf_glyph_text_xy(&pdf, "SCOPE").expect("the scope line paints");
+    assert!(
+        (x - 70.8).abs() < 0.5,
+        "the scope line sits at the left margin; x={x}"
+    );
+    assert!(
+        (y - 758.16).abs() < 0.5,
+        "Word puts the scope baseline 83.79pt from the page top (12.94pt \
+         under the 70.85pt margin): its space before (12pt) less the previous \
+         paragraph's space after (9pt); y={y}"
+    );
+}
+
+/// The guard for #413: a page break between two plain paragraphs keeps the
+/// next one at the page top.
+#[test]
+fn a_page_break_between_two_plain_paragraphs_keeps_the_next_one_at_the_page_top() {
+    // The break is a run of its own paragraph, so the next paragraph is a
+    // new one: Word drops its space before after a hard break and it opens
+    // the page at the top margin.
+    let body = format!(
+        "<w:p><w:r><w:t>Above</w:t></w:r></w:p>\
+         <w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\
+         <w:p><w:r><w:t>Below</w:t></w:r></w:p>{P413_SECT}"
+    );
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    let pdf = docx_to_pdf(&docx_with_settings_and_styles(
+        &body,
+        settings,
+        p413_styles(),
+    ))
+    .expect("convert the broken paragraphs");
+    let (_, y) = pdf_glyph_text_xy(&pdf, "Below").expect("the second paragraph paints");
+    // The same paragraph without a break opens the document at the same
+    // height, so the two agree: the break keeps it at the page top.
+    let alone = docx_to_pdf(&docx_with_settings_and_styles(
+        &format!("<w:p><w:r><w:t>Below</w:t></w:r></w:p>{P413_SECT}"),
+        settings,
+        p413_styles(),
+    ))
+    .expect("convert the plain paragraph");
+    let (_, y_alone) = pdf_glyph_text_xy(&alone, "Below").expect("the plain paragraph paints");
+    assert!(
+        (y - y_alone).abs() < 0.1,
+        "the paragraph after a plain page break stays at the page top; \
+         broken={y} plain={y_alone}"
+    );
+}

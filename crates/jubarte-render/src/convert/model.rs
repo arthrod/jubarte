@@ -1096,10 +1096,16 @@ pub(super) enum Block {
     /// `manual` marks a run-level `w:br type=page`: the next paragraph's
     /// space before is dropped after it (not after `pageBreakBefore` or the
     /// break inserted before a Cover Pages SDT, which keep its excess over
-    /// the previous paragraph's space after).
+    /// the previous paragraph's space after, nor after a break that opens
+    /// its own paragraph, which keeps it too).
     PageBreak {
         next: Option<Box<SectionChrome>>,
         manual: bool,
+        /// The break opens the paragraph that follows it (a `w:br type=page`
+        /// as the paragraph's first run): Word starts that paragraph on the
+        /// new page and keeps its space before there, less the previous
+        /// paragraph's space after (#413).
+        opens: bool,
         /// The space after of the blank paragraph that carried this
         /// section break, which takes no line but still credits the next
         /// page's space before.

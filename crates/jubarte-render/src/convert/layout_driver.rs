@@ -681,6 +681,7 @@ pub(super) fn layout_with_facts(
             Block::PageBreak {
                 next,
                 manual,
+                opens,
                 mark_after,
             } => {
                 lay.last_after = mark_after.unwrap_or_else(|| {
@@ -688,7 +689,7 @@ pub(super) fn layout_with_facts(
                         .and_then(|j| block_para_style(&blocks[j]))
                         .map_or(0.0, |p| p.after)
                 });
-                lay.hard_page_break(next.as_deref(), *manual);
+                lay.hard_page_break(next.as_deref(), *manual, *opens);
             }
             Block::ColumnBreak => lay.column_break(),
             Block::SectionCols { page } => lay.start_continuous_section(page),

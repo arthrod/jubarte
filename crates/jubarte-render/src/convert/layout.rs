@@ -810,7 +810,12 @@ impl<'a> Layout<'a> {
         }
     }
 
-    pub(super) fn hard_page_break(&mut self, next: Option<&SectionChrome>, manual: bool) {
+    pub(super) fn hard_page_break(
+        &mut self,
+        next: Option<&SectionChrome>,
+        manual: bool,
+        opens: bool,
+    ) {
         // Word: an empty `w:br type=page` that does not fit on a full page
         // starts on the next page and still breaks — one skipped page
         // (sd_2517 1-4 / 13-9). Only explicit page breaks (not sectPr).
@@ -895,7 +900,14 @@ impl<'a> Layout<'a> {
             // compatibilityMode 15 drops it after pageBreakBefore too (live
             // Word: before=12 under after=6 opens at the top, 89.28 vs 95.28
             // in mode 12 or without a mode; 00a46f85's Nadpis1).
-            self.suppress_space_before = next.is_none() && (manual || self.compat_mode >= 15);
+            // A break that opens its own paragraph keeps it: the paragraph
+            // starts on the new page, so its space before reaches the top
+            // of it, less the previous paragraph's space after (live Word
+            // 2026-12-11: a deleted Heading2 whose first run is the break
+            // opens 12.94pt under the margin, 12pt of space before less the
+            // 9pt of space after above it; #413).
+            self.suppress_space_before =
+                next.is_none() && (self.compat_mode >= 15 || (manual && !opens));
             self.top_credit = self.last_after;
             self.refresh_body_floor();
             self.chrome();
