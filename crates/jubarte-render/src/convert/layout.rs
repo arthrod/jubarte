@@ -8856,7 +8856,13 @@ impl<'a> Layout<'a> {
     ) {
         let room = self.y - self.body_floor;
         let (row, rh, min) = (work[ri].0.cells(), work[ri].1, work[ri].3);
-        if rh <= room + 0.5 || room < 1.0 || room < min {
+        // The rule that closes the row keeps its room on the page the row
+        // ends on: Word cuts the row before it, and the cut part closes
+        // with that rule (#390's panel: the row's text ends 1pt above the
+        // footer's floor, the rule under it does not fit).
+        let orig = Self::orig_row_index(work, ri);
+        let closing = split_bottom_rule(row, geom) - row_bottom_rule(row, geom, orig);
+        if rh + closing <= room + 0.5 || room < 1.0 || room < min {
             return;
         }
         // Word breaks a centred or bottom-aligned row like any other
@@ -8899,7 +8905,6 @@ impl<'a> Layout<'a> {
         // The rules and the heights below are the ones of the row this
         // entry came from, not of the work slot it sits in: an earlier
         // cut shifts the slots.
-        let orig = Self::orig_row_index(work, ri);
         let rules = row_top_rule(row, geom, orig) + split_bottom_rule(row, geom);
         let Some((mut head, mut tail, nested_broke)) =
             self.split_row_cells(row, room - rules, col_w)
