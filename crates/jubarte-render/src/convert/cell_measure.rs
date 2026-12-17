@@ -16,13 +16,38 @@ fn cell_para_face(fonts: &Fonts, para: &CellPara) -> (f32, FaceRef) {
 }
 
 /// The face that paints a run: what its text asks for, after the East
-/// Asian and complex-script faces (`paint_family`).
+/// Asian and complex-script faces (`paint_family`). Where that face lacks
+/// the run's glyphs, the tallest face that paints them, or the Sans
+/// fallback, as the body sizes its lines (`Layout::line_face_metrics`):
+/// 019f3137's "●" in an absent Noto Sans Symbols is Arial in Word (PR #364
+/// review).
 pub(super) fn cell_run_face(fonts: &Fonts, run: &TextRun) -> FaceRef {
-    fonts.resolve(
+    let fid = fonts.resolve(
         paint_family(&run.style, &run.text),
         run.style.bold,
         run.style.italic,
-    )
+    );
+    if !face_lacks_ink(fonts.get(fid), &run.text) {
+        return fid;
+    }
+    let size = run.style.size.max(1.0);
+    ink_pieces(fonts, &run.style, &run.text)
+        .into_iter()
+        .map(|piece| piece.face)
+        .reduce(|a, b| {
+            if fonts.get(b).single_line_pt(size) > fonts.get(a).single_line_pt(size) {
+                b
+            } else {
+                a
+            }
+        })
+        .unwrap_or_else(|| {
+            if run.style.bold {
+                FaceId::SansBold.into()
+            } else {
+                FaceId::SansRegular.into()
+            }
+        })
 }
 
 /// A run that paints in an emoji family (Segoe UI Emoji, Apple Color
@@ -72,8 +97,21 @@ fn cell_run_sizes_higher(fonts: &Fonts, a: &TextRun, b: &TextRun) -> bool {
             .get(cell_run_face(fonts, r))
             .ascent_pt(r.style.size.max(1.0))
     };
-    (line(b) - line(a)).abs() > 0.001 && line(b) > line(a)
-        || ((line(b) - line(a)).abs() <= 0.001 && ascent(b) > ascent(a) + 0.001)
+    line_outranks((line(b), ascent(b)), (line(a), ascent(a)))
+}
+
+/// Whether a face's (line, ascent) outranks another's: the taller line,
+/// then the taller ascent, each to a thousandth of a point. A rounded key,
+/// not a tolerance: a tolerance compare is not transitive, and the face a
+/// fold picked changed with the runs' order (PR #364 review).
+pub(super) fn line_outranks(b: (f32, f32), a: (f32, f32)) -> bool {
+    let key = |(line, ascent): (f32, f32)| {
+        (
+            (line * 1000.0).round() as i64,
+            (ascent * 1000.0).round() as i64,
+        )
+    };
+    key(b) > key(a)
 }
 
 /// The tallest part above the baseline among a cell line's inked runs, an
@@ -297,7 +335,33 @@ fn cell_font_line_box(fonts: &Fonts, runs: &[TextRun], style: &ParaStyle) -> (f3
         }
         return (size, line_box_from_natural(natural, st));
     }
-    (size, para_line_box(fonts.get(face_id), size, style))
+    let own = para_line_box(fonts.get(face_id), size, style);
+    // Faces of several families: the line holds the tallest part above the
+    // baseline over the deepest part below it, as in the body
+    // (`Layout::line_face_metrics`). PR #364 review: a Segoe Print 9.5 run
+    // after Times New Roman 10 seated its baseline below the Times line
+    // and the line was not painted; Word's cell line there is Segoe
+    // Print's 16.8, as its body line is.
+    let inked: Vec<&TextRun> = runs
+        .iter()
+        .filter(|r| !r.text.trim().is_empty() && !run_is_emoji(r) && r.math.is_none())
+        .collect();
+    let families: std::collections::HashSet<String> = inked
+        .iter()
+        .map(|r| paint_family(&r.style, &r.text).to_ascii_lowercase())
+        .collect();
+    if families.len() < 2 || style.line_exact.is_some() {
+        return (size, own);
+    }
+    let (mut up, mut down) = (0.0_f32, 0.0_f32);
+    for run in inked {
+        let face = fonts.get(cell_run_face(fonts, run));
+        let em = run.style.size.max(1.0);
+        let below = face.line_descent_pt(em);
+        up = up.max(face.single_line_pt(em) - below);
+        down = down.max(below);
+    }
+    (size, own.max(line_box_from_natural(up + down, style)))
 }
 
 pub(super) fn cell_para_height(fonts: &Fonts, para: &CellPara, wrap_w: f32) -> f32 {

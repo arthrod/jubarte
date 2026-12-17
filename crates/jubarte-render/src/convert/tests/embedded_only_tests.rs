@@ -1305,3 +1305,76 @@ fn a_mixed_cambria_math_keeps_its_usable_face_and_serves_the_regular() {
         "the CFF regular gives way to the stand-in"
     );
 }
+
+#[test]
+fn a_cell_line_whose_smaller_run_has_the_taller_ascent_keeps_its_text() {
+    // PR #364 review: the baseline drops by the tallest inked ascent (Segoe
+    // Print's, 1.2476 em at 9.5 pt) where the line's box was the largest
+    // run's (Times New Roman 10 pt); with no margin under it the line fell
+    // below the row's floor and was not painted.
+    let cell = r#"<w:p><w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/><w:sz w:val="20"/></w:rPr><w:t>A</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe Print" w:hAnsi="Segoe Print"/><w:sz w:val="19"/></w:rPr><w:t>B</w:t></w:r></w:p>"#;
+    let docx = cell_docx(cell, "Times New Roman", 20, NO_NUMBERING);
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(ys.len(), 1, "the cell keeps its line: {ys:?}");
+}
+
+#[test]
+fn a_cell_line_of_script_its_face_lacks_steps_as_the_body_line_does() {
+    // PR #364 review: a cell line measured its runs in the face they ask
+    // for, where the body measures them in the face that paints them
+    // (`Layout::line_face_metrics`, `ink_pieces`): Chinese, Thai,
+    // Devanagari or Hebrew text in a face without those glyphs falls down
+    // the script cascade. A cell steps that line as the body does.
+    for text in ["中文字", "ภาษาไทย", "हिन्दी", "עברית"] {
+        let paras =
+            format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p><w:p><w:r><w:t>x</w:t></w:r></w:p>");
+        let pitch = |docx: Vec<u8>| {
+            let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+            assert_eq!(ys.len(), 2, "{text}: two lines: {ys:?}");
+            ys[0] - ys[1]
+        };
+        let body = pitch(normal_style_docx(&paras, "Courier New", 24));
+        let cell = pitch(cell_docx(&paras, "Courier New", 24, NO_NUMBERING));
+        assert!(
+            (body - cell).abs() < 0.02,
+            "{text}: the cell steps {cell}, the body {body}"
+        );
+    }
+}
+
+#[test]
+fn the_tallest_cell_face_does_not_depend_on_the_runs_order() {
+    // PR #364 review: a tolerance compare is not transitive. Three faces
+    // whose lines lie 0.0008 pt apart tie pairwise with their neighbours
+    // but not end to end, and a fold over them picked a different face as
+    // the runs were reordered.
+    let faces = [(12.0, 9.0), (12.0008, 8.0), (12.0016, 7.0)];
+    let orders = [
+        [0, 1, 2],
+        [0, 2, 1],
+        [1, 0, 2],
+        [1, 2, 0],
+        [2, 0, 1],
+        [2, 1, 0],
+    ];
+    let picks: Vec<usize> = orders
+        .iter()
+        .map(|order| {
+            order
+                .iter()
+                .copied()
+                .reduce(|a, b| {
+                    if cell_measure::line_outranks(faces[b], faces[a]) {
+                        b
+                    } else {
+                        a
+                    }
+                })
+                .unwrap()
+        })
+        .collect();
+    assert!(
+        picks.iter().all(|&p| p == picks[0]),
+        "one face whatever the order: {picks:?}"
+    );
+}
