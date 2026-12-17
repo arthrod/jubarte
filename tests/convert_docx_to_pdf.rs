@@ -41719,8 +41719,8 @@ fn a_phantom_that_shows_nothing_paints_no_glyphs_and_keeps_its_width() {
     let visible = docx_to_pdf(&minimal_docx_body(&equation(""))).expect("convert visible phantom");
     let hidden = docx_to_pdf(&minimal_docx_body(&equation("<m:show m:val=\"0\"/>")))
         .expect("convert hidden phantom");
-    // The visible phantom paints a, x, y, z and b; the hidden one only
-    // paints a and b.
+    // The visible phantom paints a, +, x, y, z, + and b; the hidden one
+    // only paints a, the two + and b.
     assert_eq!(
         pdf_glyph_count(&visible),
         7,
@@ -54558,9 +54558,11 @@ fn a_label_wider_than_its_hang_tabs_the_text_to_the_next_stop() {
 /// breaks the row and its last line goes over.
 #[test]
 fn a_table_row_that_ends_a_page_keeps_the_room_of_its_closing_rule() {
-    // A 12pt exact line and a 6pt table rule (sz=48) leave the row's
-    // content ending at 721pt, a point above the 720pt bottom margin:
-    // the content fits, the rule that closes the row does not. The
+    // The row's two 12pt exact lines (Q and Z) start at 695pt and end at
+    // 719pt, a point above the body's 720pt floor (top-down: the page's
+    // 792pt less its 72pt bottom margin), and a 6pt table rule (sz=48)
+    // would close the row at 725pt: the content fits, the rule that closes
+    // the row does not. The
     // table's top rule is 0.5pt wide (sz=4) and keeps its own width
     // since #430: the rim no longer takes the bottom rule's 6pt, so the
     // row would start 5.5pt higher, and the paragraph above is 110 twips

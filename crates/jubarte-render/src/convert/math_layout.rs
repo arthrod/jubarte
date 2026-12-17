@@ -201,7 +201,8 @@ fn row_children(
             continue;
         }
         let box_ = layout(dom, child, font, size, display, depth);
-        // A delimiter is a fence: an operator after it is unary.
+        // A delimiter is a fence: an operand, so an operator after it is
+        // binary ("(a)+b" spaces as "a+b", `prev_is_operand`).
         let kind = if is(dom, child, "d") {
             PieceKind::Fence
         } else {
@@ -1787,8 +1788,8 @@ mod tests {
 
     #[test]
     fn math_layout_leaves_an_operator_that_opens_a_row_unary() {
-        // An operator that opens a row, or follows another operator or a
-        // fence, is unary: it takes no space at all.
+        // An operator that opens a row, or follows another operator or an
+        // opening bracket, is unary: it takes no space at all.
         let font = stix();
         let b = lay(
             &font,

@@ -1971,7 +1971,6 @@ impl<'a> Layout<'a> {
         let text_width = self.content_width();
         let sep_h = self.area_separator_h(text_width);
         let parts = std::mem::take(&mut self.page_notes);
-        let text_width = self.content_width();
         let notes_h: f32 = parts.iter().map(|p| self.part_h(p, text_width)).sum();
         let floor = self.chrome_floor();
         // The separator paragraph tops the block; its `w:separator` run
