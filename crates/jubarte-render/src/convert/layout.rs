@@ -1084,6 +1084,13 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// A run that holds nothing but zero-width format characters (a
+    /// ZWNJ, a ZWSP, a word joiner): it paints no width and sizes no
+    /// line that holds other text (#391).
+    fn zero_width_only(run: &TextRun) -> bool {
+        !run.text.is_empty() && run.text.chars().all(is_zero_width_char)
+    }
+
     pub(super) fn line_face_metrics(
         &self,
         line: &[TextRun],
@@ -1093,11 +1100,25 @@ impl<'a> Layout<'a> {
         // space (002919b3) or an Aptos tab between Times TOC text keeps
         // Word's Times line. Nor does the w:br ending a line of text
         // (e124592dd0's 36pt break after a 28pt title, probe_br).
-        let inked: Vec<&TextRun> = line
+        let all: Vec<&TextRun> = line
             .iter()
             .chain(marker)
             .filter(|r| r.pic.is_none() && (!r.text.trim().is_empty() || r.strut))
             .collect();
+        // A run of nothing but zero-width format characters (a ZWNJ)
+        // sizes no line where the line holds other text: Word gives
+        // such a line the text's own height (#391's panel, where a 13.5pt
+        // ZWNJ ending an 11pt line made our line taller and every later
+        // line on the page drift down). A line of nothing but them keeps
+        // the run's own height.
+        let inked: Vec<&TextRun> = {
+            let text: Vec<&TextRun> = all
+                .iter()
+                .copied()
+                .filter(|r| !Self::zero_width_only(r))
+                .collect();
+            if text.is_empty() { all } else { text }
+        };
         // An emoji run sizes no line where a text run does (#363): Word's
         // line stays the text's, whatever the emoji font's tables say. A
         // line of emoji alone keeps the emoji's.

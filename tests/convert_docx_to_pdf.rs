@@ -52980,3 +52980,68 @@ fn a_table_row_that_ends_a_page_keeps_the_room_of_its_closing_rule() {
         "the row is cut: its last line goes to page 2"
     );
 }
+
+/// A run that holds only a zero-width format character sizes no line:
+/// Word gives the line that holds other text its own height (#391's
+/// panel: a ZWNJ ending an 11pt line under 1.5 spacing made our line
+/// 13.5pt tall, and every later line on the page drifted down).
+#[test]
+fn a_zero_width_non_joiner_does_not_grow_the_line_that_holds_text() {
+    let ppr = "<w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"360\" \
+               w:lineRule=\"auto\"/></w:pPr>";
+    let first = "<w:r><w:rPr><w:sz w:val=\"22\"/></w:rPr><w:t>First</w:t></w:r>";
+    let second = "<w:r><w:rPr><w:sz w:val=\"22\"/></w:rPr><w:t>Second</w:t></w:r>";
+    let zwnj = "<w:r><w:rPr><w:sz w:val=\"27\"/></w:rPr><w:t>&#x200C;</w:t></w:r>";
+    let doc = |head: &str| format!("<w:p>{ppr}{head}</w:p><w:p>{ppr}{second}</w:p>");
+    let with = docx_to_pdf(&minimal_docx_body(&doc(&format!("{first}{zwnj}"))))
+        .expect("the paragraph that ends in a ZWNJ");
+    let without = docx_to_pdf(&minimal_docx_body(&doc(first))).expect("the plain paragraph");
+    let y_with = pdf_glyph_text_xy(&with, "Second")
+        .expect("second paragraph")
+        .1;
+    let y_without = pdf_glyph_text_xy(&without, "Second")
+        .expect("second paragraph")
+        .1;
+    assert!(
+        (y_with - y_without).abs() < 0.1,
+        "a ZWNJ that ends a line of text does not move the next line: \
+         with={y_with} without={y_without}"
+    );
+    // The ZWNJ's own ascent does not raise the line either: the text
+    // sits on the same baseline as it does without the run.
+    let first_with = pdf_glyph_text_xy(&with, "First")
+        .expect("first paragraph")
+        .1;
+    let first_without = pdf_glyph_text_xy(&without, "First")
+        .expect("first paragraph")
+        .1;
+    assert!(
+        (first_with - first_without).abs() < 0.1,
+        "a ZWNJ that ends a line of text does not raise it: \
+         with={first_with} without={first_without}"
+    );
+}
+
+/// A line that holds nothing but a zero-width character keeps the height
+/// the run's own size gives it (#391).
+#[test]
+fn a_line_of_only_a_zero_width_non_joiner_keeps_its_own_height() {
+    let ppr = "<w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"360\" \
+               w:lineRule=\"auto\"/></w:pPr>";
+    let second = "<w:r><w:rPr><w:sz w:val=\"22\"/></w:rPr><w:t>Second</w:t></w:r>";
+    let zwnj =
+        |sz: &str| format!("<w:r><w:rPr><w:sz w:val=\"{sz}\"/></w:rPr><w:t>&#x200C;</w:t></w:r>");
+    let doc = |sz: &str| format!("<w:p>{ppr}{}</w:p><w:p>{ppr}{second}</w:p>", zwnj(sz));
+    let tall = docx_to_pdf(&minimal_docx_body(&doc("27"))).expect("the 13.5pt ZWNJ line");
+    let short = docx_to_pdf(&minimal_docx_body(&doc("22"))).expect("the 11pt ZWNJ line");
+    let y_tall = pdf_glyph_text_xy(&tall, "Second")
+        .expect("second paragraph")
+        .1;
+    let y_short = pdf_glyph_text_xy(&short, "Second")
+        .expect("second paragraph")
+        .1;
+    assert!(
+        y_tall < y_short - 1.0,
+        "a line of only a ZWNJ keeps its own height: tall={y_tall} short={y_short}"
+    );
+}

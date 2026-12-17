@@ -1464,6 +1464,12 @@ pub(super) fn takes_script_fallback(c: char) -> bool {
     is_rtl_char(c) || takes_cjk_fallback(c) || is_thai(c) || is_devanagari(c)
 }
 
+/// The zero-width format characters: they join, break or hide a word
+/// without painting a mark of their own (#391).
+pub(super) fn is_zero_width_char(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
+}
+
 /// Hebrew, Arabic, Syriac, Thaana, NKo and their presentation forms.
 pub(super) fn is_rtl_char(c: char) -> bool {
     matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}')
