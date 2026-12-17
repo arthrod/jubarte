@@ -1034,6 +1034,21 @@ fn rules_cover(boxes: &[(f32, f32, f32, f32)], from: f32, to: f32) -> bool {
     })
 }
 
+/// The thin rules of a PDF, one entry per row (a line): the row's y and
+/// its merged end. A justified line's underline is painted one piece at
+/// a time (#434); a change bar is not a rule.
+fn rule_rows(boxes: &[(f32, f32, f32, f32)]) -> Vec<(f32, f32)> {
+    let mut rows: Vec<(f32, f32)> = Vec::new();
+    for b in boxes.iter().filter(|b| b.3 < 2.0) {
+        match rows.iter_mut().find(|r| (r.0 - b.1).abs() < 0.1) {
+            Some(r) => r.1 = r.1.max(b.0 + b.2),
+            None => rows.push((b.1, b.0 + b.2)),
+        }
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows
+}
+
 const BLACK: &str = "0.000 0.000 0.000";
 
 /// The fill of the glyph right before `needle` (its list label's last
@@ -1243,6 +1258,147 @@ fn a_tabs_gap_carries_its_runs_underline_and_revision() {
     );
 }
 
+#[test]
+fn a_line_ends_its_underline_and_strike_at_its_last_ink() {
+    // Word 16 probes p1, p3, p4 and p7 (2026-12-11): Word ends a line's
+    // underline and strike at the line's last ink. The padding before the
+    // paragraph mark is not decorated: an inserted "fresh" + 12 spaces
+    // underlines to 96.00 (the last glyph), a struck "gone" + 12 spaces to
+    // 95.28, and padding held in a run of its own stops at 99.36 too. We
+    // decorated the padding: 131.99, 131.33 and 135.32.
+    let date = "w:date=\"2026-12-11T12:25:00Z\"";
+    let pad = "            ";
+    let body = format!(
+        "<w:p><w:ins w:id=\"1\" w:author=\"ins\" {date}><w:r>\
+           <w:t xml:space=\"preserve\">fresh{pad}</w:t></w:r></w:ins></w:p>\
+         <w:p><w:ins w:id=\"2\" w:author=\"ins\" {date}><w:r><w:t>fresh</w:t></w:r></w:ins></w:p>\
+         <w:p><w:del w:id=\"3\" w:author=\"del\" {date}><w:r>\
+           <w:delText xml:space=\"preserve\">gone{pad}</w:delText></w:r></w:del></w:p>\
+         <w:p><w:del w:id=\"4\" w:author=\"del\" {date}><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>\
+         <w:p><w:r><w:rPr><w:u w:val=\"single\"/></w:rPr>\
+           <w:t xml:space=\"preserve\">under{pad}</w:t></w:r></w:p>\
+         <w:p><w:r><w:rPr><w:u w:val=\"single\"/></w:rPr><w:t>under</w:t></w:r></w:p>\
+         <w:p><w:r><w:rPr><w:u w:val=\"single\"/></w:rPr><w:t>under</w:t></w:r>\
+           <w:r><w:rPr><w:u w:val=\"single\"/></w:rPr>\
+           <w:t xml:space=\"preserve\">{pad}</w:t></w:r></w:p>{LETTER_SECT}"
+    );
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert padded lines");
+    let streams = pdf_content_streams(&pdf).concat();
+    let inserted = rule_rows(&pdf_fill_boxes_in(&streams, 0.820, 0.204, 0.220));
+    let deleted = rule_rows(&pdf_fill_boxes_in(&streams, 0.000, 0.471, 0.831));
+    let underlined = rule_rows(&pdf_fill_boxes_in(&streams, 0.0, 0.0, 0.0));
+    assert_eq!(inserted.len(), 2, "the two inserted lines: {inserted:?}");
+    assert_eq!(deleted.len(), 2, "the two deleted lines: {deleted:?}");
+    assert_eq!(
+        underlined.len(),
+        3,
+        "the three underlined lines: {underlined:?}"
+    );
+    assert!(
+        (inserted[0].1 - inserted[1].1).abs() < 0.5,
+        "the insertion underline stops at the last glyph: {inserted:?}"
+    );
+    assert!(
+        (deleted[0].1 - deleted[1].1).abs() < 0.5,
+        "the deletion strike stops at the last glyph: {deleted:?}"
+    );
+    for row in &underlined {
+        assert!(
+            (row.1 - underlined[0].1).abs() < 0.5,
+            "the underline stops at the last glyph, padding run or not: {underlined:?}"
+        );
+    }
+}
+
+#[test]
+fn a_wrapped_inserted_paragraph_underlines_to_each_line_s_last_ink() {
+    // Word 16 probe p5 (2026-12-11): a justified inserted paragraph wraps
+    // at its spaces, and each line's underline ends at the line's last
+    // glyph: the right margin (72.00..540.00). We ran one space-width past
+    // it, to 543.00.
+    let date = "w:author=\"ins\" w:date=\"2026-12-11T12:25:00Z\"";
+    let words = "Alpha bravo charlie delta echo foxtrot golf hotel india juliett kilo lima \
+                 mike november oscar papa quebec romeo sierra tango uniform victor whiskey \
+                 xray yankee zulu alpha bravo charlie delta echo foxtrot golf hotel india \
+                 juliett kilo lima mike november oscar papa quebec romeo sierra tango \
+                 uniform victor whiskey xray yankee zulu alpha bravo charlie delta echo \
+                 foxtrot golf hotel india juliett kilo lima mike november oscar papa \
+                 quebec romeo sierra tango uniform victor whiskey xray yankee zulu";
+    let body = format!(
+        "<w:p><w:pPr><w:jc w:val=\"both\"/></w:pPr>\
+         <w:ins w:id=\"1\" {date}><w:r><w:t>{words}</w:t></w:r></w:ins></w:p>{LETTER_SECT}"
+    );
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert wrapped insertion");
+    let streams = pdf_content_streams(&pdf).concat();
+    let rows = rule_rows(&pdf_fill_boxes_in(&streams, 0.820, 0.204, 0.220));
+    assert!(rows.len() >= 3, "the paragraph wraps into lines: {rows:?}");
+    for &(_, end) in &rows {
+        assert!(
+            end <= 540.5,
+            "a line's underline stops at its last ink, not past the margin: {rows:?}"
+        );
+    }
+    let at_margin = rows
+        .iter()
+        .filter(|&&(_, end)| (end - 540.0).abs() < 1.0)
+        .count();
+    assert!(
+        at_margin >= 2,
+        "each justified line's underline reaches the margin: {rows:?}"
+    );
+}
+
+#[test]
+fn the_whitespace_before_a_following_inked_run_stays_decorated() {
+    // Word 16 probe p2 (2026-12-11): an inserted "fresh" + 12 spaces
+    // followed by a plain "tail" underlines through the padding, to the
+    // start of "tail" (132.00): the whitespace does not end the line, so
+    // it keeps its mark.
+    let date = "w:author=\"ins\" w:date=\"2026-12-11T12:25:00Z\"";
+    let body = format!(
+        "<w:p><w:ins w:id=\"1\" {date}><w:r>\
+           <w:t xml:space=\"preserve\">fresh            </w:t></w:r></w:ins>\
+         <w:r><w:t>tail</w:t></w:r></w:p>{LETTER_SECT}"
+    );
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert padded insertion");
+    let streams = pdf_content_streams(&pdf).concat();
+    let rows = rule_rows(&pdf_fill_boxes_in(&streams, 0.820, 0.204, 0.220));
+    assert_eq!(rows.len(), 1, "one insertion underline: {rows:?}");
+    let (tail_x, _) = pdf_literal_td_xy(&pdf, "tail").expect("tail painted");
+    assert!(
+        (rows[0].1 - tail_x).abs() < 1.0,
+        "the underline runs through the padding to the tail: {rows:?} tail at {tail_x}"
+    );
+}
+
+#[test]
+fn ul_trail_space_keeps_the_trailing_whitespace_decorated() {
+    // Word 16 probe p6 (2026-12-11): `w:compat/w:ulTrailSpace` keeps the
+    // padding decorated: the inserted "fresh" + 12 spaces underlines the
+    // whole pad (to 132.00), where the same line without the setting
+    // underlines to the last glyph (96.00).
+    let date = "w:author=\"ins\" w:date=\"2026-12-11T12:25:00Z\"";
+    let pad = "            ";
+    let body = format!(
+        "<w:p><w:ins w:id=\"1\" {date}><w:r>\
+           <w:t xml:space=\"preserve\">fresh{pad}</w:t></w:r></w:ins></w:p>\
+         <w:p><w:ins w:id=\"2\" {date}><w:r><w:t>fresh</w:t></w:r></w:ins></w:p>{LETTER_SECT}"
+    );
+    let docx = minimal_docx_with_settings(&body, "<w:compat><w:ulTrailSpace/></w:compat>");
+    let pdf = docx_to_pdf(&docx).expect("convert with ulTrailSpace");
+    let streams = pdf_content_streams(&pdf).concat();
+    let rows = rule_rows(&pdf_fill_boxes_in(&streams, 0.820, 0.204, 0.220));
+    assert_eq!(rows.len(), 2, "the two inserted lines: {rows:?}");
+    let (padded, plain) = if rows[0].1 > rows[1].1 {
+        (rows[0], rows[1])
+    } else {
+        (rows[1], rows[0])
+    };
+    assert!(
+        padded.1 - plain.1 > 10.0,
+        "the padding keeps its mark with ulTrailSpace: {rows:?}"
+    );
+}
 #[test]
 fn a_list_label_takes_its_marks_character_style() {
     // tb27bda (Word 16 probe rsty0930): the paragraph mark's rPr names a
@@ -36580,11 +36736,13 @@ fn official_file_176_ins_is_word_red_not_soffice_gold() {
 }
 
 #[test]
-fn ins_xml_space_padding_explodes_underline() {
+fn ins_xml_space_padding_does_not_widen_the_underline() {
     // sample/eigenpal: w:ins keeps generator `xml:space` pad
     // (`This library skips it           `). Soffice explodes the
-    // underline across that pad; collapsing it to one word-gap
-    // shortens the mark and shifts wrap on the 8-stem cluster.
+    // underline across that pad; Word does not: it ends a line's mark
+    // at the line's last ink (Word 16 probe p1, 2026-12-11: the
+    // underline of "fresh" + 12 spaces runs 72.00..96.00, the last
+    // glyph, not to 132.00). #434.
     let padded = format!(
         "<w:p><w:ins w:id=\"1\" w:author=\"a\">\
            <w:r><w:t xml:space=\"preserve\">fresh{}</w:t></w:r>\
@@ -36601,8 +36759,8 @@ fn ins_xml_space_padding_explodes_underline() {
     let smax = slim.iter().copied().fold(0.0_f32, f32::max);
     assert!(smax > 10.0, "tight ins must still underline; slim={slim:?}");
     assert!(
-        wmax > smax + 20.0,
-        "ins xml:space pad must explode the underline ({wmax} vs tight {smax}); wide={wide:?}"
+        (wmax - smax).abs() < 0.5,
+        "the ins xml:space pad must not widen the underline ({wmax} vs tight {smax}); wide={wide:?}"
     );
 }
 
