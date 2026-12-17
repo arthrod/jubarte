@@ -53647,3 +53647,124 @@ fn a_keep_next_chain_that_fits_keeps_its_first_heading_in_place() {
         "both headings share the first page"
     );
 }
+/// The y of every text line the PDF draws, from its Td operators (top
+/// down, like the page). The CJK and Latin lines of a paragraph.
+fn text_line_ys(pdf: &[u8]) -> Vec<f32> {
+    let mut ys: Vec<f32> = pdf_content_streams(pdf)
+        .iter()
+        .flat_map(|st| st.lines().map(str::to_owned).collect::<Vec<_>>())
+        .filter(|l| l.contains(" Tj") || l.contains(" TJ"))
+        .filter_map(|l| {
+            let head = &l[..l.find(" Td ")?];
+            head.split_whitespace().rev().next()?.parse::<f32>().ok()
+        })
+        .collect();
+    ys.sort_by(|a, b| b.total_cmp(a));
+    ys.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    ys
+}
+/// A Chinese paragraph in a font with no CJK glyphs steps its lines as
+/// Word steps them (#407).
+#[test]
+fn a_cjk_paragraph_in_a_latin_font_steps_its_lines_as_word_does() {
+    // Word 16 probes (2026-12-11), compat 12, A4, Calibri 12pt with
+    // w:eastAsia="Calibri" in docDefaults: the Chinese lines stand 24.0pt
+    // apart and the first holds 37 characters (37 x 12pt = 444pt on the
+    // 451.3pt column), while the Latin lines keep their 17.0pt pitch.
+    // The CJK text paints in Word's East Asian fallback cascade, and the
+    // line takes the tallest face of it: Microsoft JhengHei's 1.3 x hhea
+    // (20.75pt), which holds the characters MS Mincho (15.6pt) lacks.
+    if !word_dfonts_available() {
+        eprintln!("skip: Word DFonts absent; the CJK fallback faces live there");
+        return;
+    }
+    let styles = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:eastAsia=\"Calibri\" w:cs=\"Calibri\"/><w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/><w:lang w:val=\"en-US\"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>";
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    let sect = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let cjk = "作为一篇科学论文，该文章并没有明显的偏见或宣传内容。然而，它可能存在一些片面报道和缺失的考虑点。";
+    let body =
+        format!("<w:p><w:r><w:rPr/><w:t xml:space=\"preserve\">{cjk}{cjk}</w:t></w:r></w:p>{sect}");
+    let pdf = docx_to_pdf(&docx_with_settings_and_styles(&body, settings, styles))
+        .expect("convert a CJK paragraph in a Latin font");
+    /// The number of characters each text line of the PDF draws, top down.
+    fn text_line_chars(pdf: &[u8]) -> Vec<usize> {
+        let mut rows: Vec<(f32, usize)> = Vec::new();
+        for st in pdf_content_streams(pdf) {
+            for l in st.lines() {
+                if !l.contains(" Tj") {
+                    continue;
+                }
+                let Some(td) = l.find(" Td ") else { continue };
+                let Some(y) = l[..td]
+                    .split_whitespace()
+                    .rev()
+                    .next()
+                    .and_then(|v| v.parse::<f32>().ok())
+                else {
+                    continue;
+                };
+                let n = match (l.find('<'), l.find('>')) {
+                    (Some(a), Some(b)) if b > a => (b - a - 1) / 4,
+                    _ => 0,
+                };
+                rows.push((y, n));
+            }
+        }
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mut out: Vec<(f32, usize)> = Vec::new();
+        for (y, n) in rows {
+            match out.last_mut() {
+                Some(last) if (last.0 - y).abs() < 0.5 => last.1 += n,
+                _ => out.push((y, n)),
+            }
+        }
+        out.into_iter().map(|(_, n)| n).collect()
+    }
+    let ys = text_line_ys(&pdf);
+    assert!(
+        ys.len() >= 3,
+        "the CJK paragraph wraps onto three lines: ys={ys:?}"
+    );
+    let chars = text_line_chars(&pdf);
+    assert_eq!(
+        chars[0], 37,
+        "the first CJK line holds 37 characters, as Word breaks it: chars={chars:?}"
+    );
+    for [first, second] in ys.array_windows() {
+        let step = first - second;
+        assert!(
+            (step - 24.0).abs() <= 0.3,
+            "the CJK lines step 24.0pt, as Word steps them; step={step} ys={ys:?}"
+        );
+    }
+}
+
+/// A Latin Calibri paragraph keeps the pitch it has always had (#407).
+#[test]
+fn a_latin_calibri_paragraph_keeps_its_line_pitch() {
+    // The guard for the CJK fallback pitch (#407): a Latin paragraph in
+    // the same font steps 16.9pt, whatever the East Asian fallback faces
+    // do to the Chinese lines beside it.
+    if !word_dfonts_available() {
+        eprintln!("skip: Word DFonts absent; the CJK fallback faces live there");
+        return;
+    }
+    let styles = "<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii=\"Calibri\" w:hAnsi=\"Calibri\" w:eastAsia=\"Calibri\" w:cs=\"Calibri\"/><w:sz w:val=\"24\"/><w:szCs w:val=\"24\"/><w:lang w:val=\"en-US\"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/></w:style>";
+    let settings = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"12\"/></w:compat>";
+    let sect = "<w:sectPr><w:pgSz w:w=\"11906\" w:h=\"16838\"/><w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" w:header=\"720\" w:footer=\"720\" w:gutter=\"0\"/></w:sectPr>";
+    let latin = "Ultrasound waves can be used for both diagnostic and therapeutic procedures, but their precision is limited by the diffraction limit of the aperture.";
+    let body = format!(
+        "<w:p><w:r><w:rPr/><w:t xml:space=\"preserve\">{latin} {latin}</w:t></w:r></w:p>{sect}"
+    );
+    let pdf = docx_to_pdf(&docx_with_settings_and_styles(&body, settings, styles))
+        .expect("convert a Latin paragraph");
+    let ys = text_line_ys(&pdf);
+    assert!(ys.len() >= 2, "the Latin paragraph wraps: ys={ys:?}");
+    for [first, second] in ys.array_windows() {
+        let step = first - second;
+        assert!(
+            (step - 16.9).abs() <= 0.3,
+            "the Latin lines keep their 16.9pt pitch; step={step} ys={ys:?}"
+        );
+    }
+}
