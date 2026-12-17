@@ -52468,6 +52468,378 @@ fn a_header_styleref_shows_the_styled_text_of_its_own_page() {
     }
 }
 
+/// The `STYLEREF` field of the probes below, as 39d62be386's header7 and
+/// header8 hold it: `begin`, the instruction, `end`, and no `separate`,
+/// so the field carries no cached result. `rpr` is the field code's own
+/// run formatting: Word paints the result it computes with it.
+fn probe_styleref_field(instr: &str, rpr: &str, cached: Option<&str>) -> String {
+    let mut field = format!(
+        "<w:r>{rpr}<w:fldChar w:fldCharType=\"begin\"/></w:r>\
+         <w:r>{rpr}<w:instrText xml:space=\"preserve\"> {instr} </w:instrText></w:r>"
+    );
+    if let Some(cached) = cached {
+        field.push_str(&format!(
+            "<w:r>{rpr}<w:fldChar w:fldCharType=\"separate\"/></w:r>\
+             <w:r>{rpr}<w:t>{cached}</w:t></w:r>"
+        ));
+    }
+    field.push_str(&format!(
+        "<w:r>{rpr}<w:fldChar w:fldCharType=\"end\"/></w:r>"
+    ));
+    field
+}
+
+/// The styles of the `STYLEREF` probes: a character style `CharPartNo`
+/// and a `Header` paragraph style, over the package's own defaults.
+fn probe_styleref_styles() -> String {
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:styles xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+         {DEFAULT_DOC_DEFAULTS}\
+         <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\">\
+         <w:name w:val=\"Normal\"/></w:style>\
+         <w:style w:type=\"character\" w:styleId=\"CharPartNo\">\
+         <w:name w:val=\"CharPartNo\"/></w:style>\
+         <w:style w:type=\"paragraph\" w:styleId=\"Header\"><w:name w:val=\"header\"/></w:style>\
+         </w:styles>"
+    )
+}
+
+/// A two-page document whose default header holds `header`: page one
+/// before any styled text, page two opening with one.
+fn probe_styleref_docx(header: &str, page_two: &str) -> Vec<u8> {
+    let body = format!(
+        "<w:p><w:r><w:t>PageOne</w:t></w:r></w:p>\
+         <w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\
+         <w:p>{page_two}</w:p>\
+         <w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdH1\"/>\
+           <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+             w:header=\"720\" w:footer=\"720\"/></w:sectPr>"
+    );
+    let header = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+         <w:p><w:pPr><w:pStyle w:val=\"Header\"/></w:pPr>\
+         <w:r><w:t>H[</w:t></w:r>{header}<w:r><w:t>]H</w:t></w:r></w:p></w:hdr>"
+    );
+    hf_docx(
+        &body,
+        &[
+            ("rIdH1", "header", "header1.xml"),
+            ("rIdS", "styles", "styles.xml"),
+        ],
+        &[
+            ("word/header1.xml", header),
+            ("word/styles.xml", probe_styleref_styles()),
+        ],
+    )
+}
+
+/// The face each glyph of the content stream is painted with, in order.
+fn pdf_glyph_faces(pdf: &[u8]) -> Vec<(String, char)> {
+    let mut out: Vec<(String, char)> = Vec::new();
+    for stream in pdf_content_streams(pdf) {
+        for line in stream.lines() {
+            let Some(lit_at) = line.find('(') else {
+                continue;
+            };
+            let (head, lit) = line.split_at(lit_at);
+            let Some((text, _)) = lit.split_once(") Tj") else {
+                continue;
+            };
+            let toks: Vec<&str> = head.split_whitespace().collect();
+            let mut face = String::new();
+            for (i, tok) in toks.iter().enumerate() {
+                if *tok == "Tf" && i >= 2 {
+                    face = toks[i - 2].trim_start_matches('/').to_string();
+                }
+            }
+            for ch in text.chars() {
+                out.push((face.clone(), ch));
+            }
+        }
+    }
+    out
+}
+
+/// The pages' text, one string per page.
+fn probe_page_texts(pdf: &[u8]) -> Vec<String> {
+    pdf_content_streams(pdf)
+        .iter()
+        .map(|s| pdf_winansi_text(s.as_bytes()))
+        .collect()
+}
+
+#[test]
+fn a_header_styleref_with_no_cached_result_shows_the_styled_text_of_its_page() {
+    // Word 16 probe sref_p2 (2026-12-11): a header STYLEREF written with
+    // no cached result (begin, instrText, end) is computed by Word from the
+    // body text in that style: the first text in the style on the page,
+    // else the last before it, else the first after it (sref_p1's rule).
+    // The result takes the field code's formatting, bold here. 39d62be386's
+    // header7 holds such a field, and Word prints "Part II" on its pages.
+    let field = probe_styleref_field("styleref CharPartNo", "<w:rPr><w:b/></w:rPr>", None);
+    let docx = probe_styleref_docx(
+        &field,
+        "<w:r><w:rPr><w:rStyle w:val=\"CharPartNo\"/></w:rPr><w:t>Part II</w:t></w:r>\
+         <w:r><w:t xml:space=\"preserve\"> body</w:t></w:r>",
+    );
+    let pdf = docx_to_pdf(&docx).expect("convert");
+    let pages = probe_page_texts(&pdf);
+    assert_eq!(pages.len(), 2, "two pages: {pages:?}");
+    for (i, page) in pages.iter().enumerate() {
+        assert!(
+            page.contains("H[Part II]H"),
+            "page {i}: the header shows the styled text; {page:?}"
+        );
+    }
+    // The result is bold: the field code's own formatting.
+    let faces = pdf_glyph_faces(&pdf);
+    let painted: String = faces.iter().map(|(_, ch)| *ch).collect();
+    let at = painted.find("Part II").expect("the result is painted");
+    assert!(
+        faces[at].0.to_lowercase().contains("bold"),
+        "the computed result is painted bold: {:?}",
+        faces[at].0
+    );
+    // It stands where the field stands: the cached field's result sits at
+    // the same place (515f's running head, and sref_p1's rule).
+    let cached = probe_styleref_docx(
+        &probe_styleref_field(
+            "styleref CharPartNo",
+            "<w:rPr><w:b/></w:rPr>",
+            Some("CACHED"),
+        ),
+        "<w:r><w:rPr><w:rStyle w:val=\"CharPartNo\"/></w:rPr><w:t>Part II</w:t></w:r>\
+         <w:r><w:t xml:space=\"preserve\"> body</w:t></w:r>",
+    );
+    let with_cached = docx_to_pdf(&cached).expect("convert");
+    for pdf in [&pdf, &with_cached] {
+        let at = pdf_glyph_text_xy(pdf, "Part II").expect("the result is painted");
+        let head = pdf_glyph_text_xy(pdf, "H[").expect("the header's head is painted");
+        assert!(
+            (at.0 - head.0 - 10.0).abs() < 1.0,
+            "the result follows the header's head: {at:?} vs {head:?}"
+        );
+    }
+    // A cached result keeps working as it did: the field shows the styled
+    // text of its own page, not its cached text.
+    let pages = probe_page_texts(&with_cached);
+    for (i, page) in pages.iter().enumerate() {
+        assert!(
+            page.contains("H[Part II]H") && !page.contains("CACHED"),
+            "page {i}: the cached field shows the styled text; {page:?}"
+        );
+    }
+}
+
+#[test]
+fn a_header_styleref_with_no_cached_result_joins_the_runs_of_its_style() {
+    // The same field, when the styled text on the page is split over two
+    // adjacent runs in that style with a bookmarkEnd between them (Word
+    // probe sref_p2): Word shows the whole text of the style.
+    let field = probe_styleref_field("styleref CharPartNo", "<w:rPr><w:b/></w:rPr>", None);
+    let docx = probe_styleref_docx(
+        &field,
+        "<w:bookmarkStart w:id=\"1\" w:name=\"bm1\"/>\
+         <w:r><w:rPr><w:rStyle w:val=\"CharPartNo\"/></w:rPr><w:t>General regulations</w:t></w:r>\
+         <w:bookmarkEnd w:id=\"1\"/>\
+         <w:r><w:rPr><w:rStyle w:val=\"CharPartNo\"/></w:rPr>\
+         <w:t xml:space=\"preserve\"> for construction camps</w:t></w:r>",
+    );
+    let pdf = docx_to_pdf(&docx).expect("convert");
+    let pages = probe_page_texts(&pdf);
+    assert_eq!(pages.len(), 2, "two pages: {pages:?}");
+    for (i, page) in pages.iter().enumerate() {
+        assert!(
+            page.contains("H[General regulations for construction camps]H"),
+            "page {i}: the header shows the whole styled text; {page:?}"
+        );
+    }
+}
+
+#[test]
+fn a_header_fldsimple_styleref_with_no_cached_result_shows_the_styled_text() {
+    // The same field written as a fldSimple with no child run (Word probe
+    // sref_p2): Word computes it too, in the paragraph's own formatting.
+    let header = "<w:fldSimple w:instr=\" styleref CharPartNo \"></w:fldSimple>";
+    let docx = probe_styleref_docx(
+        header,
+        "<w:r><w:rPr><w:rStyle w:val=\"CharPartNo\"/></w:rPr><w:t>Part II</w:t></w:r>\
+         <w:r><w:t xml:space=\"preserve\"> body</w:t></w:r>",
+    );
+    let pdf = docx_to_pdf(&docx).expect("convert");
+    let pages = probe_page_texts(&pdf);
+    assert_eq!(pages.len(), 2, "two pages: {pages:?}");
+    for (i, page) in pages.iter().enumerate() {
+        assert!(
+            page.contains("H[Part II]H"),
+            "page {i}: the header shows the styled text; {page:?}"
+        );
+    }
+    // The paragraph's own formatting: the fldSimple carries none.
+    let faces = pdf_glyph_faces(&pdf);
+    let painted: String = faces.iter().map(|(_, ch)| *ch).collect();
+    let at = painted.find("Part II").expect("the result is painted");
+    assert!(
+        !faces[at].0.to_lowercase().contains("bold"),
+        "the computed result is not bold: {:?}",
+        faces[at].0
+    );
+}
+
+#[test]
+fn a_header_field_that_is_not_a_styleref_shows_no_result() {
+    // A header field that is not a STYLEREF and has no cached result
+    // emits nothing: it is not one of the fields Word fills in.
+    let field = probe_styleref_field("REF nosuchbm", "", None);
+    let docx = probe_styleref_docx(
+        &field,
+        "<w:r><w:rPr><w:rStyle w:val=\"CharPartNo\"/></w:rPr><w:t>Part II</w:t></w:r>\
+         <w:r><w:t xml:space=\"preserve\"> body</w:t></w:r>",
+    );
+    let pdf = docx_to_pdf(&docx).expect("convert");
+    let pages = probe_page_texts(&pdf);
+    assert_eq!(pages.len(), 2, "two pages: {pages:?}");
+    for (i, page) in pages.iter().enumerate() {
+        assert!(
+            page.contains("H[]H"),
+            "page {i}: the field shows no result; {page:?}"
+        );
+    }
+}
+
+/// The same probe, with the header's field inside a table cell: a header
+/// table paints its cells like a body table's (39d62be386's header7 holds
+/// such a field in a cell).
+fn probe_styleref_table_docx(field: &str, page_two: &str) -> Vec<u8> {
+    let body = format!(
+        "<w:p><w:r><w:t>PageOne</w:t></w:r></w:p>\
+         <w:p><w:r><w:br w:type=\"page\"/></w:r></w:p>\
+         <w:p>{page_two}</w:p>\
+         <w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdH1\"/>\
+           <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+             w:header=\"720\" w:footer=\"720\"/></w:sectPr>"
+    );
+    let header = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+         <w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+         <w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"dxa\"/>\
+         <w:tblLayout w:type=\"fixed\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"2000\"/><w:gridCol w:w=\"3000\"/></w:tblGrid>\
+         <w:tr>\
+         <w:tc><w:tcPr><w:tcW w:w=\"2000\" w:type=\"dxa\"/></w:tcPr>\
+         <w:p><w:pPr><w:pStyle w:val=\"Header\"/></w:pPr>{field}</w:p></w:tc>\
+         <w:tc><w:tcPr><w:tcW w:w=\"3000\" w:type=\"dxa\"/></w:tcPr>\
+         <w:p><w:pPr><w:pStyle w:val=\"Header\"/></w:pPr>\
+         <w:r><w:t>Tail</w:t></w:r></w:p></w:tc>\
+         </w:tr></w:tbl></w:hdr>"
+    );
+    hf_docx(
+        &body,
+        &[
+            ("rIdH1", "header", "header1.xml"),
+            ("rIdS", "styles", "styles.xml"),
+        ],
+        &[
+            ("word/header1.xml", header),
+            ("word/styles.xml", probe_styleref_styles()),
+        ],
+    )
+}
+
+/// Where each occurrence of `needle` is painted, with the face that
+/// paints it: (face, x, y).
+fn pdf_glyph_face_xy(pdf: &[u8], needle: &str) -> Vec<(String, f32, f32)> {
+    let mut text = String::new();
+    let mut at: Vec<(String, f32, f32)> = Vec::new();
+    for stream in pdf_content_streams(pdf) {
+        for line in stream.lines() {
+            if !line.contains(") Tj") {
+                continue;
+            }
+            // The face the glyphs of the line are painted with.
+            let toks: Vec<&str> = line.split_whitespace().collect();
+            let mut face = String::new();
+            for (i, tok) in toks.iter().enumerate() {
+                if *tok == "Tf" && i >= 2 {
+                    face = toks[i - 2].trim_start_matches('/').to_string();
+                }
+            }
+            // Where the line stands: `x y cm` places a snapped glyph,
+            // `x y Td` an unsnapped one.
+            let key = if line.contains(" cm ") { " cm " } else { " Td" };
+            let Some(end) = line.find(key) else {
+                continue;
+            };
+            let mut nums = line[..end].split_whitespace().rev();
+            let y = nums
+                .next()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(0.0);
+            let x = nums
+                .next()
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(0.0);
+            let Some(open) = line.find('(') else {
+                continue;
+            };
+            let Some(close) = line.rfind(") Tj") else {
+                continue;
+            };
+            for ch in line[open + 1..close]
+                .replace("\\(", "(")
+                .replace("\\)", ")")
+                .chars()
+            {
+                text.push(ch);
+                at.push((face.clone(), x, y));
+            }
+        }
+    }
+    text.match_indices(needle)
+        .filter_map(|(byte, _)| at.get(text[..byte].chars().count()).cloned())
+        .collect()
+}
+
+#[test]
+fn a_header_table_cell_styleref_with_no_cached_result_shows_the_styled_text() {
+    // The same field, in a header table's cell (39d62be386's header7 holds
+    // one): Word computes it too, and paints the result in the field
+    // code's own face, bold here.
+    let field = probe_styleref_field("styleref CharPartNo", "<w:rPr><w:b/></w:rPr>", None);
+    let docx = probe_styleref_table_docx(
+        &field,
+        "<w:r><w:rPr><w:rStyle w:val=\"CharPartNo\"/></w:rPr><w:t>Part II</w:t></w:r>\
+         <w:r><w:t xml:space=\"preserve\"> body</w:t></w:r>",
+    );
+    let pdf = docx_to_pdf(&docx).expect("convert");
+    let pages = probe_page_texts(&pdf);
+    assert_eq!(pages.len(), 2, "two pages: {pages:?}");
+    // The header table paints: its second cell holds plain text.
+    for (i, page) in pages.iter().enumerate() {
+        assert!(
+            page.contains("Tail"),
+            "page {i}: the header table paints its cells; {page:?}"
+        );
+    }
+    // The field's cell shows the styled text of the page, in the field
+    // code's face. The header stands above the body, so the highest
+    // occurrence is the header's (the body's copy is the style's own).
+    let hits = pdf_glyph_face_xy(&pdf, "Part II");
+    let (face, _x, _y) = hits
+        .iter()
+        .max_by(|a, b| a.2.partial_cmp(&b.2).unwrap_or(std::cmp::Ordering::Equal))
+        .cloned()
+        .unwrap_or_else(|| panic!("the styled text is painted nowhere: {hits:?}"));
+    assert!(
+        face.to_lowercase().contains("bold"),
+        "the header shows the styled text in the field code's face: {face:?} in {hits:?}"
+    );
+}
+
 #[test]
 fn a_row_inside_a_content_control_is_painted() {
     // Strict01's "MyTable" repeating section (corpus 527ec4ed07, with its

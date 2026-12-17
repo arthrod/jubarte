@@ -135,9 +135,11 @@ pub(super) fn collect_hf_runs(
         }
         // Framed runs waiting for a line float on an empty paragraph's too.
         if !framed.is_empty()
-            && line
-                .iter()
-                .all(|r| r.text.trim().is_empty() && matches!(r.field, FieldKind::None))
+            && line.iter().all(|r| {
+                r.text.trim().is_empty()
+                    && matches!(r.field, FieldKind::None)
+                    && r.styleref.is_none()
+            })
         {
             line = std::mem::take(&mut framed);
         }
@@ -145,10 +147,9 @@ pub(super) fn collect_hf_runs(
             + last
                 .as_deref()
                 .map_or(0.0, |l| hf_bottom_pad(l, Some(&pstyle)));
-        if line
-            .iter()
-            .all(|r| r.text.trim().is_empty() && matches!(r.field, FieldKind::None))
-        {
+        if line.iter().all(|r| {
+            r.text.trim().is_empty() && matches!(r.field, FieldKind::None) && r.styleref.is_none()
+        }) {
             if hf_para_is_bare_line(dom, node, para) {
                 let mut first = empty_break(para, &pstyle, &prun);
                 if !runs.is_empty()
@@ -815,7 +816,10 @@ fn hf_paragraph_lines(runs: &[TextRun]) -> Vec<(Vec<TextRun>, f32)> {
     // (00c975b8's uncached PAGE is the footer's only content).
     lines.retain(|(line, _)| {
         line.iter().any(|r| {
-            !r.text.trim().is_empty() || r.ends_line || !matches!(r.field, FieldKind::None)
+            !r.text.trim().is_empty()
+                || r.ends_line
+                || !matches!(r.field, FieldKind::None)
+                || r.styleref.is_some()
         })
     });
     lines
@@ -831,6 +835,9 @@ pub(super) struct FieldScan {
     instr: String,
     /// The field is a `STYLEREF` its page fills in (`patch_stylerefs`).
     styleref: Option<std::rc::Rc<StyleRef>>,
+    /// The runs the field had when it began: a field that produced no run
+    /// of its own carries no cached result.
+    start: usize,
 }
 
 /// A left-aligned `w:ptab`.
@@ -845,7 +852,7 @@ fn line_has_content(runs: &[TextRun]) -> bool {
         if let Some((_, tail)) = r.text.rsplit_once('\n') {
             return !tail.trim().is_empty();
         }
-        if !r.text.trim().is_empty() || r.field != FieldKind::None {
+        if !r.text.trim().is_empty() || r.field != FieldKind::None || r.styleref.is_some() {
             return true;
         }
     }
@@ -885,6 +892,7 @@ pub(super) fn collect_hf_rev(
         scan.result = true;
         scan.kind = numeric_field_kind(instr);
         scan.styleref = styleref_target(instr, Some(&sheet.by_id)).map(std::rc::Rc::new);
+        scan.start = runs.len();
         for idx in 0..dom.child_count(node) {
             collect_hf_rev(dom, dom.child_at(node, idx), base, sheet, scan, runs, mark);
         }
@@ -894,6 +902,14 @@ pub(super) fn collect_hf_rev(
         {
             let mut run = field_run(String::new(), base);
             run.field = kind;
+            runs.push(run);
+        } else if runs.len() == scan.start
+            && let Some(target) = scan.styleref.clone()
+        {
+            // A STYLEREF with no cached result: the page fills it in from
+            // the body text in that style (Word 16 probe sref_p2).
+            let mut run = field_run(String::new(), base);
+            run.styleref = Some(target);
             runs.push(run);
         }
         *scan = outer;
@@ -936,6 +952,7 @@ fn collect_hf_rev_runs(
         let raw = element_text(dom, node);
         scan.instr.push_str(&raw);
         scan.kind = numeric_field_kind(&scan.instr);
+        scan.styleref = styleref_target(&scan.instr, Some(&sheet.by_id)).map(std::rc::Rc::new);
         return;
     }
     if skip_non_text(dom, node) {
@@ -946,6 +963,7 @@ fn collect_hf_rev_runs(
             "begin" => {
                 *scan = FieldScan {
                     flow_pics: scan.flow_pics,
+                    start: runs.len(),
                     ..FieldScan::default()
                 };
             }
@@ -965,6 +983,16 @@ fn collect_hf_rev_runs(
                     runs.push(run);
                 } else if !scan.emitted && is_datetime_field(&scan.instr) {
                     runs.push(field_run(datetime_field_text(&scan.instr), base));
+                } else if !scan.emitted
+                    && runs.len() == scan.start
+                    && let Some(target) = scan.styleref.clone()
+                {
+                    // A STYLEREF with no cached result: the page fills it in
+                    // from the body text in that style (Word 16 probe
+                    // sref_p2, 2026-12-11).
+                    let mut run = field_run(String::new(), base);
+                    run.styleref = Some(target);
+                    runs.push(run);
                 }
                 *scan = FieldScan {
                     flow_pics: scan.flow_pics,

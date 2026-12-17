@@ -86,6 +86,9 @@ struct RunCollect<'a> {
     field_instr: String,
     field_result: bool,
     field_emitted: bool,
+    /// The formatting of the run that holds the field's own code: Word
+    /// paints a field's result in the field code's face.
+    field_base: Option<RunStyle>,
     /// A FORMDROPDOWN's chosen entry, painted by its instruction run.
     dropdown: Option<String>,
     /// Inside a FORMDROPDOWN: its result runs never paint.
@@ -147,6 +150,7 @@ pub(super) fn collect_runs_in(
         field_instr: String::new(),
         field_result: false,
         field_emitted: false,
+        field_base: None,
         dropdown: None,
         in_dropdown: false,
         math_vert: VertAlign::Baseline,
@@ -614,6 +618,16 @@ fn finish_field(ctx: &RunCollect<'_>, runs: &mut Vec<TextRun>) {
         run.ref_name = Some(name.clone());
         run.ref_copy_text = ref_copies_bookmark_text(&ctx.field_instr);
         runs.push(run);
+        return;
+    }
+    // A STYLEREF with no cached result: the page fills it in from the body
+    // text in that style (Word 16 probe sref_p2, 2026-12-11).
+    if let Some(target) = ctx.styleref.as_ref() {
+        // The result is painted in the field code's own face.
+        let style = ctx.field_base.as_ref().unwrap_or(ctx.base);
+        let mut run = field_run(String::new(), style);
+        run.styleref = Some(target.clone());
+        runs.push(run);
     }
 }
 
@@ -762,6 +776,7 @@ fn collect_runs_rec(
     if ctx.dom.name_is(node, &W::instr_text()) || ctx.dom.name_is(node, &W::del_instr_text()) {
         let raw = element_text(ctx.dom, node);
         ctx.field_instr.push_str(&raw);
+        ctx.styleref = styleref_target(&ctx.field_instr, ctx.styles).map(std::rc::Rc::new);
         if let Some(name) = pageref_bookmark(&ctx.field_instr) {
             ctx.pageref = Some(name);
         }
@@ -797,24 +812,7 @@ fn collect_runs_rec(
         return;
     }
     if ctx.dom.name_is(node, &W::r()) {
-        for idx in 0..ctx.dom.child_count(node) {
-            let child = ctx.dom.child_at(node, idx);
-            if ctx.dom.name_is(child, &W::comment_range_start())
-                || ctx.dom.name_is(child, &W::comment_range_end())
-                || ctx.dom.name_is(child, &W::comment_reference())
-                || ctx.dom.name_is(child, &W::fld_char())
-                || ctx.dom.name_is(child, &W::instr_text())
-                || ctx.dom.name_is(child, &W::del_instr_text())
-            {
-                collect_runs_rec(ctx, child, mark, author, runs);
-            }
-        }
         let rprs = leading_rprs(ctx.dom, node);
-        if run_hidden(ctx.dom, &rprs, ctx.styles, ctx.base.hidden) {
-            // webHidden is web-view only (ECMA-376 17.3.2.42). Word print
-            // and Save-as-PDF still paint those runs (TOC leaders / PAGEREF).
-            return;
-        }
         let mut style = ctx.base.clone();
         if ctx.math_vert != VertAlign::Baseline {
             style.vert = ctx.math_vert;
@@ -838,6 +836,28 @@ fn collect_runs_rec(
         let unmarked = style.clone();
         if mark != RevMark::None {
             apply_rev(&mut style, mark, ctx.authors.color(author));
+        }
+        // A field's own runs take the formatting of the run that holds
+        // them: Word paints a field's result in its field code's face
+        // (`collect_hf_rev_runs` does the same for a header).
+        let outer_field = ctx.field_base.replace(style.clone());
+        for idx in 0..ctx.dom.child_count(node) {
+            let child = ctx.dom.child_at(node, idx);
+            if ctx.dom.name_is(child, &W::comment_range_start())
+                || ctx.dom.name_is(child, &W::comment_range_end())
+                || ctx.dom.name_is(child, &W::comment_reference())
+                || ctx.dom.name_is(child, &W::fld_char())
+                || ctx.dom.name_is(child, &W::instr_text())
+                || ctx.dom.name_is(child, &W::del_instr_text())
+            {
+                collect_runs_rec(ctx, child, mark, author, runs);
+            }
+        }
+        ctx.field_base = outer_field;
+        if run_hidden(ctx.dom, &rprs, ctx.styles, ctx.base.hidden) {
+            // webHidden is web-view only (ECMA-376 17.3.2.42). Word print
+            // and Save-as-PDF still paint those runs (TOC leaders / PAGEREF).
+            return;
         }
         if let Some((size, checked)) = form_checkbox(ctx.dom, node) {
             // Word paints the legacy checkbox at its begin fldChar; the

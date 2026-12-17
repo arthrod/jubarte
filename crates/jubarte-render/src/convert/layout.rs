@@ -4852,7 +4852,10 @@ impl<'a> Layout<'a> {
         let w: f32 = advs.iter().map(|a| *a * scale).sum::<f32>()
             + run.style.track * shaped.len().saturating_sub(1) as f32;
         let w = self.clip_width(x, w);
-        if w <= 0.0 {
+        // A header or footer STYLEREF with no cached result has no text of
+        // its own: the page fills it in (patch_stylerefs).
+        let chrome = self.in_chrome || run.hf_para.is_some();
+        if w <= 0.0 && !(chrome && run.styleref.is_some()) {
             return x;
         }
         // sample_iter2 / file_146 github cell: in-table xml:space padding
@@ -4906,7 +4909,6 @@ impl<'a> Layout<'a> {
                 color: fill,
             });
         }
-        let chrome = self.in_chrome || run.hf_para.is_some();
         let styleref = run.styleref.as_ref().filter(|_| chrome);
         if !chrome && !run.list_marker {
             self.note_style_hit(run);
@@ -8901,7 +8903,13 @@ impl<'a> Layout<'a> {
                                     color,
                                 });
                             }
-                            if line.iter().all(|r| r.text.trim().is_empty()) {
+                            // A field placeholder (an uncached STYLEREF)
+                            // has no text of its own, but the page paints
+                            // the text it computes for it: the line is not
+                            // empty (`patch_stylerefs`).
+                            if line.iter().all(|r| r.text.trim().is_empty())
+                                && !line.iter().any(|r| r.styleref.is_some())
+                            {
                                 y_line -= line_box;
                                 continue;
                             }
@@ -9025,7 +9033,7 @@ impl<'a> Layout<'a> {
                                 continue;
                             }
                             for run in &line {
-                                if run.text.is_empty() {
+                                if run.text.is_empty() && run.styleref.is_none() {
                                     continue;
                                 }
                                 // A hanging marker tabs to the indent, not
@@ -9858,7 +9866,7 @@ impl<'a> Layout<'a> {
             } else {
                 run
             };
-            if run.text.is_empty() {
+            if run.text.is_empty() && run.styleref.is_none() {
                 continue;
             }
             if run.pic.is_some()
@@ -10693,6 +10701,11 @@ impl<'a> Layout<'a> {
     /// runs in it.
     pub(super) fn note_style_hit(&mut self, run: &TextRun) {
         if run.comment_marker {
+            return;
+        }
+        // A field placeholder (an uncached STYLEREF) has no text of its
+        // own: it does not close the character style's stretch of text.
+        if run.text.is_empty() && run.styleref.is_some() {
             return;
         }
         let page = self.pages.len().saturating_sub(1);

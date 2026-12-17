@@ -118,6 +118,9 @@ fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
     };
     let face_id = largest(true)
         .or_else(|| largest(false))
+        // A field placeholder (an uncached STYLEREF) has no text of its
+        // own, but the line it stands on is the field code's line.
+        .or_else(|| runs.iter().find(|r| r.styleref.is_some()))
         // The face that paints the run: Chinese text in a Times New Roman
         // run sets a YaHei line (004c4763's cells step 23.8pt in Word).
         .map(|r| cell_run_face(fonts, r))
