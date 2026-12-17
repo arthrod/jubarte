@@ -108,18 +108,31 @@ pub(super) fn collect_hf_runs(
                 attr_any(dom, n, "relativeTo") == Some("margin")
                     && matches!(attr_any(dom, n, "alignment"), Some("right" | "center"))
             });
-        let frame_align = dom
+        let frame_pr = dom
             .element(para, &W::p_pr())
-            .and_then(|ppr| first_named(dom, ppr, "framePr"))
+            .and_then(|ppr| first_named(dom, ppr, "framePr"));
+        let frame_align = frame_pr
             .and_then(|fp| attr_any(dom, fp, "xAlign"))
             .filter(|_| !spans_margins);
-        if matches!(frame_align, Some("right" | "center")) && !line.is_empty() {
-            for mut run in line {
-                run.frame_right = frame_align == Some("right");
-                run.frame_center = frame_align == Some("center");
-                framed.push(run);
+        if !line.is_empty() {
+            if matches!(frame_align, Some("right" | "center")) {
+                for mut run in line {
+                    run.frame_right = frame_align == Some("right");
+                    run.frame_center = frame_align == Some("center");
+                    framed.push(run);
+                }
+                continue;
             }
-            continue;
+            // A frame with no xAlign floats at the left, as Word does
+            // (#380): it stands on the line of the paragraph it is
+            // anchored to and takes no height in the part.
+            if !spans_margins && let Some(left) = frame_pr.and_then(|fp| hf_left_frame(dom, fp)) {
+                for mut run in line {
+                    run.frame_left = Some(left);
+                    framed.push(run);
+                }
+                continue;
+            }
         }
         // Framed runs waiting for a line float on an empty paragraph's too.
         if !framed.is_empty()
@@ -261,6 +274,38 @@ pub(super) fn collect_hf_runs(
     // A frame with no line after it keeps a line of its own.
     runs.append(&mut framed);
     runs
+}
+
+/// A header/footer frame that floats at the left: no `xAlign`, or
+/// `xAlign="left"`, anchored to the text (`vAnchor="text"`) at the
+/// margin or the page (`hAnchor="margin"|"page"`). Word draws it on the
+/// line of the paragraph it is anchored to, at the margin plus its
+/// `w:x`, and it takes no height in the part (#380).
+pub(super) fn hf_left_frame(dom: &Dom, fp: NodeId) -> Option<FrameLeft> {
+    if !matches!(attr_any(dom, fp, "xAlign"), None | Some("left")) {
+        return None;
+    }
+    let from_page = match attr_any(dom, fp, "hAnchor") {
+        Some("page") => true,
+        Some("margin") => false,
+        _ => return None,
+    };
+    // A text-anchored frame floats on the line it is anchored to; one
+    // anchored to the page or the margin stands on its own.
+    if !matches!(attr_any(dom, fp, "vAnchor"), None | Some("text")) {
+        return None;
+    }
+    let twips = |name: &str| {
+        attr_any(dom, fp, name)
+            .and_then(parse_finite_f32)
+            .unwrap_or(0.0)
+            / 20.0
+    };
+    Some(FrameLeft {
+        x: twips("x"),
+        from_page,
+        y: twips("y"),
+    })
 }
 
 /// A chrome paragraph box's inner edges: 1.44pt past the text area, and

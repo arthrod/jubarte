@@ -116,6 +116,100 @@ fn real_chrome_frames_keep_source_styles_while_waiting_for_empty_or_live_lines()
 }
 
 #[test]
+fn a_left_chrome_frame_floats_on_the_line_it_is_anchored_to() {
+    // #380: a frame with no `xAlign` (hAnchor="margin", vAnchor="text")
+    // floats on the line of the paragraph it is anchored to, like a right
+    // or a centre one: it takes no line of its own in the part's stack.
+    for local in ["hdr", "ftr"] {
+        let frame = "<w:p><w:pPr><w:framePr w:wrap='none' w:vAnchor='text' w:hAnchor='margin' w:y='1'/></w:pPr><w:r><w:t>Framed left</w:t></w:r></w:p>";
+        let follow = "<w:p><w:r><w:t>Following owner</w:t></w:r></w:p>";
+        let (dom, root) = source(local, &format!("{frame}{follow}"));
+        let runs = collected_without_mutation(&dom, root);
+        let text: String = runs.iter().map(|r| r.text.as_str()).collect();
+        assert!(
+            !text.contains(HF_LINE_BREAK),
+            "{local}: the frame takes no line of its own: {text:?}"
+        );
+        assert!(text.contains("Following owner"), "{local}: {text:?}");
+        assert!(text.contains("Framed left"), "{local}: {text:?}");
+    }
+}
+
+#[test]
+fn a_left_chrome_frame_floats_at_its_offset_and_takes_no_line_of_its_own() {
+    // #380: a frame with no xAlign (or xAlign="left"), anchored to the text
+    // at the margin, floats at the margin on the line of the paragraph it is
+    // anchored to. It is no line of the part's own.
+    for local in ["hdr", "ftr"] {
+        for (align, x, at_x) in [
+            ("", "", 0.0),
+            (" w:xAlign='left'", "", 0.0),
+            ("", " w:x='400'", 20.0),
+        ] {
+            let frame = format!(
+                "<w:p><w:pPr><w:framePr w:wrap='none' w:vAnchor='text' w:hAnchor='margin'{align} w:y='1'{x}/></w:pPr><w:r><w:t>Framed owner</w:t></w:r></w:p>"
+            );
+            let follow = "<w:p><w:r><w:t>Following owner</w:t></w:r></w:p>";
+            let (dom, root) = source(local, &(frame + follow));
+            let runs = collected_without_mutation(&dom, root);
+            assert_eq!(
+                runs.iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+                vec!["Following owner", "Framed owner"],
+                "{local}/{align}/{x}"
+            );
+            let framed = runs.last().expect("authored frame text");
+            assert!(
+                !framed.frame_right && !framed.frame_center,
+                "{local}/{align}"
+            );
+            let at = framed.frame_left.expect("a left frame");
+            assert_eq!(at.x, at_x, "{local}/{align}");
+            assert!(!at.from_page, "{local}/{align}");
+            assert!((at.y - 0.05).abs() < 1e-6, "{local}/{align}");
+        }
+    }
+}
+
+#[test]
+fn a_page_anchored_chrome_frame_is_no_left_frame() {
+    // A frame on the page stands on its own: it is not the left frame of a
+    // header or footer line (#380).
+    for attrs in [
+        "w:vAnchor='page' w:hAnchor='margin'",
+        "w:vAnchor='page' w:hAnchor='page'",
+        "w:vAnchor='text' w:hAnchor='text'",
+        "w:vAnchor='margin' w:hAnchor='margin'",
+    ] {
+        let (dom, root) = source(
+            "ftr",
+            &format!(
+                "<w:p><w:pPr><w:framePr {attrs}/></w:pPr><w:r><w:t>Framed owner</w:t></w:r></w:p>"
+            ),
+        );
+        let runs = collected_without_mutation(&dom, root);
+        assert!(
+            runs.iter().all(|r| r.frame_left.is_none()),
+            "{attrs}: {:?}",
+            runs.iter().map(|r| r.frame_left).collect::<Vec<_>>()
+        );
+    }
+    // A frame at the page's edge is a left frame too: its offset is from
+    // the page, not from the margin.
+    let (dom, root) = source(
+        "ftr",
+        "<w:p><w:pPr><w:framePr w:vAnchor='text' w:hAnchor='page' w:x='400'/></w:pPr>\
+         <w:r><w:t>Framed owner</w:t></w:r></w:p>",
+    );
+    let runs = collected_without_mutation(&dom, root);
+    let at = runs
+        .last()
+        .and_then(|r| r.frame_left)
+        .expect("a left frame");
+    assert!(at.from_page);
+    assert_eq!(at.x, 20.0);
+}
+
+#[test]
 fn uncached_chrome_fields_are_real_line_content_for_following_left_absolute_tabs() {
     for local in ["hdr", "ftr"] {
         for (name, kind) in [

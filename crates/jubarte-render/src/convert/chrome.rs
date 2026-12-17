@@ -237,12 +237,20 @@ pub(super) fn collect_hf_tables(
                     attr_any(dom, n, "relativeTo") == Some("margin")
                         && matches!(attr_any(dom, n, "alignment"), Some("right" | "center"))
                 });
-            let frame_align = dom
+            let frame_pr = dom
                 .element(*p, &W::p_pr())
-                .and_then(|ppr| first_named(dom, ppr, "framePr"))
+                .and_then(|ppr| first_named(dom, ppr, "framePr"));
+            let frame_align = frame_pr
                 .and_then(|fp| attr_any(dom, fp, "xAlign"))
                 .filter(|_| !spans_margins);
             if matches!(frame_align, Some("right" | "center")) {
+                return false;
+            }
+            // A left frame floats too: it is no text of its own (#380).
+            if !spans_margins
+                && let Some(fp) = frame_pr
+                && hf_left_frame(dom, fp).is_some()
+            {
                 return false;
             }
             let (_, base) = para_base(dom, *p, sheet, None);
