@@ -9310,15 +9310,20 @@ impl<'a> Layout<'a> {
         // A row that only continues a merge is cut like any other row
         // (#378): the merge's region closes at the page foot and
         // continues on the next page over the rows that are left in it.
-        // The merge this row continues: the earlier entry whose merged
-        // cell's span covers it.
-        let merge = work[..ri].iter().enumerate().find_map(|(r, (src, ..))| {
-            src.cells()
-                .iter()
-                .enumerate()
-                .find(|(_, c)| c.rowspan > 1 && r + c.rowspan > ri)
-                .map(|(ci, c)| (r, ci, c.clone()))
-        });
+        // The merges this row continues: every earlier entry's merged
+        // cell whose span covers it, one per merged column (PR #381
+        // review: a second merged column lost its continuation).
+        let merges: Vec<(usize, usize, TableCell)> = work[..ri]
+            .iter()
+            .enumerate()
+            .flat_map(|(r, (src, ..))| {
+                src.cells()
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, c)| c.rowspan > 1 && r + c.rowspan > ri)
+                    .map(move |(ci, c)| (r, ci, c.clone()))
+            })
+            .collect();
         // Our estimate of a row holding nested tables runs long (00f45b1b's
         // brochure row: 568.7pt against the 554.4pt page Word fits it on),
         // so such a row stays whole when it nearly fits the room left.
@@ -9424,7 +9429,7 @@ impl<'a> Layout<'a> {
         // this page: the head's part left the page, so the last of them
         // gives its room back (Word 16: the cut row's span ends with the
         // content it still holds).
-        let spans: Vec<(usize, f32)> = tail
+        let mut spans: Vec<(usize, f32)> = tail
             .iter()
             .filter(|c| c.rowspan > 1)
             .map(|c| {
@@ -9435,11 +9440,15 @@ impl<'a> Layout<'a> {
             })
             .filter(|(span, _)| ri + span <= work.len())
             .collect();
+        // Shorter spans first, so a longer one counts the rows they set;
+        // merges ending on one row all keep their room there (PR #375
+        // review: the second overwrote the first).
+        spans.sort_by_key(|&(span, _)| span);
         // The merge that continues over this row's cut: the merged
         // cell's span grows with the cut, and the tail carries the
         // merged column as an empty cell over the rows that are left in
         // the merge (Word's cut row, #378).
-        if let Some((r, ci, merged)) = merge {
+        for (r, ci, merged) in merges {
             let left = r + merged.rowspan - ri;
             Self::grow_merge(work, r, ci);
             let cont = Self::continuation_cell(&merged, left);
@@ -9456,6 +9465,7 @@ impl<'a> Layout<'a> {
             0.0,
         );
         work.insert(ri + 1, (RowSrc::Owned(tail), tail_h, false, min));
+        let mut set: Vec<usize> = Vec::new();
         for (span, need) in spans {
             let last = ri + span;
             let orig_last = Self::orig_row_index(work, last);
@@ -9463,7 +9473,13 @@ impl<'a> Layout<'a> {
             let need = need + row_bottom_rule(last_cells, geom, orig_last);
             let natural = table_row_height_pt(self.fonts, last_cells, col_w, geom, orig_last);
             let others: f32 = work[ri + 1..last].iter().map(|w| w.1).sum();
-            work[last].1 = natural.max(need - others);
+            let want = natural.max(need - others);
+            work[last].1 = if set.contains(&last) {
+                work[last].1.max(want)
+            } else {
+                set.push(last);
+                want
+            };
         }
     }
 
@@ -11180,6 +11196,15 @@ impl<'a> Layout<'a> {
         col_w: &[f32],
         geom: &TableGeom,
     ) -> (usize, f32, bool) {
+        // A nested, header, footer, text-box or floating table never
+        // breaks across pages: its merge spans all its rows wherever the
+        // body's floor is (PR #381 review: a footer's merged cell was cut
+        // at the body floor above it).
+        if self.nested_depth > 0 {
+            let end = (ri + rowspan.max(1)).min(work.len());
+            let bottom = y_top - work[ri..end].iter().map(|w| w.1).sum::<f32>();
+            return (end - ri, bottom, false);
+        }
         let mut y = y_top - work[ri].1;
         let mut k = 1;
         while k < rowspan && ri + k < work.len() {

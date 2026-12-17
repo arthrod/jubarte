@@ -1738,6 +1738,166 @@ mod coverage_round_five_tests {
         );
     }
 
+    #[test]
+    fn a_footer_tables_merge_is_not_cut_at_the_body_floor() {
+        // PR #381 review: a table that does not paginate (a footer's, here
+        // drawn below the body floor) keeps its merged region whole: one
+        // fill, its text once.
+        let fonts = fonts();
+        let block = continued_merge_fixture();
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        let top = lay.body_floor - 10.0;
+        let left = lay.page.margin_l;
+        let used = lay.emit_nested_table(&block, left, top, 252.0);
+        assert_eq!(lay.pages.len(), 1);
+        let fills = merged_fill(&lay.pages[0]);
+        let column0: Vec<_> = fills.iter().filter(|f| (f.0 - left).abs() < 1.0).collect();
+        assert_eq!(column0.len(), 1, "one merged region: {fills:?}");
+        assert!(
+            (column0[0].3 - used).abs() < 1.5,
+            "the region spans the table's {used}: {column0:?}"
+        );
+        assert_eq!(
+            page_text(&lay.pages[0]).matches("LESSON DELIVERY").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_nested_rows_broken_head_spans_only_the_rows_it_keeps() {
+        // PR #375 review: the head of a nested table broken inside a row
+        // that starts a merge kept the merge's full span.
+        let block = merged_fixture();
+        let Block::Table { rows, .. } = &block else {
+            unreachable!()
+        };
+        assert_eq!(rows[0][0].rowspan, 2, "the fixture's row 0 starts a merge");
+        let (head, tail) =
+            split_nested_rows(&block, 0, Some((rows[0].clone(), rows[0].clone()))).expect("splits");
+        let (Block::Table { rows: head, .. }, Block::Table { rows: tail, .. }) = (head, tail)
+        else {
+            unreachable!()
+        };
+        assert_eq!(head.len(), 1);
+        assert!(
+            head[0].iter().all(|c| c.rowspan == 1),
+            "the head keeps one row"
+        );
+        assert_eq!(tail[0][0].rowspan, 2, "the tail keeps the merge");
+    }
+
+    /// [`continued_merge_fixture`] with a second merged column: columns 0
+    /// and 1 are both vertical merges over the three rows.
+    fn two_merged_columns_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+        let merge = |tag: &str| {
+            format!(
+                r#"<w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p>{line}<w:r><w:t>{tag}</w:t></w:r></w:p></w:tc>"#
+            )
+        };
+        let cont = r#"<w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc>"#;
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/></w:tblGrid><w:tr>{}{}<w:tc><w:p>{line}<w:r><w:t>Components</w:t></w:r></w:p></w:tc></w:tr><w:tr>{cont}{cont}<w:tc><w:p>{line}<w:r><w:t>A1</w:t><w:br/><w:t>A2</w:t><w:br/><w:t>A3</w:t><w:br/><w:t>A4</w:t></w:r></w:p><w:p>{line}<w:r><w:t>B1</w:t><w:br/><w:t>B2</w:t></w:r></w:p></w:tc></w:tr><w:tr>{cont}{cont}<w:tc><w:p>{line}<w:r><w:t>Evidence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#,
+                merge("LESSON"),
+                merge("UNIT"),
+            ),
+            &sheet(),
+        )
+    }
+
+    #[test]
+    fn every_merged_column_over_a_cut_row_continues_on_its_tail() {
+        // PR #381 review: the cut took only the first merge covering the
+        // row; the second merged column had no cell on the tail.
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = two_merged_columns_fixture()
+        else {
+            unreachable!()
+        };
+        let col_w = resolved_col_widths(&fonts, &cols, &rows, &geom, 252.0);
+        let heights = table_row_heights(&fonts, &rows, &col_w, &geom);
+        let mut work = vec![
+            (RowSrc::Orig(&rows[0]), heights[0], false, 0.0),
+            (RowSrc::Orig(&rows[1]), heights[1], false, 0.0),
+            (RowSrc::Orig(&rows[2]), heights[2], false, 0.0),
+        ];
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 62.0;
+        lay.split_work_row(&mut work, 1, &col_w, &geom);
+        assert_eq!(work.len(), 4, "the row that continues the merges is cut");
+        let tail = work[2].0.cells();
+        let carried: Vec<(usize, usize, bool)> = tail
+            .iter()
+            .filter(|c| c.col < 2)
+            .map(|c| (c.col, c.rowspan, c.paras.is_empty()))
+            .collect();
+        assert_eq!(
+            carried,
+            vec![(0, 2, true), (1, 2, true)],
+            "both merged columns continue, empty, over the row below"
+        );
+        let spans: Vec<usize> = work[0].0.cells()[..2].iter().map(|c| c.rowspan).collect();
+        assert_eq!(
+            spans,
+            vec![4, 4],
+            "both merges span both parts of the cut row"
+        );
+    }
+
+    /// Two merges start in the cut row and end on the row below it: the
+    /// first holds five more lines than fit, the second one.
+    fn two_merges_one_end_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p>{line}<w:r><w:t>K1</w:t><w:br/><w:t>K2</w:t></w:r></w:p><w:p>{line}<w:r><w:t>L1</w:t><w:br/><w:t>L2</w:t><w:br/><w:t>L3</w:t><w:br/><w:t>L4</w:t><w:br/><w:t>L5</w:t></w:r></w:p></w:tc><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p>{line}<w:r><w:t>P1</w:t><w:br/><w:t>P2</w:t></w:r></w:p><w:p>{line}<w:r><w:t>Q1</w:t></w:r></w:p></w:tc><w:tc><w:p>{line}<w:r><w:t>Planning</w:t><w:br/><w:t>instruction for</w:t></w:r></w:p><w:p>{line}<w:r><w:t>tail line</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p>{line}<w:r><w:t>Evidence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+            ),
+            &sheet(),
+        )
+    }
+
+    #[test]
+    fn merges_ending_on_one_row_each_keep_their_room_there() {
+        // PR #375 review: the second merge's need overwrote the first's on
+        // the row both end on, and the taller merge lost its lines' room.
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = two_merges_one_end_fixture()
+        else {
+            unreachable!()
+        };
+        let col_w = resolved_col_widths(&fonts, &cols, &rows, &geom, 252.0);
+        let heights = table_row_heights(&fonts, &rows, &col_w, &geom);
+        let mut work = vec![
+            (RowSrc::Orig(&rows[0]), heights[0], false, 0.0),
+            (RowSrc::Orig(&rows[1]), heights[1], false, 0.0),
+        ];
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 49.0;
+        lay.split_work_row(&mut work, 0, &col_w, &geom);
+        assert_eq!(work.len(), 3, "the row is cut in two");
+        let tail = work[1].0.cells();
+        let need = |col: usize| {
+            let cell = tail
+                .iter()
+                .find(|c| c.col == col)
+                .expect("merged tail cell");
+            assert_eq!(cell.rowspan, 2, "column {col} keeps its merge");
+            cell_content_height(&fonts, cell, &col_w)
+        };
+        let room = work[1].1 + work[2].1;
+        assert!(
+            room + 0.01 >= need(0) && room + 0.01 >= need(1),
+            "the merged rows hold both merges: {room} for {} and {}",
+            need(0),
+            need(1)
+        );
+    }
+
     /// A row cut at a page end leaves a head above the break and a tail
     /// below it, and a tail cut again leaves a second head: a row cut
     /// three times stands for three heads and one tail, of which three

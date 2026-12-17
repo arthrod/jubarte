@@ -1058,6 +1058,23 @@ fn an_emoji_run_sizes_no_cell_line() {
 }
 
 #[test]
+fn a_larger_emoji_run_sizes_no_cell_paragraph() {
+    // PR #367 review: the paragraph's own box took the largest run's size,
+    // the emoji's 20 pt, in the text's face; a one-line paragraph ending in
+    // a large emoji grew its row past the line Word steps (#363). The
+    // second row starts where the first one's height ends.
+    let body = r#"<w:p><w:r><w:t>Nine products are special containers.</w:t></w:r><w:r><w:rPr><w:rFonts w:ascii="Segoe UI Emoji" w:hAnsi="Segoe UI Emoji" w:cs="Segoe UI Emoji"/><w:sz w:val="40"/></w:rPr><w:t>♥</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>DND list additions</w:t></w:r></w:p>"#;
+    let docx = cell_docx(body, "Aptos", 24, NO_NUMBERING);
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(ys.len(), 2, "one line in each row: {ys:?}");
+    let step = ys[0] - ys[1];
+    assert!(
+        (step - 14.65).abs() < 0.02,
+        "a one-line Aptos 12 paragraph ending in a 20 pt emoji steps 14.65; got {step} (ys {ys:?})"
+    );
+}
+
+#[test]
 fn an_emoji_run_sizes_no_line_of_the_body() {
     // #363: the same paragraph on the page body. Since #356 gave "Segoe UI
     // Emoji" Segoe UI's tables, the body's tallest-face rule made the emoji

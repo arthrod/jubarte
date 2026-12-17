@@ -129,7 +129,22 @@ fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
 }
 
 /// A cell paragraph's (size, line box) in `cell_para_face`.
+/// An emoji run sizes it no more than it sizes a line (#363, PR #367
+/// review): a paragraph with text keeps its text's box.
 pub(super) fn cell_para_line_box(fonts: &Fonts, para: &CellPara) -> (f32, f32) {
+    let has_text = para
+        .runs
+        .iter()
+        .any(|r| !r.text.trim().is_empty() && !run_is_emoji(r));
+    if has_text && para.runs.iter().any(run_is_emoji) {
+        let runs: Vec<TextRun> = para
+            .runs
+            .iter()
+            .filter(|r| !run_is_emoji(r))
+            .cloned()
+            .collect();
+        return cell_runs_line_box(fonts, &runs, &para.style);
+    }
     cell_runs_line_box(fonts, &para.runs, &para.style)
 }
 
@@ -778,7 +793,14 @@ pub(super) fn split_nested_rows(
                 g.header_rows = 0;
             }
             let mut part_rows = rows[range].to_vec();
-            if let Some((at, cells)) = split {
+            if let Some((at, mut cells)) = split {
+                // A merge the broken row starts spans only the rows this
+                // part keeps (PR #375 review: the head named rows it does
+                // not hold).
+                let left = part_rows.len() - at;
+                for cell in &mut cells {
+                    cell.rowspan = cell.rowspan.clamp(1, left);
+                }
                 part_rows[at] = cells;
                 if let Some(v) = g.row_min.get_mut(at) {
                     *v = 0.0;
