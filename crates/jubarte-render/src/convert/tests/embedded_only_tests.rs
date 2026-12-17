@@ -147,9 +147,10 @@ fn a_bare_paragraph_measures_as_a_text_line_of_its_family() {
     }
 }
 
-/// An Arial 10 pt document with three paragraphs of Word's default list:
-/// `bullet` in Symbol, a tab, text; hanging 18 pt, no space after.
-fn symbol_bulleted_docx(bullet: char) -> Vec<u8> {
+/// A document of `half_points` in `family` with three paragraphs of Word's
+/// default list: `bullet` in Symbol, a tab, the item's text; hanging 18 pt,
+/// no space after.
+fn symbol_bulleted_docx(bullet: char, family: &str, half_points: u16, items: [&str; 3]) -> Vec<u8> {
     let item = |text: &str| {
         format!(
             r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
@@ -172,15 +173,15 @@ fn symbol_bulleted_docx(bullet: char) -> Vec<u8> {
             "word/document.xml",
             &format!(
                 r#"<w:document xmlns:w="{W}"><w:body>{}{}{}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#,
-                item("First item"),
-                item("Second item"),
-                item("Third item")
+                item(items[0]),
+                item(items[1]),
+                item(items[2])
             ),
         ),
         (
             "word/styles.xml",
             &format!(
-                r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="Arial" w:cs="Arial"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>"#
+                r#"<w:styles xmlns:w="{W}"><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:eastAsia="{family}" w:cs="{family}"/><w:sz w:val="{half_points}"/><w:szCs w:val="{half_points}"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style></w:styles>"#
             ),
         ),
         (
@@ -200,7 +201,12 @@ fn a_symbol_bulleted_line_keeps_symbols_part_above_the_baseline() {
     // 2.12 below, which is what the native binary lays with Word's
     // Symbol.ttf. The slot's embedded stand-in is Liberation Sans (1.1499
     // em), which gave 11.50.
-    let docx = symbol_bulleted_docx('\u{F0B7}');
+    let docx = symbol_bulleted_docx(
+        '\u{F0B7}',
+        "Arial",
+        20,
+        ["First item", "Second item", "Third item"],
+    );
     let ys = embedded_fonts_only(|| first_page_baselines(&docx));
     assert_eq!(ys.len(), 3, "three lines with ink: {ys:?}");
     for (a, b) in ys.windows(2).map(|w| (w[0], w[1])) {
@@ -588,4 +594,80 @@ fn a_family_with_an_embedded_copy_gets_no_stand_in() {
     let (own, embedded_step, _fonts) = embedded_fonts_only(run);
     assert!(own, "the embedded Palatino is the one painted");
     assert!(embedded_step, "and the report says so");
+}
+
+
+#[test]
+fn the_carlito_slots_keep_calibris_split_of_its_line() {
+    // #354. Carlito's hhea is 1536 / -512 / 452 where Calibri's (and Calibri
+    // Light's) is 1950 / -550 / 0: one line of 2500 units, split another
+    // way. Word keeps 3.22 of a Calibri 12 line below the baseline.
+    for id in [
+        FaceId::CarlitoRegular,
+        FaceId::CarlitoBold,
+        FaceId::CarlitoItalic,
+        FaceId::CarlitoBoldItalic,
+        FaceId::CalibriLightRegular,
+        FaceId::CalibriLightItalic,
+    ] {
+        let face = Face::bundled(id);
+        let (line, below, above) = (
+            face.single_line_pt(12.0),
+            face.line_descent_pt(12.0),
+            face.ascent_pt(12.0),
+        );
+        assert!(
+            (line - 14.65).abs() < 0.006
+                && (below - 3.22).abs() < 0.006
+                && (above - 11.42).abs() < 0.006,
+            "{id:?} at 12 pt: line 14.65, 3.22 of it below the baseline, first line 11.42 down; got {line}, {below}, {above}"
+        );
+    }
+}
+
+#[test]
+fn the_aptos_slots_keep_aptos_split_of_its_line() {
+    // Aptos 2.01 sets USE_TYPO_METRICS: 1923 / -577 / 0, and its first line's
+    // ascent is the line less its descent.
+    let face = Face::bundled(FaceId::AptosRegular);
+    let (line, below, above) = (
+        face.single_line_pt(12.0),
+        face.line_descent_pt(12.0),
+        face.ascent_pt(12.0),
+    );
+    assert!(
+        (line - 14.65).abs() < 0.006
+            && (below - 3.38).abs() < 0.006
+            && (above - 11.27).abs() < 0.006,
+        "Aptos at 12 pt: line 14.65, 3.38 of it below the baseline, first line 11.27 down; got {line}, {below}, {above}"
+    );
+}
+
+#[test]
+fn a_symbol_bulleted_line_of_calibri_keeps_calibris_part_below_the_baseline() {
+    // #354, panel member 38's first page: a bullet line stands 15.28 over
+    // the bullet before it and its wrapped line 14.64 under it in Word (the
+    // native binary lays the same; Word's grid rounds the first to 15.36).
+    // With Carlito's split the wrapped line stood 14.42 under.
+    let docx = symbol_bulleted_docx(
+        '\u{F0B7}',
+        "Calibri",
+        24,
+        [
+            "City amends its Animal Regulation and Control bylaw so that cats are kept under certain conditions",
+            "City receives an award",
+            "Free kits",
+        ],
+    );
+    let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+    assert_eq!(
+        ys.len(),
+        4,
+        "a bullet line, its wrapped line, two bullets: {ys:?}"
+    );
+    let (wrapped, next) = (ys[0] - ys[1], ys[1] - ys[2]);
+    assert!(
+        (wrapped - 14.64).abs() < 0.02 && (next - 15.28).abs() < 0.02,
+        "the wrapped line is 14.64 under its bullet and the next bullet 15.28 under that; got {wrapped} and {next} (ys {ys:?})"
+    );
 }
