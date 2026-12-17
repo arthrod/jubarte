@@ -68,3 +68,39 @@ def test_a_licence_the_packs_lock_does_not_name_is_refused(tmp_path: Path) -> No
     write_pack(pack, "OFL-test.txt", b"text\n")
     with pytest.raises(SystemExit, match=r"no output names fonts/OFL-other\.txt"):
         make_fixtures.licence(pack, tmp_path / "OFL-other.txt", "OFL-other.txt")
+
+
+def test_a_cut_whose_metrics_differ_leaves_no_file_behind(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Review of #441 (CodeAnt): the cut is verified before it is written.
+    A face whose metrics changed is refused, and neither it nor a staging
+    file is left where the fixture goes."""
+    pytest.importorskip("fontTools")
+    make_fixtures = load_make_fixtures()
+    source = HERE.parents[3] / "assets" / "fonts" / "LiberationSerif-Regular.ttf"
+    real = make_fixtures.metrics
+    calls = []
+
+    def drifting(font):
+        found = dict(real(font))
+        calls.append(found)
+        if len(calls) > 1:
+            found["head.unitsPerEm"] = -1
+        return found
+
+    monkeypatch.setattr(make_fixtures, "metrics", drifting)
+    out = tmp_path / "out"
+    out.mkdir()
+    destination = out / "Cut-Regular.ttf"
+    with pytest.raises(SystemExit, match="not the source's metrics"):
+        make_fixtures.cut(source, destination)
+    assert list(out.iterdir()) == [], "the refused cut left a file behind"
+
+
+def test_a_cut_that_keeps_the_metrics_is_written(tmp_path: Path) -> None:
+    pytest.importorskip("fontTools")
+    make_fixtures = load_make_fixtures()
+    source = HERE.parents[3] / "assets" / "fonts" / "LiberationSerif-Regular.ttf"
+    destination = tmp_path / "Cut-Regular.ttf"
+    make_fixtures.cut(source, destination)
+    assert destination.is_file()
+    assert [p.name for p in tmp_path.iterdir()] == ["Cut-Regular.ttf"], "no staging file is left"

@@ -150,8 +150,8 @@ def names(font) -> list[tuple]:
     return sorted(out)
 
 
-def advances(font, codepoints: list[int]) -> dict[int, int]:
-    """The advance of every code point the cut keeps."""
+def advances(font, codepoints: list[int]) -> dict[int, int | None]:
+    """The advance of every code point the cut keeps (None where the face has no glyph)."""
     cmap = font.getBestCmap()
     hmtx = font["hmtx"]
     out = {}
@@ -161,8 +161,8 @@ def advances(font, codepoints: list[int]) -> dict[int, int]:
     return out
 
 
-def vertical_advances(font, codepoints: list[int]) -> dict[int, int]:
-    """The vertical advance of every code point the cut keeps."""
+def vertical_advances(font, codepoints: list[int]) -> dict[int, int | None]:
+    """The vertical advance of every code point the cut keeps (None where the face has no glyph)."""
     if "vmtx" not in font:
         return {}
     cmap = font.getBestCmap()
@@ -215,9 +215,12 @@ def cut(source: Path, destination: Path) -> None:
     subsetter.populate(unicodes=codes)
     subsetter.subset(font)
     font["name"].names = name_records
-    font.save(destination)
+    # The cut is staged beside the fixture and takes its place only once it
+    # is verified: a refused face leaves nothing behind (review of #441).
+    staged = destination.with_name(destination.name + ".partial")
+    font.save(staged)
 
-    cut_font = TTFont(destination, recalcBBoxes=False, recalcTimestamp=False)
+    cut_font = TTFont(staged, recalcBBoxes=False, recalcTimestamp=False)
     after = {
         "metrics": metrics(cut_font),
         "names": names(cut_font),
@@ -239,10 +242,12 @@ def cut(source: Path, destination: Path) -> None:
     cut_font.close()
     font.close()
     if problems:
+        staged.unlink()
         raise SystemExit(
             f"{destination.name}: the cut face is not the source's metrics:\n  "
             + "\n  ".join(problems)
         )
+    staged.replace(destination)
 
 
 def licence(pack: Path, destination: Path, name: str) -> None:

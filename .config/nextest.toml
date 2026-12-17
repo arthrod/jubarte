@@ -6,6 +6,9 @@
 # results: libtest (`cargo test`) writes none.
 [profile.ci]
 fail-fast = false
+# No retries: a test that fails once fails the run, so a flaky test is
+# seen and fixed rather than passed on a second try (review of #441).
+retries = 0
 
 [profile.ci.junit]
 path = "junit.xml"

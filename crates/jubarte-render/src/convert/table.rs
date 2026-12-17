@@ -852,11 +852,17 @@ pub(super) fn table_block(
             TblBorders {
                 left: b.right,
                 right: b.left,
-                // The line styles mirror with the edges (#431).
+                // The line styles mirror with the edges (#431), and so
+                // do their widths (#433 review).
                 lines: TblBorderLines {
                     left: b.lines.right,
                     right: b.lines.left,
                     ..b.lines
+                },
+                widths: TblBorderWidths {
+                    left: b.widths.right,
+                    right: b.widths.left,
+                    ..b.widths
                 },
                 ..b
             }
@@ -963,9 +969,6 @@ pub(super) fn table_block(
     }
 }
 
-/// A right-to-left table as the left-to-right grid it paints: columns
-/// reversed, each cell at its mirrored column with its left and right
-/// margins and borders swapped.
 /// A table inside a cell is nested: Word lays it out by the room its
 /// cell leaves and keeps the widths its cells ask for, where a table at
 /// the top level of a story shares the room they leave (#409, Word 16
@@ -986,6 +989,9 @@ fn table_is_nested(dom: &Dom, table: NodeId) -> bool {
     false
 }
 
+/// A right-to-left table as the left-to-right grid it paints: columns
+/// reversed, each cell at its mirrored column with its left and right
+/// margins and borders swapped.
 fn mirror_table(cols: &mut [f32], rows: &mut [Vec<TableCell>]) {
     let n = cols.len();
     cols.reverse();

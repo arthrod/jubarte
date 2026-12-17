@@ -307,10 +307,25 @@ fn cjk_hangs(c: char) -> bool {
 
 /// Width of the hanging punctuation that ends a wrap unit. The line's fit
 /// test leaves it out: "予定です。" stays on one line with "。" past the edge.
+#[cfg(test)]
 fn hanging_punct_width(fonts: &Fonts, unit: &[WrapPiece<'_>]) -> f32 {
-    let Some((run, tok, w)) = unit.last() else {
-        return 0.0;
-    };
+    unit.last().map_or(0.0, |&(run, tok, w)| {
+        hanging_piece_width(
+            fonts,
+            (run, tok, w),
+            &ink_pieces(fonts, &run.style, &run.text),
+        )
+    })
+}
+
+/// [`hanging_punct_width`] of the unit that ends in `(run, tok, w)`, with
+/// the faces `run_faces` the run's text paints in, measured once per run
+/// (#441 review: a paragraph of marks measured its run once per mark).
+fn hanging_piece_width(
+    fonts: &Fonts,
+    (run, tok, w): WrapPiece<'_>,
+    run_faces: &[InkPiece<'_>],
+) -> f32 {
     let body = tok.trim_end_matches(cjk_hangs);
     if body.len() == tok.len() {
         return 0.0;
@@ -323,14 +338,7 @@ fn hanging_punct_width(fonts: &Fonts, unit: &[WrapPiece<'_>]) -> f32 {
     let base = run.text.as_ptr() as usize;
     let at = (tok.as_ptr() as usize).wrapping_sub(base);
     let body_w = if at + tok.len() <= run.text.len() {
-        width_in_pieces(
-            fonts,
-            &ink_pieces(fonts, &run.style, &run.text),
-            at,
-            body.len(),
-            size,
-            kern,
-        )
+        width_in_pieces(fonts, run_faces, at, body.len(), size, kern)
     } else {
         fonts
             .get(ink_face(fonts, &run.style, &run.text))
@@ -973,6 +981,9 @@ pub(super) fn wrap_runs_segment(
     // run boundary inside a word is not a break (`birds` + bold `.`), so
     // pieces glue into units and a unit wraps whole (fixtures_500 014babb2).
     let mut units: Vec<(Vec<WrapPiece<'_>>, bool)> = Vec::new();
+    // Each unit's hanging punctuation (`hanging_piece_width`), set as its
+    // last piece is placed.
+    let mut hangs: Vec<f32> = Vec::new();
     let mut open = false;
     for run in runs {
         if run.math.is_some() || run.pic.is_some() {
@@ -983,6 +994,7 @@ pub(super) fn wrap_runs_segment(
                 .or_else(|| run.pic.as_ref().map(|img| img.w.max(1.0)))
                 .unwrap_or(0.0);
             units.push((vec![(run, run.text.as_str(), w)], false));
+            hangs.push(0.0);
             open = false;
             continue;
         }
@@ -990,6 +1002,7 @@ pub(super) fn wrap_runs_segment(
         // own, but the page fills it in (patch_stylerefs).
         if run.text.is_empty() && (run.strut || run.styleref.is_some()) {
             units.push((vec![(run, "", 0.0)], false));
+            hangs.push(0.0);
             open = false;
             continue;
         }
@@ -1039,10 +1052,16 @@ pub(super) fn wrap_runs_segment(
                             || (!prev.is_some_and(is_cjk_break_char)
                                 && !tok.chars().next().is_some_and(is_cjk_break_char))
                     });
-                if glue && let Some((unit, _)) = units.last_mut() {
+                let hang = hanging_piece_width(fonts, (run, tok, w), &run_faces);
+                if glue
+                    && let Some((unit, _)) = units.last_mut()
+                    && let Some(last) = hangs.last_mut()
+                {
                     unit.push((run, tok, w));
+                    *last = hang;
                 } else {
                     units.push((vec![(run, tok, w)], is_space));
+                    hangs.push(hang);
                 }
                 open = !is_space && i == last && !breaks_after(run, tok);
             }
@@ -1143,7 +1162,7 @@ pub(super) fn wrap_runs_segment(
             && overflow <= fit.squeeze.share * line_spaces
             && (!fit.squeeze.word_cap || overflow <= SQUEEZE_WORD_SHARE * (w + space_w))
             || fit.squeeze.line_share > 0.0 && overflow <= fit.squeeze.line_share * limit;
-        let hang = hanging_punct_width(fonts, &unit);
+        let hang = hangs[ui];
         // A space hangs past the edge unless one space is wider than the
         // line: then each is a line of its own, as each character is
         // (2b479f55f8's 1.4pt column; Word stacks "r", " ", "c"), except
