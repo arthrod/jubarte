@@ -8325,12 +8325,19 @@ impl<'a> Layout<'a> {
                     let w: f32 = (0..cell.colspan)
                         .map(|i| col_w.get(cell.col + i).copied().unwrap_or(80.0))
                         .sum();
-                    let h: f32 = work
+                    let span: f32 = work
                         .iter()
                         .skip(ri)
                         .take(cell.rowspan.max(1))
                         .map(|w| w.1)
                         .sum();
+                    // A merged cell's box never crosses the page foot:
+                    // Word closes the merge there and continues it on
+                    // the next page over the rows that are left in it
+                    // (#378).
+                    let room = y_top - self.body_floor;
+                    let cut = cell.rowspan > 1 && span > room;
+                    let h: f32 = if cut { room.max(0.0) } else { span };
                     let bottom = y_top - h;
                     // In compatibilityMode 15 the text starts its margin, or
                     // half its own left rule when wider, past the grid line
@@ -8379,7 +8386,8 @@ impl<'a> Layout<'a> {
                     // header rows lost theirs at screen resolutions).
                     let mut under_rules = (self.pages.len(), self.current().ops.len());
                     let last_row = ri + cell.rowspan.max(1) >= work.len()
-                        || matches!(work[ri].0, RowSrc::Head(_));
+                        || matches!(work[ri].0, RowSrc::Head(_))
+                        || cut;
                     let last_col = cell.col + cell.colspan >= col_w.len();
                     self.stroke_cell(
                         [x, bottom, w, h],
@@ -8802,18 +8810,18 @@ impl<'a> Layout<'a> {
         }
         // Word breaks a centred or bottom-aligned row like any other
         // (va6_Ctr/Bot/Top_0930 probes).
-        // A row that only continues a merge cut at the page end stays
-        // whole: the merged cell's box spans it, and a cut would leave
-        // the merge's rest without the cell that holds it (#366).
-        if work[..ri].iter().enumerate().any(|(r, (src, ..))| {
-            matches!(src, RowSrc::Owned(_))
-                && src
-                    .cells()
-                    .iter()
-                    .any(|c| c.rowspan > 1 && r + c.rowspan > ri)
-        }) {
-            return;
-        }
+        // A row that only continues a merge is cut like any other row
+        // (#378): the merge's region closes at the page foot and
+        // continues on the next page over the rows that are left in it.
+        // The merge this row continues: the earlier entry whose merged
+        // cell's span covers it.
+        let merge = work[..ri].iter().enumerate().find_map(|(r, (src, ..))| {
+            src.cells()
+                .iter()
+                .enumerate()
+                .find(|(_, c)| c.rowspan > 1 && r + c.rowspan > ri)
+                .map(|(ci, c)| (r, ci, c.clone()))
+        });
         // Our estimate of a row holding nested tables runs long (00f45b1b's
         // brochure row: 568.7pt against the 554.4pt page Word fits it on),
         // so such a row stays whole when it nearly fits the room left.
@@ -8919,6 +8927,20 @@ impl<'a> Layout<'a> {
             })
             .filter(|(span, _)| ri + span <= work.len())
             .collect();
+        // The merge that continues over this row's cut: the merged
+        // cell's span grows with the cut, and the tail carries the
+        // merged column as an empty cell over the rows that are left in
+        // the merge (Word's cut row, #378).
+        if let Some((r, ci, merged)) = merge {
+            let left = r + merged.rowspan - ri;
+            Self::grow_merge(work, r, ci);
+            let cont = Self::continuation_cell(&merged, left);
+            let at = tail
+                .iter()
+                .position(|c| c.col > merged.col)
+                .unwrap_or(tail.len());
+            tail.insert(at, cont);
+        }
         work[ri] = (
             RowSrc::Head(head),
             (head_h + rules).min(room - 0.01),
@@ -10396,6 +10418,52 @@ impl<'a> Layout<'a> {
             CHAP_PAGE_MARK.to_string()
         } else {
             self.section_page_label()
+        }
+    }
+
+    /// The merged cell of an earlier entry grows its span by one
+    /// entry: the row that continues the merge was cut, and both its
+    /// parts are in the merge. A merged cell in a parsed row cannot
+    /// change in place, so the entry becomes owned.
+    fn grow_merge(work: &mut [(RowSrc<'_>, f32, bool, f32)], r: usize, ci: usize) {
+        if matches!(work[r].0, RowSrc::Orig(_)) {
+            let owned = work[r].0.cells().to_vec();
+            work[r].0 = RowSrc::Owned(owned);
+        }
+        if let RowSrc::Owned(cells) | RowSrc::Head(cells) = &mut work[r].0
+            && let Some(cell) = cells.get_mut(ci)
+        {
+            cell.rowspan += 1;
+        }
+    }
+
+    /// The merged column of a cut row's tail: an empty cell over the
+    /// rows that are left in the merge. The merged cell's own text
+    /// stays where it was painted, so it is not repeated here (#378).
+    fn continuation_cell(merged: &TableCell, rowspan: usize) -> TableCell {
+        TableCell {
+            paras: Vec::new(),
+            nested: Vec::new(),
+            nested_at: Vec::new(),
+            col: merged.col,
+            colspan: merged.colspan,
+            rowspan: rowspan.max(1),
+            fill: merged.fill,
+            fill_explicit: merged.fill_explicit,
+            valign_center: false,
+            valign_bottom: false,
+            align: merged.align,
+            pad_l: merged.pad_l,
+            pad_r: merged.pad_r,
+            pad_t: merged.pad_t,
+            pad_b: merged.pad_b,
+            nowrap: false,
+            vertical: false,
+            hide_mark: true,
+            grid_skip: false,
+            borders: merged.borders,
+            style_fill: merged.style_fill,
+            pref: merged.pref,
         }
     }
 
