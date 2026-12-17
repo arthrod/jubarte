@@ -240,6 +240,32 @@ pub(super) fn walk_container(
             };
             if !blank || (!page_br && !sect_br && !column_br && !sect_mark) {
                 blocks.push(block);
+            } else if page_br
+                && sect_here.is_none()
+                && para_mark_rev(dom, child).is_some()
+                && let (Some(run_style), Block::Paragraph { style, .. }) =
+                    (break_run.clone(), &block)
+            {
+                // A paragraph whose only content is a page break and whose
+                // mark is revised lays that mark's line on the page before
+                // the break, and the change bar runs through it, down to
+                // the line's own space after (Word 16, #419: probe z02
+                // bars 72.0-122.88, the empty line's box at 97.44-112.88
+                // plus its 10pt space after). Word draws the line as the
+                // break's run in the revision's colour, without an
+                // underline. An unrevised mark lays no such line (probe
+                // z04), so that case keeps its old shape.
+                let mut style = style.clone();
+                style.before = 0.0;
+                style.before_auto = false;
+                blocks.push(Block::Paragraph {
+                    runs: vec![TextRun::new(" ", run_style)],
+                    style,
+                    list: false,
+                    images: Vec::new(),
+                    boxes: Vec::new(),
+                    bookmarks: Vec::new(),
+                });
             } else if (column_br || (page_br && sect_here.is_none()))
                 && let (Some(run_style), Block::Paragraph { style, .. }) = (break_run, &block)
                 && settings_compat_mode(ctx.pkg) >= 15

@@ -54686,3 +54686,74 @@ fn a_change_bar_stops_at_the_bottom_margin_when_the_space_after_does_not_fit() {
         "the bar runs from the body's top to the bottom margin: {h}"
     );
 }
+
+/// A revised paragraph, then a paragraph whose mark is inserted and whose
+/// only content is an inserted page break. Word lays the mark's line on
+/// the page before the break and runs the change bar through it, down to
+/// that line's own space after (Word 16 probe z02, 2026-12-11: the bar
+/// covers 72.0-122.88 on page one — the empty line's box at 97.44-112.88
+/// plus its 10pt space after; issue #419).
+#[test]
+fn a_change_bar_runs_through_the_line_of_an_inserted_mark_that_holds_a_page_break() {
+    let body = "<w:p><w:pPr><w:rPr><w:ins w:id=\"1\" w:author=\"A\" \
+         w:date=\"2026-12-11T00:00:00Z\"/></w:rPr></w:pPr>\
+         <w:ins w:id=\"2\" w:author=\"A\" w:date=\"2026-12-11T00:00:00Z\">\
+         <w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+         <w:p><w:pPr><w:rPr><w:ins w:id=\"3\" w:author=\"A\" \
+         w:date=\"2026-12-11T00:00:00Z\"/></w:rPr></w:pPr>\
+         <w:ins w:id=\"4\" w:author=\"A\" w:date=\"2026-12-11T00:00:00Z\">\
+         <w:r><w:br w:type=\"page\"/></w:r></w:ins></w:p>\
+         <w:p><w:r><w:t>After</w:t></w:r></w:p>";
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the break paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (x, y, w, h) = bars[0];
+    assert!(
+        (x - 36.0).abs() < 0.1,
+        "the bar stands left of the margin: {x}"
+    );
+    assert!(
+        (w - 0.72).abs() < 0.02,
+        "the bar keeps Word's 0.72pt width: {w}"
+    );
+    // 720 is the body's top in PDF coordinates. The revised line's box is
+    // 15.44pt (Calibri 11 at 1.15) and the mark's empty line another
+    // 15.44pt, each with the paragraph's own 10pt space after: 25.44 +
+    // 25.44.
+    assert!(
+        (h - 50.88).abs() < 0.5,
+        "the bar covers the empty line and its space after: {h}"
+    );
+    assert!(
+        (y - (720.0 - 50.88)).abs() < 0.5,
+        "the bar ends below the empty line's space after: {y}"
+    );
+}
+
+/// The guard: an inserted page break in a paragraph whose mark is not
+/// inserted keeps today's output. Word bars no empty line there (Word 16
+/// probe z04, 2026-12-11: the bar ends at 97.44, the revised line's box
+/// plus its own space after, and the break paragraph lays no line of its
+/// own in ours).
+#[test]
+fn an_inserted_page_break_under_an_unrevised_mark_keeps_its_bar() {
+    let body = "<w:p><w:pPr><w:rPr><w:ins w:id=\"1\" w:author=\"A\" \
+         w:date=\"2026-12-11T00:00:00Z\"/></w:rPr></w:pPr>\
+         <w:ins w:id=\"2\" w:author=\"A\" w:date=\"2026-12-11T00:00:00Z\">\
+         <w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+         <w:p><w:ins w:id=\"3\" w:author=\"A\" w:date=\"2026-12-11T00:00:00Z\">\
+         <w:r><w:br w:type=\"page\"/></w:r></w:ins></w:p>\
+         <w:p><w:r><w:t>After</w:t></w:r></w:p>";
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the break paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (h - 25.44).abs() < 0.5,
+        "the bar stops at the revised line's box and its space after: {h}"
+    );
+    assert!(
+        (y - (720.0 - 25.44)).abs() < 0.5,
+        "the bar ends at the revised line: {y}"
+    );
+}
