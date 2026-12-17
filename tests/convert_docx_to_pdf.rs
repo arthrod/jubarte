@@ -12776,9 +12776,65 @@ fn list_items_body() -> &'static str {
 
 #[test]
 fn numpr_without_numbering_xml_still_converts() {
-    // Soffice draws no marker when numbering.xml is absent (numbered_list fixture).
+    // Word still numbers the paragraphs when numbering.xml is absent (#385);
+    // the fixture only has to keep converting to one page.
     let pdf = docx_to_pdf(&numbering_docx(list_items_body(), None)).expect("convert");
     assert_eq!(pdf_page_count(&pdf), 1);
+}
+
+/// #385: a package with no numbering part at all still numbers the
+/// paragraphs whose numPr names a numId. Word paints "1." "2." "3."
+/// "4." at the left margin and tabs the item text to the first default
+/// stop (0.5in = 36pt after the margin), as its own PDF shows.
+#[test]
+fn numbering_without_a_numbering_part_gets_words_default_decimal_list() {
+    let body = "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr>\
+         <w:r><w:t>First item</w:t></w:r></w:p>\
+       <w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr>\
+         <w:r><w:t>Second item</w:t></w:r></w:p>\
+       <w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr>\
+         <w:r><w:t>Third item</w:t></w:r></w:p>\
+       <w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr>\
+         <w:r><w:t>Fourth item</w:t></w:r></w:p>\
+       <w:sectPr/>";
+    let pdf = docx_to_pdf(&numbering_docx(body, None)).expect("convert default list");
+    for (label, item) in [
+        ("1.", "First item"),
+        ("2.", "Second item"),
+        ("3.", "Third item"),
+        ("4.", "Fourth item"),
+    ] {
+        let (label_x, _) = pdf_glyph_text_xy(&pdf, label)
+            .unwrap_or_else(|| panic!("{label} must be painted at the margin"));
+        assert!(
+            (label_x - 72.0).abs() < 1.0,
+            "{label} sits at the left margin 72, not {label_x}"
+        );
+        let (item_x, _) =
+            pdf_glyph_text_xy(&pdf, item).unwrap_or_else(|| panic!("{item} must be painted"));
+        assert!(
+            (item_x - 108.0).abs() < 1.0,
+            "{item} starts at the first default tab stop 108, not {item_x}"
+        );
+    }
+}
+
+/// #385: numId 0 means no numbering, with or without a numbering part.
+#[test]
+fn numbering_without_a_numbering_part_keeps_num_id_zero_unnumbered() {
+    let body = "<w:p><w:pPr><w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"0\"/></w:numPr></w:pPr>\
+         <w:r><w:t>Plain item</w:t></w:r></w:p>\
+       <w:sectPr/>";
+    let pdf = docx_to_pdf(&numbering_docx(body, None)).expect("convert numId 0");
+    assert!(
+        pdf_glyph_text_xy(&pdf, "1.").is_none(),
+        "numId 0 paints no number"
+    );
+    let (item_x, _) = pdf_glyph_text_xy(&pdf, "Plain item").expect("text painted");
+    assert!(
+        (item_x - 72.0).abs() < 1.0,
+        "an unnumbered paragraph stays at the margin 72, not {item_x}"
+    );
 }
 
 #[test]

@@ -46,6 +46,33 @@ fn lvl(ilvl: u32, fmt: &str, text: &str, extra: &str) -> String {
 }
 
 #[test]
+fn a_package_without_a_numbering_part_numbers_its_paragraphs() {
+    // #385: Word numbers a paragraph whose numPr names a numId even
+    // when the package carries no numbering part: a plain decimal list
+    // at the margin, counted per numId and level.
+    let mut n = Numbering::without_numbering_part();
+    let labels: Vec<String> = [0, 0, 0, 0]
+        .iter()
+        .map(|&l| n.next_marker("2", l).to_string())
+        .collect();
+    assert_eq!(labels, ["1.\t", "2.\t", "3.\t", "4.\t"]);
+    // Another numId counts on its own, and numId 0 is no numbering.
+    assert_eq!(n.next_marker("3", 0), "1.\t");
+    assert_eq!(n.next_marker("0", 0), "");
+}
+
+#[test]
+fn a_numbering_part_keeps_an_undefined_num_id_unnumbered() {
+    // #385: a package with a numbering part keeps Word's behaviour: a
+    // numId it does not define is no numbering at all.
+    let mut n = numbering_xml(
+        &lvl(0, "decimal", "%1.", ""),
+        r#"<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>"#,
+    );
+    assert_eq!(n.next_marker("2", 0), "");
+}
+
+#[test]
 fn a_label_naming_a_deeper_level_is_no_label_but_still_counts() {
     // Word probe lvl_undef_1010: `%1.%3` on level 1 prints nothing and
     // drops the list indent, yet restarts level 2 (i, ii, then i).
@@ -153,7 +180,10 @@ fn lvl_override_replaces_the_abstract_is_lgl() {
 }
 
 #[test]
-fn missing_numbering_xml_emits_no_marker() {
+fn a_numbering_that_defines_no_such_num_id_emits_no_marker() {
+    // A package that HAS a numbering part leaves an undefined numId
+    // unnumbered, as Word does; only a package with no numbering part at
+    // all falls back to the default decimal list (#385).
     let mut n = Numbering::default();
     assert_eq!(n.next_marker("2", 0), "");
 }
