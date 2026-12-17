@@ -10008,7 +10008,13 @@ impl<'a> Layout<'a> {
                 }
                 let h = hf_break_box(self.fonts, r);
                 self.hf_break_fill(&header, i, band, h);
-                self.hf_rev_bar(std::slice::from_ref(r), r.hf_para.as_deref(), band, h);
+                self.hf_rev_bar(
+                    std::slice::from_ref(r),
+                    r.hf_para.as_deref(),
+                    band,
+                    h,
+                    hf_after(r.hf_para.as_deref()),
+                );
                 if let Some(p) = r.hf_para.as_deref() {
                     let prev = header[..i].iter().rev().find_map(|n| n.hf_para.as_deref());
                     let next = header[i + 1..].iter().find_map(|n| n.hf_para.as_deref());
@@ -10051,7 +10057,14 @@ impl<'a> Layout<'a> {
                     .and_then(|(l, _)| l.first())
                     .is_some_and(|r| r.hf_cont);
                 self.draw_hf_line(line, y, align, wraps_on);
-                self.hf_rev_bar(line, para.as_deref(), top, line_h);
+                // The bar runs through the space the paragraph leaves under
+                // its last line (Word 16, #421): only the line that ends
+                // the paragraph leaves one.
+                let after = para
+                    .as_ref()
+                    .filter(|p| next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p)))
+                    .map_or(0.0, |p| p.after);
+                self.hf_rev_bar(line, para.as_deref(), top, line_h, after);
                 if let Some(p) = para.as_ref()
                     && next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p))
                 {
@@ -10081,7 +10094,13 @@ impl<'a> Layout<'a> {
                 }
                 let h = hf_break_box(self.fonts, r);
                 self.hf_break_fill(&header, trail_at + i, top, h);
-                self.hf_rev_bar(std::slice::from_ref(r), r.hf_para.as_deref(), top, h);
+                self.hf_rev_bar(
+                    std::slice::from_ref(r),
+                    r.hf_para.as_deref(),
+                    top,
+                    h,
+                    hf_after(r.hf_para.as_deref()),
+                );
                 top -= h;
             }
             if let Some((color, width)) = self.header_bottom.filter(|_| !line_rules && !lead_rules)
@@ -10221,7 +10240,13 @@ impl<'a> Layout<'a> {
                     let h = hf_break_box(self.fonts, r);
                     bottom += r.para_gap;
                     self.hf_break_fill(&footer, i, bottom + h, h);
-                    self.hf_rev_bar(std::slice::from_ref(r), r.hf_para.as_deref(), bottom + h, h);
+                    self.hf_rev_bar(
+                        std::slice::from_ref(r),
+                        r.hf_para.as_deref(),
+                        bottom + h,
+                        h,
+                        hf_after(r.hf_para.as_deref()),
+                    );
                     // Its borders paint too (probe fb_f4_0930: the empty
                     // opening paragraph's bottom rule, c73c128db4's footer4).
                     if let Some(p) = r.hf_para.as_deref() {
@@ -10265,7 +10290,19 @@ impl<'a> Layout<'a> {
                 }
                 self.draw_hf_line(line, y + baselines[i], align, wraps_on);
                 let (ascent, line_h) = metrics[i];
-                self.hf_rev_bar(line, para.as_deref(), y + baselines[i] + ascent, line_h);
+                // The bar runs through the space the paragraph leaves under
+                // its last line (Word 16, #421).
+                let after = para
+                    .as_ref()
+                    .filter(|p| next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p)))
+                    .map_or(0.0, |p| p.after);
+                self.hf_rev_bar(
+                    line,
+                    para.as_deref(),
+                    y + baselines[i] + ascent,
+                    line_h,
+                    after,
+                );
                 if let Some(p) = para.as_ref()
                     && next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p))
                 {
@@ -10283,17 +10320,31 @@ impl<'a> Layout<'a> {
                 for (i, r) in footer.iter().enumerate().skip(last + 1) {
                     let h = hf_break_box(self.fonts, r);
                     self.hf_break_fill(&footer, i, top, h);
-                    self.hf_rev_bar(std::slice::from_ref(r), r.hf_para.as_deref(), top, h);
+                    self.hf_rev_bar(
+                        std::slice::from_ref(r),
+                        r.hf_para.as_deref(),
+                        top,
+                        h,
+                        hf_after(r.hf_para.as_deref()),
+                    );
                     top -= h + r.para_gap;
                 }
             } else {
                 // A part of empty paragraphs stands on w:footer, its last
                 // lowest (9b22b88370's pPrChange footer).
-                let mut bottom = self.page.footer.max(0.0) + foot_after;
+                let mut bottom = self.page.footer.max(0.0)
+                    + foot_after
+                    + hf_after(footer.last().and_then(|r| r.hf_para.as_deref()));
                 for (i, r) in footer.iter().enumerate().rev() {
                     let h = hf_break_box(self.fonts, r);
                     self.hf_break_fill(&footer, i, bottom + h, h);
-                    self.hf_rev_bar(std::slice::from_ref(r), r.hf_para.as_deref(), bottom + h, h);
+                    self.hf_rev_bar(
+                        std::slice::from_ref(r),
+                        r.hf_para.as_deref(),
+                        bottom + h,
+                        h,
+                        hf_after(r.hf_para.as_deref()),
+                    );
                     // Their borders stand in for the part's fallback rule.
                     if let Some(p) = r.hf_para.as_deref() {
                         let next = footer[i + 1..].iter().find_map(|n| n.hf_para.as_deref());
@@ -10309,11 +10360,21 @@ impl<'a> Layout<'a> {
     }
 
     /// A revised header or footer line's change bar, `h` down from `top`
-    /// (9b22b88370's deleted header line and its footer).
-    fn hf_rev_bar(&mut self, line: &[TextRun], para: Option<&ParaStyle>, top: f32, h: f32) {
+    /// (9b22b88370's deleted header line and its footer). `after` is the
+    /// space the paragraph leaves under its last line: Word runs the bar
+    /// through it, as a body paragraph's bar runs through its own space
+    /// after (Word 16 probes, #417 and #421).
+    fn hf_rev_bar(
+        &mut self,
+        line: &[TextRun],
+        para: Option<&ParaStyle>,
+        top: f32,
+        h: f32,
+        after: f32,
+    ) {
         if line.iter().any(|r| r.rev) || para.is_some_and(|p| p.fmt_rev) {
             self.current().chrome_changed = true;
-            self.paint_rev_bar(self.rev_bar_x(), top - h, top);
+            self.paint_rev_bar(self.rev_bar_x(), top - h - after, top);
         }
     }
 
@@ -10864,4 +10925,11 @@ impl<'a> Layout<'a> {
             })
             .collect()
     }
+}
+
+/// The space a header or footer paragraph leaves under its last line: the
+/// change bar runs through it, as a body paragraph's bar runs through its
+/// own space after (Word 16 probes, #417 and #421).
+fn hf_after(para: Option<&ParaStyle>) -> f32 {
+    para.map_or(0.0, |p| p.after)
 }

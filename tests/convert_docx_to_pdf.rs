@@ -36147,8 +36147,13 @@ fn rev_bar_marks_revised_header_and_footer_lines() {
     };
     // From under the kept line (its top 756) down the deleted one and the
     // empty paragraph, above the body's 720.
+    // Word 16 probe (PyMuPDF, 2026-12-11): on this shape Word's bar ends at
+    // 679.68 - the empty paragraph's line box plus its own space after, as
+    // every header bar does (#421) - so it reaches 0.32pt into the body.
+    // The old bound (> 680) came from 9b22b88370 and no faithful renderer
+    // can meet it here: Word itself does not.
     assert!(
-        top > 725.0 && top < 740.0 && bot > 680.0,
+        top > 725.0 && top < 740.0 && bot > 679.0,
         "beside the deleted lines only: {header:?}"
     );
     let footer = pdf_page_bar_spans(&docx_to_pdf(&footer_part_docx(part)).expect("footer"));
@@ -36158,13 +36163,16 @@ fn rev_bar_marks_revised_header_and_footer_lines() {
     assert!(bot < 60.0 && top < 90.0, "in the footer band: {footer:?}");
     // 9b22b88370's default footer is one empty paragraph with a
     // pPrChange: Word bars it on w:footer (805.9 -> 784.6 from the top).
+    // Word 16 probe (PyMuPDF, 2026-12-11): on this shape Word's bar ends
+    // at 61.44 - the empty paragraph's line box plus its own space after
+    // (#421). The old bound (< 60) stopped at the line's box.
     let empty = "<w:p><w:pPr><w:pPrChange w:id=\"3\" w:author=\"A\"><w:pPr><w:ind w:right=\"360\"/></w:pPr></w:pPrChange></w:pPr></w:p>";
     let footer = pdf_page_bar_spans(&docx_to_pdf(&footer_part_docx(empty)).expect("empty footer"));
     let [(bot, top)] = footer[0][..] else {
         panic!("one bar beside the empty footer paragraph: {footer:?}");
     };
     assert!(
-        (bot - 36.0).abs() < 1.0 && top > 45.0 && top < 60.0,
+        (bot - 36.0).abs() < 1.0 && top > 45.0 && top < 62.0,
         "on w:footer: {footer:?}"
     );
 }
@@ -54755,5 +54763,188 @@ fn an_inserted_page_break_under_an_unrevised_mark_keeps_its_bar() {
     assert!(
         (y - (720.0 - 25.44)).abs() < 0.5,
         "the bar ends at the revised line: {y}"
+    );
+}
+
+/// Word 16 probe h_after12 (PyMuPDF, 2026-12-11): a header whose inserted
+/// paragraph has w:after 240 draws its change bar from the header's top
+/// (36) down to 63.36 - the 15.36pt line box plus the 12pt space after.
+/// Ours stopped at the line's box (51.44): the bar runs down through the
+/// paragraph's own space after, as a body paragraph's bar does (#417).
+#[test]
+fn a_header_change_bar_runs_through_its_space_after() {
+    let hdr = "<w:p><w:pPr><w:spacing w:after=\"240\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Head</w:t></w:r></w:ins></w:p>";
+    let pdf = docx_to_pdf(&header_part_docx(hdr)).expect("revised header");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (x, y, w, h) = bars[0];
+    assert!(
+        (x - 36.0).abs() < 0.1,
+        "the bar stands left of the margin: {x}"
+    );
+    assert!(
+        (w - 0.72).abs() < 0.02,
+        "the bar keeps Word's 0.72pt width: {w}"
+    );
+    // Word: the 15.36pt line box plus the paragraph's 12pt space after.
+    assert!(
+        (h - 27.36).abs() < 0.5,
+        "the bar covers the line and its space after: {h}"
+    );
+    assert!(
+        (y - (792.0 - 63.36)).abs() < 0.5,
+        "the bar ends 12pt below the line's box: {y}"
+    );
+}
+
+/// Word 16 probe h_after0: a header paragraph with w:after 0 keeps its bar
+/// at the line's box (36 to 51.36). The space after is what lengthens it.
+#[test]
+fn a_header_change_bar_stops_at_its_line_box_without_a_space_after() {
+    let hdr = "<w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Head</w:t></w:r></w:ins></w:p>";
+    let pdf = docx_to_pdf(&header_part_docx(hdr)).expect("revised header");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (h - 15.36).abs() < 0.5,
+        "the bar covers the line's box alone: {h}"
+    );
+    assert!(
+        (y - (792.0 - 51.36)).abs() < 0.5,
+        "the bar ends at the line's box: {y}"
+    );
+}
+
+/// Word 16 probe h_empty_del: a header whose only revision is a deleted
+/// paragraph mark draws its bar over that empty line's box and the space
+/// after it (36 to 61.44).
+#[test]
+fn an_empty_revised_header_paragraphs_bar_runs_through_its_space_after() {
+    let hdr = "<w:p><w:pPr><w:rPr>\
+         <w:del w:id=\"301\" w:author=\"A\" w:date=\"2026-09-26T15:25:00Z\"/>\
+         </w:rPr></w:pPr></w:p>";
+    let pdf = docx_to_pdf(&header_part_docx(hdr)).expect("deleted header mark");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (h - 25.44).abs() < 0.5,
+        "the bar covers the empty line and its space after: {h}"
+    );
+    assert!(
+        (y - (792.0 - 61.44)).abs() < 0.5,
+        "the bar ends at the space under the empty line: {y}"
+    );
+}
+
+/// Word 16 probe f_after12: a footer whose inserted paragraph has
+/// w:after 240 draws its change bar down to the footer's bottom edge
+/// (756) - the 15.36pt line box and the 12pt space after it. The footer
+/// is laid from the bottom up, so the space after sits under the line.
+#[test]
+fn a_footer_change_bar_runs_through_its_space_after() {
+    let ftr = "<w:p><w:pPr><w:spacing w:after=\"240\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Foot</w:t></w:r></w:ins></w:p>";
+    let pdf = docx_to_pdf(&footer_part_docx(ftr)).expect("revised footer");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (h - 27.36).abs() < 0.5,
+        "the bar covers the line and its space after: {h}"
+    );
+    assert!(
+        (y - (792.0 - 756.0)).abs() < 0.5,
+        "the bar ends at the footer's bottom edge: {y}"
+    );
+}
+
+/// Word 16 probe f_empty_del: a footer of empty paragraphs whose mark is
+/// deleted draws its bar from the empty line's box (730.56) down to the
+/// footer's bottom edge (756) - the line's box and its space after.
+#[test]
+fn an_empty_revised_footer_paragraphs_bar_runs_through_its_space_after() {
+    let ftr = "<w:p><w:pPr><w:rPr>\
+         <w:del w:id=\"601\" w:author=\"A\" w:date=\"2026-09-26T15:25:00Z\"/>\
+         </w:rPr></w:pPr></w:p>";
+    let pdf = docx_to_pdf(&footer_part_docx(ftr)).expect("deleted footer mark");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (h - 25.44).abs() < 0.5,
+        "the bar covers the empty line and its space after: {h}"
+    );
+    assert!(
+        (y - (792.0 - 756.0)).abs() < 0.5,
+        "the bar ends at the footer's bottom edge: {y}"
+    );
+}
+
+/// The guard: an unrevised header or footer draws no change bar.
+#[test]
+fn an_unrevised_header_or_footer_keeps_no_change_bar() {
+    let plain = "<w:p><w:r><w:t>Plain</w:t></w:r></w:p>";
+    let header = docx_to_pdf(&header_part_docx(plain)).expect("plain header");
+    assert!(
+        change_bars(&header).is_empty(),
+        "an unrevised header draws no bar: {:?}",
+        change_bars(&header)
+    );
+    let footer = docx_to_pdf(&footer_part_docx(plain)).expect("plain footer");
+    assert!(
+        change_bars(&footer).is_empty(),
+        "an unrevised footer draws no bar: {:?}",
+        change_bars(&footer)
+    );
+}
+
+/// The guard: a revised body paragraph's bar runs through its own space
+/// after, as it did in #417, and a revised header beside it runs through
+/// the header paragraph's own space after.
+#[test]
+fn a_revised_body_paragraphs_change_bar_stays_as_it_is() {
+    let body = "<w:p><w:pPr><w:spacing w:after=\"200\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>";
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("revised body paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (h - 25.44).abs() < 0.5,
+        "the bar covers the line and its space after: {h}"
+    );
+    assert!(
+        (y - (720.0 - 25.44)).abs() < 0.5,
+        "the bar ends 10pt below the last line's box: {y}"
+    );
+}
+
+/// Word 16 probe h_text_then_empty (PyMuPDF, 2026-12-11): a header whose
+/// last paragraph is an empty one with a deleted mark draws its bar over
+/// both lines and through the empty line's own space after (36 to 76.80).
+/// The trailing empty paragraph's space after reaches the bar as the
+/// leading one's does.
+#[test]
+fn a_header_change_bar_runs_through_a_trailing_empty_paragraphs_space_after() {
+    let hdr = "<w:p><w:pPr><w:spacing w:after=\"0\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Head</w:t></w:r></w:ins></w:p>\
+         <w:p><w:pPr><w:rPr>\
+         <w:del w:id=\"2\" w:author=\"A\" w:date=\"2026-09-26T15:25:00Z\"/>\
+         </w:rPr></w:pPr></w:p>";
+    let pdf = docx_to_pdf(&header_part_docx(hdr)).expect("revised header");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (h - 40.80).abs() < 0.5,
+        "the bar covers both lines and the empty one's space after: {h}"
+    );
+    assert!(
+        (y - (792.0 - 76.80)).abs() < 0.5,
+        "the bar ends below the empty line's box: {y}"
     );
 }
