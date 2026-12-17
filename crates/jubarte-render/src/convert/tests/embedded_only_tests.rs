@@ -905,6 +905,28 @@ fn a_family_with_an_embedded_copy_gets_no_stand_in() {
 }
 
 #[test]
+fn a_bold_only_embedded_copy_gets_no_stand_in_either() {
+    use super::font_table::parse_font_table_xml;
+    // PR #357 review: the stand-in guard asks `embedded_index` for the
+    // regular face, and that lookup falls back to any embedded style. A
+    // document that embeds Palatino Bold alone keeps its bold for bold runs.
+    let run = || {
+        let table = parse_font_table_xml(
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+        );
+        let mut fonts = Fonts::new();
+        fonts.insert_embedded("Palatino", true, false, FaceId::SerifItalic.bytes());
+        font::add_stand_in_faces(&mut fonts, &table, ["Palatino"]);
+        let bold = fonts.classify_in("Palatino", true, false, &table);
+        let own = std::ptr::eq(fonts.get(bold.0).bytes(), FaceId::SerifItalic.bytes());
+        (own, bold.1.step == FontStep::Embedded, fonts)
+    };
+    let (own, embedded_step, _fonts) = embedded_fonts_only(run);
+    assert!(own, "the embedded Palatino Bold paints the bold run");
+    assert!(embedded_step, "and the report says so");
+}
+
+#[test]
 fn a_quoted_font_list_does_not_replace_an_embedded_face() {
     use super::font_table::parse_font_table_xml;
     // `'Tahoma', Arial`: Word does not unquote the first token, so it names
