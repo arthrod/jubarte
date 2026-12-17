@@ -1453,7 +1453,7 @@ mod coverage_round_five_tests {
     }
 
     #[test]
-    fn rowspans_keep_rows_whole_and_bottom_alignment_uses_the_entire_span() {
+    fn rowspans_that_fit_stay_whole_and_bottom_alignment_uses_the_entire_span() {
         let fonts = fonts();
         let Block::Table {
             cols,
@@ -1475,6 +1475,8 @@ mod coverage_round_five_tests {
             rows[0][0].valign_center = center;
             rows[0][0].valign_bottom = bottom;
             let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+            // A row whose merged cell does not fit is cut like any other
+            // row (#366); this one fits, so it is not cut at all.
             assert!(lay.split_row_cells(&rows[0], 30.0, &cols).is_none());
             lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
             assert_eq!(contents(&lay.pages), "AB");
@@ -1484,6 +1486,264 @@ mod coverage_round_five_tests {
             );
             assert_eq!(lay.y, 196.0);
         }
+    }
+
+    /// Word's cut row (#366): the first cell of a row starts a vertical
+    /// merge over the row below it, and Word cuts that row at the page
+    /// end like any other row. The head keeps the paragraphs that fit
+    /// and closes the merge with the rule Word draws at the cut; the
+    /// tail carries the rest and still spans the rows the merge
+    /// continues over.
+    fn merged_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr><w:p>{line}<w:r><w:t>KNOWLEDGE</w:t><w:br/><w:t>STUDENTS</w:t></w:r></w:p><w:p>{line}<w:r><w:t>L1</w:t><w:br/><w:t>L2</w:t><w:br/><w:t>L3</w:t><w:br/><w:t>L4</w:t><w:br/><w:t>L5</w:t></w:r></w:p></w:tc><w:tc><w:p>{line}<w:r><w:t>Planning</w:t><w:br/><w:t>instruction for</w:t></w:r></w:p><w:p>{line}<w:r><w:t>tail line</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p>{line}<w:r><w:t>Evidence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"#
+            ),
+            &sheet(),
+        )
+    }
+
+    #[test]
+    fn a_row_that_starts_a_vertical_merge_breaks_across_pages_like_any_row() {
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = merged_fixture()
+        else {
+            unreachable!()
+        };
+        // Word's page: 49pt of room left above the bottom margin.
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 49.0;
+        lay.at_page_top = false;
+        lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
+        assert_eq!(lay.pages.len(), 2, "the row breaks at the page end");
+        let text = |p: &Page| {
+            p.ops
+                .iter()
+                .filter_map(|op| match op {
+                    Op::Text { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .concat()
+        };
+        let head = text(&lay.pages[0]);
+        let tail = text(&lay.pages[1]);
+        assert!(head.contains("KNOWLEDGE"), "{head}");
+        assert!(head.contains("STUDENTS"), "{head}");
+        assert!(head.contains("Planning"), "{head}");
+        assert!(head.contains("instruction for"), "{head}");
+        assert!(
+            !head.contains("L1"),
+            "the five-line paragraph stays whole: {head}"
+        );
+        assert!(!head.contains("tail line"), "{head}");
+        assert!(tail.contains("L1"), "{tail}");
+        assert!(tail.contains("L5"), "{tail}");
+        assert!(tail.contains("tail line"), "{tail}");
+        assert!(tail.contains("Evidence"), "{tail}");
+    }
+
+    #[test]
+    fn a_cut_merge_row_closes_its_head_and_keeps_its_tail_span() {
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = merged_fixture()
+        else {
+            unreachable!()
+        };
+        let col_w = resolved_col_widths(&fonts, &cols, &rows, &geom, 252.0);
+        let heights = table_row_heights(&fonts, &rows, &col_w, &geom);
+        let mut work = vec![
+            (RowSrc::Orig(&rows[0]), heights[0], false, 0.0),
+            (RowSrc::Orig(&rows[1]), heights[1], false, 0.0),
+        ];
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 49.0;
+        lay.split_work_row(&mut work, 0, &col_w, &geom);
+        assert_eq!(work.len(), 3, "the row is cut in two");
+        assert!(matches!(work[0].0, RowSrc::Head(_)));
+        assert_eq!(
+            work[0].0.cells()[0].rowspan,
+            1,
+            "the head closes the merge at the cut"
+        );
+        assert!(matches!(work[1].0, RowSrc::Owned(_)));
+        assert_eq!(
+            work[1].0.cells()[0].rowspan,
+            2,
+            "the tail keeps the merge over the row below"
+        );
+        // The row the merge continues over holds the rest of the merged
+        // cell and stays whole with it: the merge's box spans it.
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 49.0;
+        lay.split_work_row(&mut work, 2, &col_w, &geom);
+        assert_eq!(
+            work.len(),
+            3,
+            "a row that only continues a merge stays whole"
+        );
+    }
+
+    /// A row cut at a page end leaves a head above the break and a tail
+    /// below it, and a tail cut again leaves a second head: a row cut
+    /// three times stands for three heads and one tail, of which three
+    /// are extra slots. The rows after it keep their own place, and the
+    /// original index is the work index less the heads before it.
+    #[test]
+    fn a_row_cut_three_times_keeps_the_rows_after_it_on_their_own_index() {
+        let rows: Vec<Vec<TableCell>> = vec![vec![], vec![], vec![], vec![]];
+        let work: Vec<(RowSrc<'_>, f32, bool, f32)> = vec![
+            (RowSrc::Orig(&rows[0][..]), 10.0, false, 0.0),
+            (RowSrc::Head(Vec::new()), 10.0, false, 0.0),
+            (RowSrc::Head(Vec::new()), 10.0, false, 0.0),
+            (RowSrc::Head(Vec::new()), 10.0, false, 0.0),
+            (RowSrc::Owned(Vec::new()), 10.0, false, 0.0),
+            (RowSrc::Orig(&rows[2][..]), 10.0, false, 0.0),
+            (RowSrc::Orig(&rows[3][..]), 10.0, false, 0.0),
+        ];
+        // The cut row (the table's second) is still the second row.
+        assert_eq!(Layout::orig_row_index(&work, 4), 1);
+        // The rows after the chain keep their own place.
+        assert_eq!(Layout::orig_row_index(&work, 5), 2);
+        assert_eq!(Layout::orig_row_index(&work, 6), 3);
+    }
+
+    /// A table whose merge starts in its second row, under a tall row:
+    /// the tall row is cut first, and the merge row is cut after it, so
+    /// the work slots no longer match the table's rows.
+    fn merge_after_cut_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="1200" w:lineRule="exact"/></w:pPr>"#;
+        let paras = |tag: &str, n: usize| -> String {
+            (0..n)
+                .map(|i| format!(r#"<w:p>{line}<w:r><w:t>{tag}{i}</w:t></w:r></w:p>"#))
+                .collect()
+        };
+        let cont = |tag: &str| -> String {
+            format!(
+                r#"<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc><w:tc><w:p>{line}<w:r><w:t>{tag}</w:t></w:r></w:p></w:tc></w:tr>"#
+            )
+        };
+        let rows = format!(
+            r#"<w:tr><w:tc>{}</w:tc><w:tc>{}</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>{}</w:tc><w:tc>{}</w:tc></w:tr>{}{}"#,
+            paras("R0", 10),
+            paras("S0", 10),
+            paras("M1", 10),
+            paras("P1", 10),
+            cont("P2"),
+            cont("P3"),
+        );
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/><w:gridCol w:w="1600"/></w:tblGrid>{rows}</w:tbl>"#
+            ),
+            &sheet(),
+        )
+    }
+
+    /// A merge row cut after an earlier row of the same table was cut:
+    /// the rules the cut reads and the height the span's last row takes
+    /// are the ones of their own rows, not of the work slots they sit
+    /// in, which the earlier cut shifted.
+    #[test]
+    fn a_merge_cut_after_an_earlier_cut_reads_its_own_rows_rules_and_heights() {
+        let fonts = fonts();
+        let Block::Table {
+            cols,
+            rows,
+            mut geom,
+            ..
+        } = merge_after_cut_fixture()
+        else {
+            unreachable!()
+        };
+        // The rows tell themselves apart: the row above the merge
+        // restates a 6pt bottom border, the table's last row an exact
+        // 80pt height.
+        geom.bottom_above = vec![0.0, 6.0, 0.0, 0.0];
+        geom.row_min = vec![0.0, 0.0, 0.0, 80.0];
+        geom.row_exact = vec![false, false, false, true];
+        geom.rules = [0.0, 0.0, 0.0];
+        assert_eq!(
+            row_top_rule(&rows[1], &geom, 1),
+            6.0,
+            "the merge row carries its own 6pt rule"
+        );
+        let col_w = resolved_col_widths(&fonts, &cols, &rows, &geom, 252.0);
+        let heights = table_row_heights(&fonts, &rows, &col_w, &geom);
+        let mut work = vec![
+            (
+                RowSrc::Orig(&rows[0][..]),
+                heights[0],
+                false,
+                geom.row_min[0],
+            ),
+            (
+                RowSrc::Orig(&rows[1][..]),
+                heights[1],
+                false,
+                geom.row_min[1],
+            ),
+            (
+                RowSrc::Orig(&rows[2][..]),
+                heights[2],
+                false,
+                geom.row_min[2],
+            ),
+            (
+                RowSrc::Orig(&rows[3][..]),
+                heights[3],
+                false,
+                geom.row_min[3],
+            ),
+        ];
+        // The tall row above the merge is cut first: the work slots
+        // after it no longer match the table's rows.
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 100.0;
+        lay.split_work_row(&mut work, 0, &col_w, &geom);
+        assert_eq!(work.len(), 5, "the first row is cut in two");
+        // The merge row is cut in the second slot, the table's second
+        // row.
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        lay.y = lay.body_floor + 100.0;
+        lay.split_work_row(&mut work, 2, &col_w, &geom);
+        assert_eq!(work.len(), 6, "the merge row is cut in two");
+        assert!(matches!(work[2].0, RowSrc::Head(_)));
+        assert!(matches!(work[3].0, RowSrc::Owned(_)));
+        // The head closes under the rule of the row the merge starts
+        // in, not under the rule of the work slot it sits in.
+        let head_h: f32 = work[2]
+            .0
+            .cells()
+            .iter()
+            .map(|c| cell_content_height(&fonts, c, &col_w))
+            .fold(0.0_f32, f32::max);
+        assert_eq!(
+            work[2].1,
+            head_h + 6.0,
+            "the head closes under the merge row's own rule"
+        );
+        // The tail opens under the same rule.
+        let tail_h: f32 = work[3]
+            .0
+            .cells()
+            .iter()
+            .filter(|c| c.rowspan <= 1)
+            .map(|c| cell_content_height(&fonts, c, &col_w))
+            .fold(0.0_f32, f32::max);
+        assert_eq!(
+            work[3].1,
+            tail_h + 6.0,
+            "the tail opens under the merge row's own rule"
+        );
+        // The span's last row is the table's last row: it keeps its
+        // own exact height, read by its own index.
+        assert_eq!(work[5].1, 80.0, "the span's last row keeps its own height");
     }
 
     #[test]
@@ -1964,6 +2224,176 @@ mod coverage_round_five_tests {
             assert_eq!(para.style.after, after);
             assert_eq!(para.runs.len(), if source == "\n" { 0 } else { 1 });
         }
+    }
+
+    /// A table whose rows restate different bottom borders: the rule
+    /// above a row is the widest bottom border the row above restates
+    /// (0.5pt, 3pt and 6pt here), so every row carries a different top
+    /// rule. The first row is tall enough to be cut at the page end,
+    /// which shifts the work slots of the rows after it.
+    fn rules_after_cut_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="400" w:lineRule="exact"/></w:pPr>"#;
+        let cell = |paras: &str, sz: Option<u32>| -> String {
+            let borders = sz.map_or(String::new(), |sz| {
+                format!(r#"<w:tcBorders><w:bottom w:val="single" w:sz="{sz}"/></w:tcBorders>"#)
+            });
+            format!(r#"<w:tc><w:tcPr>{borders}</w:tcPr>{paras}</w:tc>"#)
+        };
+        let tall: String = (0..8)
+            .map(|i| format!(r#"<w:p>{line}<w:r><w:t>T{i}</w:t></w:r></w:p>"#))
+            .collect();
+        let one = |label: &str| format!(r#"<w:p>{line}<w:r><w:t>{label}</w:t></w:r></w:p>"#);
+        let exact = r#"<w:trPr><w:trHeight w:val="800" w:hRule="exact"/></w:trPr>"#;
+        let rows = format!(
+            r#"<w:tr>{0}</w:tr><w:tr>{1}{2}</w:tr><w:tr>{1}{3}</w:tr><w:tr>{1}{4}</w:tr>"#,
+            cell(&tall, Some(4)),
+            exact,
+            cell(&one("A"), Some(24)),
+            cell(&one("B"), Some(48)),
+            cell(&one("C"), None),
+        );
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/></w:tblGrid>{rows}</w:tbl>"#
+            ),
+            &sheet(),
+        )
+    }
+
+    /// A table cut at the page end: the rows after the cut sit in work
+    /// slots the cut shifted, and each of them draws the rule of its
+    /// own row under its text, not the rule of the slot it sits in
+    /// (#366).
+    #[test]
+    fn a_table_after_a_cut_row_paints_each_row_its_own_top_rule() {
+        let fonts = fonts();
+        let Block::Table {
+            cols, rows, geom, ..
+        } = rules_after_cut_fixture()
+        else {
+            unreachable!()
+        };
+        // The rows tell themselves apart: the rule above a row is the
+        // bottom border the row above restates.
+        assert_eq!(geom.bottom_above, vec![0.0, 0.5, 3.0, 6.0]);
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        // Word's page: 49pt of room left above the bottom margin.
+        lay.y = lay.body_floor + 49.0;
+        lay.at_page_top = false;
+        lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
+        assert_eq!(lay.pages.len(), 2, "the tall row breaks at the page end");
+        let page_of = |label: &str| -> usize {
+            lay.pages
+                .iter()
+                .position(|p| {
+                    p.ops
+                        .iter()
+                        .any(|op| matches!(op, Op::Text { text, .. } if text.as_str() == label))
+                })
+                .unwrap_or_else(|| panic!("{label} is not painted: {:?}", contents(&lay.pages)))
+        };
+        let y_of = |label: &str| -> f32 {
+            lay.pages
+                .iter()
+                .flat_map(|p| &p.ops)
+                .find_map(|op| match op {
+                    Op::Text { text, y, .. } if text.as_str() == label => Some(*y),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{label} is not painted"))
+        };
+        assert_eq!(
+            page_of("A"),
+            page_of("C"),
+            "the rows after the cut share the page"
+        );
+        // A row's text stands its own top rule below the row's edge, and
+        // the rows are 40pt tall: the text of a row sits one row's
+        // height below the row above it, less its own rule and plus the
+        // rule the row above it carries.
+        const RULE: [f32; 3] = [0.5, 3.0, 6.0];
+        const H: f32 = 40.0;
+        let (r1, r2, r3) = (y_of("A"), y_of("B"), y_of("C"));
+        close(r1 - r2, H - RULE[0] + RULE[1]);
+        close(r2 - r3, H - RULE[1] + RULE[2]);
+    }
+
+    /// A table whose first row is cut at the page end, with the row
+    /// after it citing a footnote: the note raises the floor, and the
+    /// row's own rule decides whether the row splits above it or moves
+    /// to the next page whole.
+    fn footnote_after_cut_fixture() -> Block {
+        let line = r#"<w:pPr><w:spacing w:before="0" w:after="0" w:line="200" w:lineRule="exact"/></w:pPr>"#;
+        let cell = |paras: &str, sz: Option<u32>| -> String {
+            let borders = sz.map_or(String::new(), |sz| {
+                format!(r#"<w:tcBorders><w:bottom w:val="single" w:sz="{sz}"/></w:tcBorders>"#)
+            });
+            format!(r#"<w:tc><w:tcPr>{borders}</w:tcPr>{paras}</w:tc>"#)
+        };
+        let one = |label: &str| format!(r#"<w:p>{line}<w:r><w:t>{label}</w:t></w:r></w:p>"#);
+        let tall: String = (0..24)
+            .map(|i| format!(r#"<w:p>{line}<w:r><w:t>T{i}</w:t></w:r></w:p>"#))
+            .collect();
+        let noted: String = ["A", "B", "C", "D"].iter().map(|l| one(l)).collect();
+        let rows = format!(
+            r#"<w:tr>{0}</w:tr><w:tr>{1}</w:tr><w:tr>{2}</w:tr>"#,
+            cell(&tall, Some(4)),
+            cell(&noted, Some(96)),
+            cell(&one("E"), None),
+        );
+        table(
+            &format!(
+                r#"<w:tbl><w:tblPr><w:tblLayout w:type="fixed"/><w:tblCellMar><w:left w:w="0"/><w:right w:w="0"/><w:top w:w="0"/><w:bottom w:w="0"/></w:tblCellMar></w:tblPr><w:tblGrid><w:gridCol w:w="1600"/></w:tblGrid>{rows}</w:tbl>"#
+            ),
+            &sheet(),
+        )
+    }
+
+    /// A row that cites a footnote after a cut: the rule the move
+    /// decision measures is the one of the row itself, not of the work
+    /// slot the cut shifted it into (#366).
+    #[test]
+    fn a_row_with_a_footnote_after_a_cut_measures_its_own_rule() {
+        let fonts = fonts();
+        let Block::Table {
+            cols,
+            mut rows,
+            geom,
+            ..
+        } = footnote_after_cut_fixture()
+        else {
+            unreachable!()
+        };
+        // The rows tell themselves apart: the row before the one that
+        // cites the note restates a 0.5pt rule, and the row that cites
+        // it a 12pt one.
+        assert_eq!(geom.bottom_above, vec![0.0, 0.5, 12.0]);
+        // The row's first paragraph cites the note.
+        rows[1][0].paras[0].runs[0].footnote_id = Some("1".into());
+        let mut lay = Layout::new(&fonts, page(), HfChrome::default(), 15);
+        // Word's page: 49pt of room left above the bottom margin.
+        lay.y = lay.body_floor + 49.0;
+        lay.at_page_top = false;
+        lay.emit_table_cells(&cols, &rows, &exact_style(), None, &geom, None);
+        let page_of = |label: &str| -> usize {
+            lay.pages
+                .iter()
+                .position(|p| {
+                    p.ops
+                        .iter()
+                        .any(|op| matches!(op, Op::Text { text, .. } if text.as_str() == label))
+                })
+                .unwrap_or_else(|| panic!("{label} is not painted"))
+        };
+        // The note raises the floor under the row, and the row splits
+        // above it: its first paragraph stays on the page the cut left
+        // it on, and the rest carries on to the next.
+        assert_eq!(
+            page_of("A"),
+            1,
+            "the row's first paragraph stays on the page the cut left it on"
+        );
+        assert_eq!(page_of("B"), 2, "the rest of the row carries on");
     }
 }
 
