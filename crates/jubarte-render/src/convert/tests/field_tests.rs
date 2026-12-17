@@ -260,8 +260,9 @@ fn omml_ssup_marks_sup_run_super() {
 
 #[test]
 fn omml_nary_emits_sum_chr_with_sub_sup() {
-    // Strict01 binomial: m:nary chr=∑, sub=k=0, sup=n. convert
-    // currently skips naryPr/chr and paints sub/sup at baseline.
+    // Strict01 binomial: m:nary chr=∑, sub=k=0, sup=n. The n-ary
+    // is one box: the operator, its limits and its operand.
+    let _font = stix_math();
     let xml = r#"<?xml version="1.0"?>
 <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
  xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">
@@ -289,19 +290,33 @@ fn omml_nary_emits_sum_chr_with_sub_sup() {
         joined.contains('∑'),
         "nary chr must emit ∑; joined={joined:?}"
     );
-    let sub = runs
+    // The n-ary is one box: the operator, its limits and its operand.
+    assert_eq!(runs.len(), 1, "joined={joined:?}");
+    let math = runs[0].math.as_ref().expect("the n-ary is a box");
+    let op = math
+        .glyphs
         .iter()
-        .find(|r| r.text.contains("\u{1D458}=0"))
+        .find(|g| g.text.contains('\u{2211}'))
+        .expect("operator");
+    let sub = math
+        .glyphs
+        .iter()
+        .find(|g| g.text.contains('\u{1D458}'))
         .expect("sub");
-    let sup = runs.iter().find(|r| r.text == "\u{1D45B}").expect("sup");
-    assert!(
-        matches!(sub.style.vert, VertAlign::Sub),
-        "nary sub must be Sub"
-    );
-    assert!(
-        matches!(sup.style.vert, VertAlign::Super),
-        "nary sup must be Super"
-    );
+    let sup = math
+        .glyphs
+        .iter()
+        .find(|g| g.text.contains('\u{1D45B}'))
+        .expect("sup");
+    let body = math
+        .glyphs
+        .iter()
+        .find(|g| g.text.contains('\u{1D465}'))
+        .expect("operand");
+    // Inline, the limits are scripts at the right of the operator and
+    // the operand follows them.
+    assert!(op.x < sub.x && sub.x <= body.x, "{math:?}");
+    assert!(sup.y > 0.0 && sub.y < 0.0, "{math:?}");
 }
 
 /// The runs of the first paragraph of a `w:document` body fragment.
@@ -321,6 +336,257 @@ fn math_runs(body: &str) -> Vec<TextRun> {
         .next()
         .expect("p");
     collect_runs(&dom, para, &Defaults::word().run, &ThemeFonts::default())
+}
+
+fn stix_math() -> math_font::MathFontGuard {
+    let bytes = include_bytes!("../../../../../tests/fixtures/fonts/STIXTwoMath.otf");
+    math_font::MathFontGuard::set(math_font::MathFont::from_bytes(bytes).expect("STIX Two Math"))
+}
+
+fn word_math_runs(body: &str) -> Vec<TextRun> {
+    struct Restore(RevisionStyle);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REVISIONS.with(|style| style.set(self.0));
+        }
+    }
+    let _restore = Restore(REVISIONS.with(|style| style.replace(RevisionStyle::Word)));
+    math_runs(body)
+}
+
+#[test]
+fn omml_deleted_display_nary_is_one_struck_box_with_stacked_limits() {
+    let _font = stix_math();
+    let runs = word_math_runs(
+        r#"<w:p><w:del w:id="1" w:author="Ann"><m:oMathPara><m:oMath>
+<m:nary><m:naryPr><m:chr m:val="∑"/><m:limLoc m:val="undOvr"/></m:naryPr>
+<m:sub><m:r><m:t>i=1</m:t></m:r></m:sub>
+<m:sup><m:r><m:t>n</m:t></m:r></m:sup>
+<m:e><m:r><m:t>i</m:t></m:r></m:e></m:nary>
+</m:oMath></m:oMathPara></w:del></w:p>"#,
+    );
+    assert_eq!(runs.len(), 1, "the whole n-ary is one run");
+    let run = &runs[0];
+    let math = run.math.as_ref().expect("deleted n-ary is a box");
+    assert!(run.rev && run.style.strike && !run.style.underline);
+    assert_eq!(run.style.color, [209.0 / 255.0, 52.0 / 255.0, 56.0 / 255.0]);
+    let sign = math.glyphs.iter().find(|g| g.text == "∑").expect("sum");
+    let below = math.glyphs.iter().find(|g| g.text == "𝑖").expect("i below");
+    let above = math.glyphs.iter().find(|g| g.text == "𝑛").expect("n above");
+    let operand = math
+        .glyphs
+        .iter()
+        .rfind(|g| g.text == "𝑖")
+        .expect("operand i");
+    let (sign_height, text_height) = math_font::with_current_math_font(|font| {
+        let ink_height = |g: &math_layout::MathGlyph| {
+            let glyph = font.glyph(g.gid);
+            font.scale(glyph.height() + glyph.depth(), g.size)
+        };
+        (ink_height(sign), ink_height(operand))
+    });
+    assert!(sign_height > text_height * 1.2, "display sum: {math:?}");
+    assert!(
+        above.y > sign.y && below.y < sign.y,
+        "stacked limits: {math:?}"
+    );
+    let sign_width = math_font::with_current_math_font(|font| {
+        font.scale(font.glyph(sign.gid).advance, sign.size)
+    });
+    assert!(
+        above.x < sign.x + sign_width && below.x < sign.x + sign_width,
+        "{math:?}"
+    );
+    assert!(
+        operand.x >= sign.x + sign_width,
+        "operand follows the sum: {math:?}"
+    );
+}
+
+#[test]
+fn omml_nary_with_two_authors_keeps_the_per_run_path() {
+    let _font = stix_math();
+    let runs = word_math_runs(
+        r#"<w:p><m:oMathPara><m:oMath><m:nary>
+<m:naryPr><m:chr m:val="∑"/><m:limLoc m:val="undOvr"/></m:naryPr>
+<m:sub><m:r><w:del w:id="1" w:author="Ann"><m:t>i=1</m:t></w:del></m:r></m:sub>
+<m:sup><m:r><w:del w:id="2" w:author="Bob"><m:t>n</m:t></w:del></m:r></m:sup>
+<m:e><m:r><w:del w:id="3" w:author="Ann"><m:t>i</m:t></w:del></m:r></m:e>
+</m:nary></m:oMath></m:oMathPara></w:p>"#,
+    );
+    assert!(
+        runs.iter().all(|r| r.math.is_none()),
+        "mixed marks: {:?}",
+        runs.iter().map(|r| (&r.text, r.rev)).collect::<Vec<_>>()
+    );
+    let sub = runs.iter().find(|r| r.text.contains('1')).expect("sub");
+    let sup = runs.iter().find(|r| r.text == "𝑛").expect("sup");
+    assert!(sub.rev && sup.rev && sub.style.strike && sup.style.strike);
+    assert_ne!(
+        sub.style.color, sup.style.color,
+        "author colours stay separate"
+    );
+    assert!(sub.style.vert == VertAlign::Sub && sup.style.vert == VertAlign::Super);
+}
+
+#[test]
+fn omml_unmarked_subsup_nary_defaults_to_integral_with_scripts_right() {
+    let _font = stix_math();
+    let runs = math_runs(
+        r#"<w:p><m:oMathPara><m:oMath><m:nary>
+<m:naryPr><m:limLoc m:val="subSup"/></m:naryPr>
+<m:sub><m:r><m:t>0</m:t></m:r></m:sub>
+<m:sup><m:r><m:t>1</m:t></m:r></m:sup>
+<m:e><m:r><m:t>x</m:t></m:r></m:e>
+</m:nary></m:oMath></m:oMathPara></w:p>"#,
+    );
+    assert_eq!(runs.len(), 1, "the n-ary is one run");
+    let run = &runs[0];
+    let math = run.math.as_ref().expect("unmarked n-ary is a box");
+    assert!(!run.rev && !run.style.strike && !run.style.underline);
+    let integral = math
+        .glyphs
+        .iter()
+        .find(|g| g.text == "∫")
+        .expect("default integral");
+    let zero = math
+        .glyphs
+        .iter()
+        .find(|g| g.text == "0")
+        .expect("lower limit");
+    let one = math
+        .glyphs
+        .iter()
+        .find(|g| g.text == "1")
+        .expect("upper limit");
+    let operand = math.glyphs.iter().find(|g| g.text == "𝑥").expect("operand");
+    let (sign_height, text_height) = math_font::with_current_math_font(|font| {
+        let ink_height = |g: &math_layout::MathGlyph| {
+            let glyph = font.glyph(g.gid);
+            font.scale(glyph.height() + glyph.depth(), g.size)
+        };
+        (ink_height(integral), ink_height(operand))
+    });
+    assert!(
+        sign_height > text_height * 1.2,
+        "display integral: {math:?}"
+    );
+    assert!(
+        zero.x > integral.x && one.x > integral.x,
+        "scripts to the right: {math:?}"
+    );
+    assert!(
+        zero.y < integral.y && one.y > integral.y,
+        "script heights: {math:?}"
+    );
+    assert!(
+        operand.x > zero.x.max(one.x),
+        "operand follows scripts: {math:?}"
+    );
+}
+
+#[test]
+fn omml_uniform_inner_insertions_lay_out_the_whole_equation() {
+    let _font = stix_math();
+    let runs = word_math_runs(
+        r#"<w:p><m:oMathPara><m:oMath>
+<m:r><w:ins w:id="1" w:author="Ann"><m:t>a</m:t></w:ins></m:r>
+<m:r><w:ins w:id="2" w:author="Ann"><m:t>+b</m:t></w:ins></m:r>
+</m:oMath></m:oMathPara></w:p>"#,
+    );
+    assert_eq!(runs.len(), 1, "all inserted glyphs share one math box");
+    assert!(runs[0].math.is_some() && runs[0].rev && runs[0].style.underline);
+    assert_eq!(
+        runs[0].style.color,
+        [209.0 / 255.0, 52.0 / 255.0, 56.0 / 255.0]
+    );
+    assert_eq!(runs[0].text, "𝑎+𝑏");
+}
+
+#[test]
+fn omml_deleted_control_and_operand_revisions_share_one_box() {
+    let _font = stix_math();
+    let runs = word_math_runs(
+        r#"<w:p><m:oMathPara><m:oMath><m:nary>
+<m:naryPr><m:ctrlPr><w:del w:id="1" w:author="Ann"><w:rPr/></w:del></m:ctrlPr></m:naryPr>
+<m:sub><m:r><w:del w:id="2" w:author="Ann"><m:t>0</m:t></w:del></m:r></m:sub>
+<m:sup><m:r><w:del w:id="3" w:author="Ann"><m:t>1</m:t></w:del></m:r></m:sup>
+<m:e><m:r><w:del w:id="4" w:author="Ann"><m:t>f</m:t></w:del></m:r>
+<m:d><m:dPr><m:ctrlPr><w:del w:id="5" w:author="Ann"><w:rPr/></w:del></m:ctrlPr></m:dPr>
+<m:e><m:r><w:del w:id="6" w:author="Ann"><m:t>x</m:t></w:del></m:r></m:e>
+</m:d></m:e></m:nary></m:oMath></m:oMathPara></w:p>"#,
+    );
+    assert_eq!(runs.len(), 1, "the control mark covers the operator");
+    let run = &runs[0];
+    assert!(run.rev && run.style.strike);
+    assert_eq!(run.style.color, [209.0 / 255.0, 52.0 / 255.0, 56.0 / 255.0]);
+    let math = run.math.as_ref().expect("whole revised equation is a box");
+    for character in ['∫', '𝑓', '(', '𝑥', ')'] {
+        assert!(
+            math.glyphs.iter().any(|g| g.text.contains(character)),
+            "missing {character}: {math:?}"
+        );
+    }
+}
+
+#[test]
+fn omml_partly_unmarked_equation_stays_per_run() {
+    let runs = word_math_runs(
+        r#"<w:p><m:oMath><m:r><w:ins w:id="1" w:author="Ann"><m:t>a</m:t></w:ins></m:r>
+<m:r><m:t>b</m:t></m:r></m:oMath></w:p>"#,
+    );
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|r| r.math.is_none()));
+    assert!(runs[0].rev && runs[0].style.underline);
+    assert!(!runs[1].rev && !runs[1].style.underline);
+}
+
+#[test]
+fn omml_inserted_and_deleted_glyphs_stay_per_run() {
+    let runs = word_math_runs(
+        r#"<w:p><m:oMath>
+<m:r><w:ins w:id="1" w:author="Ann"><m:t>a</m:t></w:ins></m:r>
+<m:r><w:del w:id="2" w:author="Ann"><m:t>b</m:t></w:del></m:r>
+</m:oMath></w:p>"#,
+    );
+    assert_eq!(runs.len(), 2);
+    assert!(runs.iter().all(|r| r.math.is_none()));
+    assert!(runs[0].style.underline && !runs[0].style.strike);
+    assert!(runs[1].style.strike && !runs[1].style.underline);
+}
+
+#[test]
+fn omml_comment_anchor_inside_a_box_keeps_the_per_run_path() {
+    let runs = math_runs(
+        r#"<w:p><m:oMath><m:d><m:e><m:r><m:t>a</m:t></m:r>
+<w:commentRangeStart w:id="1"/><m:r><m:t>b</m:t></m:r></m:e></m:d></m:oMath></w:p>"#,
+    );
+    assert!(
+        runs.iter().all(|r| r.math.is_none()),
+        "comment anchor cannot be swallowed"
+    );
+}
+
+#[test]
+fn omml_nary_hidden_limits_do_not_draw_their_glyphs() {
+    let _font = stix_math();
+    let runs = math_runs(
+        r#"<w:p><m:oMath><m:nary><m:naryPr><m:chr m:val="∑"/>
+<m:subHide m:val="1"/><m:supHide m:val="1"/></m:naryPr>
+<m:sub><m:r><m:t>2</m:t></m:r></m:sub>
+<m:sup><m:r><m:t>3</m:t></m:r></m:sup>
+<m:e><m:r><m:t>x</m:t></m:r></m:e>
+</m:nary></m:oMath></w:p>"#,
+    );
+    assert_eq!(runs.len(), 1);
+    let math = runs[0].math.as_ref().expect("n-ary box");
+    assert_eq!(
+        math.glyphs
+            .iter()
+            .map(|g| g.text.as_str())
+            .collect::<String>(),
+        "∑𝑥"
+    );
 }
 
 #[test]
@@ -356,9 +622,14 @@ fn a_tracked_change_inside_a_math_box_keeps_its_marks() {
             let runs = math_runs(&format!(
                 "<w:p><m:oMath>{open}{inner}{close}</m:oMath></w:p>"
             ));
-            assert!(
-                runs.iter().all(|r| r.math.is_none()),
-                "{mark} in {open}: a marked equation is not one box"
+            // Only the delimiter holds marked glyphs alone: the
+            // radical sign and the fraction's denominator carry no
+            // mark, so those equations keep the per-run path.
+            let one_box = open.starts_with("<m:d>");
+            assert_eq!(
+                runs.iter().all(|r| r.math.is_some()),
+                one_box,
+                "{mark} in {open}: a marked equation is one box"
             );
             assert!(
                 runs.iter().any(|r| r.rev && r.text.contains('\u{1D465}')),
