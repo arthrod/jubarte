@@ -1063,9 +1063,14 @@ pub(super) fn width_in_pieces(
     kern: bool,
 ) -> f32 {
     let end = at + len;
-    pieces
+    // The pieces tile the run in order: start at the first that reaches
+    // `at` and stop past `end`, not scan them all for every token (PR #386
+    // review: a long run alternating faces was tokens times pieces).
+    let first = pieces.partition_point(|piece| piece.at + piece.text.len() <= at);
+    pieces[first..]
         .iter()
-        .filter(|piece| piece.at < end && piece.at + piece.text.len() > at)
+        .take_while(|piece| piece.at < end)
+        .filter(|piece| piece.at + piece.text.len() > at)
         .map(|piece| {
             let from = at.max(piece.at) - piece.at;
             let to = end.min(piece.at + piece.text.len()) - piece.at;

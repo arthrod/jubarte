@@ -4290,8 +4290,16 @@ impl<'a> Layout<'a> {
                         FaceId::SansRegular.into()
                     };
                     if sans != face {
+                        let own = std::mem::take(&mut shaped);
                         face = sans;
                         shaped = self.fonts.get(face).shape_kern(piece.text, lsize, kern);
+                        // The Sans glyphs keep the own face's advances, the
+                        // width wrapping measured (PR #386 review).
+                        if shaped.len() == own.len() {
+                            for (glyph, kept) in shaped.iter_mut().zip(&own) {
+                                glyph.1 = kept.1;
+                            }
+                        }
                     }
                 }
                 PaintedPiece {
@@ -10135,6 +10143,11 @@ impl<'a> Layout<'a> {
                 // "Page 1 of 9" to x=470 vs Word 509. A tab in an aligned
                 // line is not a glyph.
                 let text = r.text.replace('\t', "");
+                // Text that falls down Word's cascade over several faces
+                // measures piece by piece, as it paints (PR #386 review).
+                if self.chrome_run_in_pieces(r, &text) {
+                    return self.run_width_pt(r, &text);
+                }
                 // The face that paints it, script fallback included, as in
                 // the body (PR #247 review: a header's Hangul in Arial).
                 let f = ink_face(self.fonts, &r.style, &text);
@@ -10168,6 +10181,7 @@ impl<'a> Layout<'a> {
             }
             if run.pic.is_some()
                 || (run.style.track.abs() > 0.01 && chrome_measure_text(&run.text) == run.text)
+                || self.chrome_run_in_pieces(run, &run.text)
             {
                 x = self.paint_run(run, x, y);
                 continue;
@@ -10201,6 +10215,16 @@ impl<'a> Layout<'a> {
             x += w;
         }
         self.close_line_frame(frame);
+    }
+
+    /// A header or footer run whose text Word's cascade paints in more
+    /// than one face: it measures and paints piece by piece, as in the
+    /// body. A field mark (`@@N@@`) or a STYLEREF placeholder keeps the
+    /// one-face path the page patch rewrites.
+    fn chrome_run_in_pieces(&self, run: &TextRun, text: &str) -> bool {
+        run.styleref.is_none()
+            && chrome_measure_text(text) == text
+            && ink_pieces(self.fonts, &run.style, text).len() > 1
     }
 
     /// A header/footer part's anchored boxes, placed like the body's with
