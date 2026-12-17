@@ -112,10 +112,12 @@ ensure_font_pack() {
     echo "ERROR: uv is not on PATH, and the font pack must be built before the npm" >&2
     echo "       package is packed (its font files are a build output, not in git)." >&2
     echo "       Install uv (https://docs.astral.sh/uv/), or build the pack by hand:" >&2
-    echo "         uv run --script jubarte-fonts/build_fonts.py" >&2
+    echo "         uv run --no-build --script jubarte-fonts/build_fonts.py" >&2
     exit 1
   fi
-  if ! uv run --script "jubarte-fonts/build_fonts.py"; then
+  # --no-build: the dependencies install from wheels only, so no package
+  # setup script runs while the pack is built.
+  if ! uv run --no-build --script "jubarte-fonts/build_fonts.py"; then
     echo "ERROR: the font pack could not be built (the command above failed)." >&2
     echo "       The npm package would ship a manifest whose fonts are missing." >&2
     exit 1
