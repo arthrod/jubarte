@@ -2304,7 +2304,10 @@ impl<'a> Fonts<'a> {
     }
 
     /// `family` names an installed catalogue face directly (the report's
-    /// `explicit` step, no altName / substitution / generic hop).
+    /// `explicit` step, no altName / substitution / generic hop). Tests
+    /// only: no layout rule may ask what the machine has (#345).
+    #[cfg(test)]
+    #[cfg_attr(all(coverage_nightly, test), coverage(off))]
     pub(crate) fn is_installed_family(family: &str) -> bool {
         let primary = family_token(family);
         if primary.starts_with('"') || primary.starts_with('\'') {
