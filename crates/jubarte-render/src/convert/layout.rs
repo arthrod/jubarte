@@ -1565,27 +1565,112 @@ impl<'a> Layout<'a> {
         let mut h = 0.0_f32;
         for para in paras {
             h += para.style.before;
-            let size = para
-                .runs
-                .iter()
-                .map(|r| r.style.size)
-                .fold(10.0_f32, f32::max);
-            let fid = para
-                .runs
-                .first()
-                .map_or(FaceId::CarlitoRegular.into(), |r| {
-                    self.fonts
-                        .resolve(&r.style.family, r.style.bold, r.style.italic)
-                });
-            // Same measure paint_one_footnote wraps at: the note's own
-            // w:ind narrows it, so reserving at the full width under-counts.
-            let measure = (width - para.style.indent_left - para.style.indent_right).max(40.0);
-            let lines = wrap_runs(self.fonts, &para.runs, measure, measure, false);
-            let line_box = para_line_box(self.fonts.get(fid), size, &para.style);
-            h += line_box * lines.len().max(1) as f32;
+            // Same measure and boxes paint_note_paras_range uses: the
+            // note's own w:ind narrows it, so reserving at the full width
+            // under-counts.
+            let lines = self.note_para_lines(para, width);
+            let boxes: f32 = lines.iter().map(|(_, line_box)| *line_box).sum();
+            h += if boxes > 0.0 {
+                boxes
+            } else {
+                self.note_para_line_box(para)
+            };
             h += para.style.after;
         }
         h
+    }
+
+    /// A note paragraph's wrapped lines with the box each takes: the
+    /// wrap and the boxes the painting uses alike (Word, #393).
+    ///
+    /// A hanging indent (`w:ind w:left w:hanging`) puts the paragraph's
+    /// first line in the gutter, where the note's number hangs, and makes
+    /// an implicit tab stop at the left indent, where the note's text
+    /// lands after its tab (Word, #393).
+    fn note_para_lines(&self, para: &FootnotePara, width: f32) -> Vec<(Vec<TextRun>, f32)> {
+        let style = &para.style;
+        let indent = style.indent_left;
+        let measure = (width - indent - style.indent_right).max(40.0);
+        let first_measure = (measure - style.indent_first).max(40.0);
+        let stops = self.note_tab_stops(style);
+        let tabs = WrapTabs {
+            stops: &stops,
+            default_tab: self.page.default_tab,
+            first_start: indent + style.indent_first,
+            start: indent,
+            squeeze: Squeeze::NONE,
+        };
+        let (lines, _) = wrap_runs_tabbed(
+            self.fonts,
+            &para.runs,
+            first_measure,
+            measure,
+            false,
+            Some(&tabs),
+        );
+        lines
+            .into_iter()
+            .map(|line| {
+                // A superscript does not size its line (Word): the 10pt
+                // note number leaves the 8pt note's line an 8pt line.
+                let size = line
+                    .iter()
+                    .map(|r| r.style.layout_size())
+                    .fold(0.0_f32, f32::max);
+                let size = if size > 0.0 { size } else { 11.0 };
+                let fid = line.first().map_or(FaceId::CarlitoRegular.into(), |r| {
+                    self.fonts
+                        .resolve(&r.style.family, r.style.bold, r.style.italic)
+                });
+                let line_box = para_line_box(self.fonts.get(fid), size, style);
+                (line, line_box)
+            })
+            .collect()
+    }
+
+    /// A note paragraph's line box when it holds no run at all.
+    fn note_para_line_box(&self, para: &FootnotePara) -> f32 {
+        let size = para
+            .runs
+            .iter()
+            .map(|r| r.style.layout_size())
+            .fold(0.0_f32, f32::max);
+        let size = if size > 0.0 { size } else { 11.0 };
+        let fid = para
+            .runs
+            .first()
+            .map_or(FaceId::CarlitoRegular.into(), |r| {
+                self.fonts
+                    .resolve(&r.style.family, r.style.bold, r.style.italic)
+            });
+        para_line_box(self.fonts.get(fid), size, &para.style)
+    }
+
+    /// A note paragraph's tab stops: its own, plus the implicit stop a
+    /// hanging indent makes at the left indent (Word, #393).
+    fn note_tab_stops(&self, style: &ParaStyle) -> Vec<TabStop> {
+        let mut stops = self.landed_tab_stops(&style.tab_stops);
+        if style.indent_first < 0.0
+            && style.indent_left > 0.0
+            && !stops
+                .iter()
+                .any(|t| (t.pos - style.indent_left).abs() < 0.5)
+        {
+            let at = stops
+                .iter()
+                .position(|t| t.pos > style.indent_left)
+                .unwrap_or(stops.len());
+            stops.insert(
+                at,
+                TabStop {
+                    pos: style.indent_left,
+                    align: TabAlign::Left,
+                    leader: TabLeader::None,
+                    numbering: false,
+                },
+            );
+        }
+        stops
     }
 
     pub(super) fn added_footnote_h(&self, line: &[TextRun]) -> f32 {
@@ -1881,28 +1966,13 @@ impl<'a> Layout<'a> {
     fn note_lines(&self, id: &str, width: f32) -> Vec<NoteLine> {
         let mut out: Vec<NoteLine> = Vec::new();
         for para in self.note_paras(id) {
-            let indent = para.style.indent_left;
-            let measure = (width - indent - para.style.indent_right).max(40.0);
-            let lines = wrap_runs(self.fonts, &para.runs, measure, measure, false);
+            let lines = self.note_para_lines(&para, width);
             let n = lines.len().max(1);
-            let size = para
-                .runs
-                .iter()
-                .map(|r| r.style.size)
-                .fold(10.0_f32, f32::max);
-            let fid = para
-                .runs
-                .first()
-                .map_or(FaceId::CarlitoRegular.into(), |r| {
-                    self.fonts
-                        .resolve(&r.style.family, r.style.bold, r.style.italic)
-                });
-            let line_box = para_line_box(self.fonts.get(fid), size, &para.style);
-            for i in 0..lines.len() {
+            for (i, (_, line_box)) in lines.iter().enumerate() {
                 out.push(NoteLine {
                     before: if i == 0 { para.style.before } else { 0.0 },
                     after: if i + 1 == n { para.style.after } else { 0.0 },
-                    line_box,
+                    line_box: *line_box,
                 });
             }
             if lines.is_empty() {
@@ -1910,7 +1980,7 @@ impl<'a> Layout<'a> {
                 out.push(NoteLine {
                     before: para.style.before,
                     after: para.style.after,
-                    line_box,
+                    line_box: self.note_para_line_box(&para),
                 });
             }
         }
@@ -1982,8 +2052,7 @@ impl<'a> Layout<'a> {
                 self.current().changed = true;
             }
             let indent = para.style.indent_left;
-            let measure = (width - indent - para.style.indent_right).max(40.0);
-            let lines = wrap_runs(self.fonts, runs, measure, measure, false);
+            let lines = self.note_para_lines(para, width);
             let n = lines.len().max(1);
             let first = index;
             let last = index + n - 1;
@@ -1991,23 +2060,38 @@ impl<'a> Layout<'a> {
             if first >= from && first < to {
                 y -= para.style.before;
             }
-            for (i, line) in lines.iter().enumerate() {
+            // The note's own tab stops, not the body's last paragraph's.
+            let stops = self.note_tab_stops(&para.style);
+            let saved_stops = std::mem::replace(&mut self.tab_stops, stops);
+            for (i, (line, line_box)) in lines.iter().enumerate() {
                 let li = first + i;
                 if li < from || li >= to {
                     continue;
                 }
-                let size = line.iter().map(|r| r.style.size).fold(10.0_f32, f32::max);
+                let size = line
+                    .iter()
+                    .map(|r| r.style.layout_size())
+                    .fold(0.0_f32, f32::max);
+                let size = if size > 0.0 { size } else { 11.0 };
                 let fid = line.first().map_or(FaceId::CarlitoRegular.into(), |r| {
                     self.fonts
                         .resolve(&r.style.family, r.style.bold, r.style.italic)
                 });
                 let metrics = self.fonts.get(fid);
-                let line_box = para_line_box(metrics, size, &para.style);
                 let ascent = metrics.ascent_pt(size);
                 y -= ascent;
-                self.paint_line_with_tabs(line, self.flow_left() + indent, y);
+                // A hanging indent's first line starts in the gutter,
+                // where the note's number hangs (Word, #393).
+                let x = self.flow_left()
+                    + if i == 0 {
+                        indent + para.style.indent_first
+                    } else {
+                        indent
+                    };
+                self.paint_line_with_tabs(line, x, y);
                 y -= (line_box - ascent).max(1.0);
             }
+            self.tab_stops = saved_stops;
             if last >= from && last < to {
                 y -= para.style.after;
             }
