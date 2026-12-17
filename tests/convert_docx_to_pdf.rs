@@ -9203,7 +9203,7 @@ fn a_split_row_whose_carried_over_cell_is_empty_starts_the_next_row_where_word_d
         c2 = para("C2"),
         c3 = para("C3"),
         next = para("NextRow"),
-        blank = format!("<w:p>{line}</w:p>")
+        blank = format_args!("<w:p>{line}</w:p>")
     );
     let compat = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
                   w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
@@ -9257,7 +9257,7 @@ fn a_table_whose_rows_do_not_split_keeps_its_row_positions() {
         c2 = para("C2"),
         c3 = para("C3"),
         next = para("NextRow"),
-        blank = format!("<w:p>{line}</w:p>")
+        blank = format_args!("<w:p>{line}</w:p>")
     );
     let compat = "<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
                   w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat>";
@@ -22946,7 +22946,7 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
                     && lit.starts_with('<')
                     && lit.ends_with('>')
                 {
-                    for chunk in lit[1..lit.len() - 1].as_bytes().chunks(4) {
+                    for chunk in lit.as_bytes()[1..lit.len() - 1].chunks(4) {
                         if chunk.len() < 4 {
                             continue;
                         }
@@ -54717,7 +54717,7 @@ fn text_line_ys(pdf: &[u8]) -> Vec<f32> {
         .filter(|l| l.contains(" Tj") || l.contains(" TJ"))
         .filter_map(|l| {
             let head = &l[..l.find(" Td ")?];
-            head.split_whitespace().rev().next()?.parse::<f32>().ok()
+            head.split_whitespace().next_back()?.parse::<f32>().ok()
         })
         .collect();
     ys.sort_by(|a, b| b.total_cmp(a));
@@ -54758,8 +54758,7 @@ fn a_cjk_paragraph_in_a_latin_font_steps_its_lines_as_word_does() {
                 let Some(td) = l.find(" Td ") else { continue };
                 let Some(y) = l[..td]
                     .split_whitespace()
-                    .rev()
-                    .next()
+                    .next_back()
                     .and_then(|v| v.parse::<f32>().ok())
                 else {
                     continue;
@@ -55225,11 +55224,10 @@ fn a_change_bar_does_not_run_through_a_dropped_space_after() {
 /// A revised paragraph whose space after runs past the bottom margin, and
 /// the plain paragraph that follows it.
 fn revised_with_a_space_after_past_the_margin() -> String {
-    format!(
-        "<w:p><w:pPr><w:spacing w:after=\"14000\"/></w:pPr>\
-         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
-         <w:p><w:r><w:t>Plain</w:t></w:r></w:p>"
-    )
+    "<w:p><w:pPr><w:spacing w:after=\"14000\"/></w:pPr>\
+     <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+     <w:p><w:r><w:t>Plain</w:t></w:r></w:p>"
+        .to_string()
 }
 
 /// The guard: a bar never runs past the bottom of the text area (Word 16
@@ -55873,8 +55871,8 @@ fn merge_cut_probe(
         probe_cell(
             &merged.iter().map(|t| para(t)).collect::<Vec<_>>(),
             r#"<w:tcPr><w:vMerge w:val="restart"/></w:tcPr>"#
-        ) + &probe_cell(&others[..half].to_vec(), "")
-            + &probe_cell(&others[half..].to_vec(), "")
+        ) + &probe_cell(&others[..half], "")
+            + &probe_cell(&others[half..], "")
     ));
     for tag in ["CONT1", "CONT2"] {
         let cont: Vec<String> = (0..cont_lines)
