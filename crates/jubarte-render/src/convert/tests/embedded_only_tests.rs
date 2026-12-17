@@ -748,6 +748,12 @@ fn a_stand_in_face_paints_the_slots_program_and_is_reported_as_one() {
 /// `BARE_PARAGRAPH_BODY` in runs of `family` at 11 pt, with a `word/fontTable.xml`
 /// whose entry for the family names `alt` as its `w:altName`.
 fn alt_name_docx(family: &str, alt: &str) -> Vec<u8> {
+    alt_chain_docx(family, &[(family, alt)])
+}
+
+/// [`alt_name_docx`] with a font table of several entries, each a
+/// (name, altName) pair.
+fn alt_chain_docx(family: &str, entries: &[(&str, &str)]) -> Vec<u8> {
     let rpr = format!(
         r#"<w:rPr><w:rFonts w:ascii="{family}" w:hAnsi="{family}" w:cs="{family}"/><w:sz w:val="22"/><w:szCs w:val="22"/></w:rPr>"#
     );
@@ -763,9 +769,13 @@ fn alt_name_docx(family: &str, alt: &str) -> Vec<u8> {
     let document = format!(
         r#"<w:document xmlns:w="{W}"><w:body>{body}<w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>"#
     );
-    let font_table = format!(
-        r#"<w:fonts xmlns:w="{W}"><w:font w:name="{family}"><w:altName w:val="{alt}"/></w:font></w:fonts>"#
-    );
+    let fonts: String = entries
+        .iter()
+        .map(|(name, alt)| {
+            format!(r#"<w:font w:name="{name}"><w:altName w:val="{alt}"/></w:font>"#)
+        })
+        .collect();
+    let font_table = format!(r#"<w:fonts xmlns:w="{W}">{fonts}</w:fonts>"#);
     package(&[
         ("[Content_Types].xml", types),
         ("_rels/.rels", rels),
@@ -788,6 +798,21 @@ fn a_family_known_by_its_alt_name_lays_that_familys_line() {
     assert!(
         (pitch - 14.63).abs() < 0.02 && (empty - 14.63).abs() < 0.02,
         "Myriad Pro (altName Segoe UI) 11 pt steps 14.63; got {pitch}, empty line {empty}"
+    );
+}
+
+#[test]
+fn an_alt_name_chain_lays_the_first_family_word_has() {
+    // PR #357 review asked for the line of the chain's last family. Word
+    // stops at the first family in the chain that it has: a document that
+    // asks for "Ghost", whose entry names Segoe UI, is set in Segoe UI on
+    // Word's machine, whatever Segoe UI's own entry names. Open Sans only
+    // paints Segoe UI's glyphs here; the line stays Segoe UI's 14.63.
+    let docx = alt_chain_docx("Ghost", &[("Ghost", "Segoe UI"), ("Segoe UI", "Open Sans")]);
+    let (pitch, empty) = text_pitch_and_empty_line(&docx);
+    assert!(
+        (pitch - 14.63).abs() < 0.02 && (empty - 14.63).abs() < 0.02,
+        "Ghost (altName Segoe UI, altName Open Sans) 11 pt steps Segoe UI's 14.63; got {pitch}, empty line {empty}"
     );
 }
 

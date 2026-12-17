@@ -56609,3 +56609,34 @@ fn a_single_cell_border_is_painted_solid_as_before() {
         "a single rule paints no dash pattern: {boxes:?}"
     );
 }
+
+#[test]
+fn a_split_restart_rows_merged_text_lands_once_whatever_its_length() {
+    // PR #381 review: a restart row cut at the body floor clipped its
+    // merged cell to the part of the row left on the page; merged text
+    // taller than that part must carry on, each line exactly once, and
+    // none may be lost.
+    let merged: Vec<String> = (0..40).map(|i| format!("MM{:02}", i + 1)).collect();
+    let body = merge_cut_probe(&merged, 20, 2, true);
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert split restart row");
+    let streams = pdf_content_streams(&pdf);
+    let texts: Vec<String> = streams.iter().map(|s| stream_glyph_text(s)).collect();
+    assert_eq!(
+        pdf_text_page(&pdf, "OTHER-1"),
+        Some(0),
+        "the restart row starts on page one"
+    );
+    assert!(
+        pdf_text_page(&pdf, "X-20").is_some_and(|p| p > 0),
+        "the restart row itself is cut at the floor"
+    );
+    assert_eq!(
+        pdf_text_page(&pdf, "MM01"),
+        Some(0),
+        "the merged text starts beside it"
+    );
+    for line in &merged {
+        let n: usize = texts.iter().map(|t| t.matches(line.as_str()).count()).sum();
+        assert_eq!(n, 1, "{line} is painted {n} times");
+    }
+}
