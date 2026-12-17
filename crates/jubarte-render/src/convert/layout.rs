@@ -10431,14 +10431,10 @@ impl<'a> Layout<'a> {
                 // The bar runs through the space the paragraph leaves under
                 // its last line (Word 16, #421): only the line that ends
                 // the paragraph leaves one.
-                let after = para
-                    .as_ref()
-                    .filter(|p| next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p)))
-                    .map_or(0.0, |p| p.after);
+                let closing = hf_closing(para.as_ref(), next.as_ref());
+                let after = hf_after(closing.map(|p| &**p));
                 self.hf_rev_bar(line, para.as_deref(), top, line_h, after);
-                if let Some(p) = para.as_ref()
-                    && next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p))
-                {
+                if let Some(p) = closing {
                     self.hf_bottom_rule(p, next.as_deref(), top - line_h);
                 }
                 top -= line_h + gap;
@@ -10663,10 +10659,8 @@ impl<'a> Layout<'a> {
                 let (ascent, line_h) = metrics[i];
                 // The bar runs through the space the paragraph leaves under
                 // its last line (Word 16, #421).
-                let after = para
-                    .as_ref()
-                    .filter(|p| next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p)))
-                    .map_or(0.0, |p| p.after);
+                let closing = hf_closing(para.as_ref(), next.as_ref());
+                let after = hf_after(closing.map(|p| &**p));
                 self.hf_rev_bar(
                     line,
                     para.as_deref(),
@@ -10674,9 +10668,7 @@ impl<'a> Layout<'a> {
                     line_h,
                     after,
                 );
-                if let Some(p) = para.as_ref()
-                    && next.as_ref().is_none_or(|n| !std::rc::Rc::ptr_eq(n, p))
-                {
+                if let Some(p) = closing {
                     let below = metrics[i].1 - metrics[i].0;
                     self.hf_bottom_rule(p, next.as_deref(), y + baselines[i] - below);
                 }
@@ -11375,4 +11367,14 @@ impl<'a> Layout<'a> {
 /// own space after (Word 16 probes, #417 and #421).
 fn hf_after(para: Option<&ParaStyle>) -> f32 {
     para.map_or(0.0, |p| p.after)
+}
+
+/// The paragraph of a header or footer line when that line ends it: the
+/// next line belongs to another paragraph, or there is none. Only that line
+/// carries the paragraph's space after and its bottom rule.
+fn hf_closing<'p>(
+    para: Option<&'p std::rc::Rc<ParaStyle>>,
+    next: Option<&std::rc::Rc<ParaStyle>>,
+) -> Option<&'p std::rc::Rc<ParaStyle>> {
+    para.filter(|p| next.is_none_or(|n| !std::rc::Rc::ptr_eq(n, p)))
 }
