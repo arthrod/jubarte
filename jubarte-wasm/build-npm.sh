@@ -197,6 +197,8 @@ with open(template, encoding="utf-8") as handle:
 with open(built, "w", encoding="utf-8") as handle:
     handle.write(javascript)
 ' "npm/$target/jubarte_wasm.js" npm/jubarte-fonts-web.js
+      # The wrapped init takes the font pack's options: say so in the typings.
+      python3 ../scripts/patch_web_init_types.py "npm/$target/jubarte_wasm.d.ts"
       ;;
   esac
 }

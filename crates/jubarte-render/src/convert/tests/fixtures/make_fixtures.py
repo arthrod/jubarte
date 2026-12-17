@@ -54,7 +54,6 @@ HERE = Path(__file__).resolve().parent
 # crates/jubarte-render/src/convert/tests/fixtures -> the repository root.
 ROOT = HERE.parents[5]
 PACK = ROOT / "jubarte-wasm" / "jubarte-fonts"
-LOCK = PACK / "fonts.lock.json"
 
 # The faces the tests use, the file each becomes, and the licence that
 # travels with it.
@@ -246,14 +245,16 @@ def cut(source: Path, destination: Path) -> None:
         )
 
 
-def licence(destination: Path, name: str) -> None:
-    """The family's licence text, the one the pack holds."""
-    lock = json.loads(LOCK.read_text(encoding="utf-8"))
+def licence(pack: Path, destination: Path, name: str) -> None:
+    """The family's licence text, the one `pack` holds, checked against
+    `pack`'s own lock."""
+    lock_path = pack / "fonts.lock.json"
+    lock = json.loads(lock_path.read_text(encoding="utf-8"))
     wanted = f"fonts/{name}"
     entry = next((e for e in lock["outputs"] if e["file"] == wanted), None)
     if entry is None:
-        raise SystemExit(f"{LOCK}: no output names {wanted}")
-    source = PACK / wanted
+        raise SystemExit(f"{lock_path}: no output names {wanted}")
+    source = pack / wanted
     data = source.read_bytes()
     if sha256(data) != entry["sha256"]:
         raise SystemExit(f"{source}: its sha256 is not the one the lock names")
@@ -294,7 +295,7 @@ def main(argv: list[str] | None = None) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     for name, fixture, ofl in FACES:
         cut(args.pack / "fonts" / name, args.out / fixture)
-        licence(args.out / ofl, ofl)
+        licence(args.pack, args.out / ofl, ofl)
         size = (args.out / fixture).stat().st_size
         print(f"make_fixtures: {fixture} ({size} bytes)")
     return 0

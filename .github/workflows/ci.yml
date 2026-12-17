@@ -577,6 +577,7 @@ jobs:
           scripts/test_skill_docs.py scripts/test_skill_release_workflow.py
           scripts/test_sync_skill.py scripts/test_pin_marketplace.py
           jubarte-wasm/jubarte-fonts/test_build_fonts.py
+          crates/jubarte-render/src/convert/tests/fixtures/test_make_fixtures.py
       # Type check (pyrefly.toml) of the skill stack's Python: its scripts
       # and their tests (CodeRabbit Type-Safety gate, #313).
       - name: skill scripts type check
@@ -639,10 +640,11 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
-      - run: node --test scripts/bump-version.test.mjs scripts/bump-skill-version.test.mjs
+      - run: node --test scripts/bump-version.test.mjs scripts/bump-skill-version.test.mjs scripts/jubarte-fonts-node.test.mjs scripts/jubarte-fonts-web.test.mjs
       - run: python3 scripts/test_npm_prepublish_check.py
       - run: python3 scripts/test_fetch_fixtures.py
       - run: python3 scripts/test_check_dco.py
+      - run: python3 scripts/test_patch_web_init_types.py
       - run: python3 scripts/test_check_pypi_metadata.py
 
   mcp-ui:
