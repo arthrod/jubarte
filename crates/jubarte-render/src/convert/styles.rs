@@ -884,7 +884,28 @@ fn border_el(dom: &Dom, borders: NodeId, local: &str) -> Option<NodeId> {
     })
 }
 
-pub(super) fn parse_border_edge(dom: &Dom, el: NodeId) -> Option<([f32; 3], f32)> {
+/// A border edge with the line style it names (#431): a dotted rule
+/// paints marks, a double one keeps its three strokes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BorderEdge {
+    pub(super) color: [f32; 3],
+    pub(super) width: f32,
+    pub(super) line: BorderLine,
+}
+
+/// The line style a `w:val` names. A dotted rule paints marks of its
+/// width on a pitch of twice that width (Word's own squares are 0.48pt
+/// on a 0.96pt pitch for sz=4, #431); a double one keeps its three
+/// strokes; every other style paints as one bar, as it always did.
+fn border_line_of(val: &str) -> BorderLine {
+    match val {
+        "double" => BorderLine::Double,
+        "dotted" => BorderLine::Dotted,
+        _ => BorderLine::Single,
+    }
+}
+
+pub(super) fn parse_border_edge_full(dom: &Dom, el: NodeId) -> Option<BorderEdge> {
     let val = attr_any(dom, el, "val").unwrap_or("single");
     if val == "nil" || val == "none" {
         return None;
@@ -905,8 +926,19 @@ pub(super) fn parse_border_edge(dom: &Dom, el: NodeId) -> Option<([f32; 3], f32)
     // single 0.72, a sz=24 single 2.88; a double insideH stacks 2.25 into
     // the next row's pitch). 4910ce2060's double-rimmed rows sat 1.5
     // high. The painter fills the room as one band.
-    let strokes = if val == "double" { 3.0 } else { 1.0 };
-    Some((color, (sz / 8.0 * strokes).max(0.24)))
+    let line = border_line_of(val);
+    let strokes = if line == BorderLine::Double { 3.0 } else { 1.0 };
+    Some(BorderEdge {
+        color,
+        width: (sz / 8.0 * strokes).max(0.24),
+        line,
+    })
+}
+
+/// The edge without its line style: the unit test's view of one.
+#[cfg(test)]
+pub(super) fn parse_border_edge(dom: &Dom, el: NodeId) -> Option<([f32; 3], f32)> {
+    parse_border_edge_full(dom, el).map(|e| (e.color, e.width))
 }
 
 pub(super) fn parse_tbl_borders(dom: &Dom, parent: NodeId) -> Option<TblBorders> {
@@ -920,6 +952,7 @@ pub(super) fn parse_tbl_borders(dom: &Dom, parent: NodeId) -> Option<TblBorders>
         inside_v: false,
         color: [0.0, 0.0, 0.0],
         widths: TblBorderWidths::default(),
+        lines: TblBorderLines::default(),
     };
     // Every edge keeps the width it names (#430): a table whose top rule
     // is 1pt and whose bottom rule is 0.5pt draws both at their own.
@@ -928,15 +961,18 @@ pub(super) fn parse_tbl_borders(dom: &Dom, parent: NodeId) -> Option<TblBorders>
         let Some(el) = border_el(dom, borders, local) else {
             continue;
         };
-        let Some((color, width)) = parse_border_edge(dom, el) else {
+        let Some(edge) = parse_border_edge_full(dom, el) else {
             continue;
         };
-        out.set_edge(local, true, width);
-        out.color = color;
+        out.set_edge(local, true, edge.width);
+        // Each edge keeps the line style it names (#431): a dotted inside
+        // rule paints marks, the rim around it keeps its bar.
+        out.set_line(local, edge.line);
+        out.color = edge.color;
         if local.starts_with("inside") {
-            inner = Some(width);
+            inner = Some(edge.width);
         } else {
-            outer = Some(width);
+            outer = Some(edge.width);
         }
     }
     // An edge that names no width keeps the width of its class: the rim
@@ -987,18 +1023,25 @@ pub(super) fn row_exception_cell_borders(
             if last_col { "right" } else { "insideV" },
             if last_col { b.right } else { b.inside_v },
         ),
+        // The line style of the edge each side stands for (#431).
+        lines: CellBorderLines {
+            top: b.line(if first_row { "top" } else { "insideH" }),
+            bottom: b.line(if last_row { "bottom" } else { "insideH" }),
+            left: b.line(if first_col { "left" } else { "insideV" }),
+            right: b.line(if last_col { "right" } else { "insideV" }),
+        },
     }
 }
 
 /// A cell's `w:tcBorders` edge by edge (top, bottom, left, right): the
 /// outer `None` is an edge the cell does not name, `Some(None)` one it
 /// names as none.
-type TcEdge = Option<Option<([f32; 3], f32)>>;
+type TcEdge = Option<Option<BorderEdge>>;
 
 pub(super) fn parse_tc_border_spec(dom: &Dom, cell: NodeId) -> Option<[TcEdge; 4]> {
     let pr = cell_pr(dom, cell)?;
     let borders = direct_named(dom, pr, "tcBorders")?;
-    let edge = |name: &str| border_el(dom, borders, name).map(|el| parse_border_edge(dom, el));
+    let edge = |name: &str| border_el(dom, borders, name).map(|el| parse_border_edge_full(dom, el));
     Some([edge("top"), edge("bottom"), edge("left"), edge("right")])
 }
 
@@ -1009,11 +1052,21 @@ fn parse_style_pr_tc_borders(dom: &Dom, pr: NodeId) -> Option<CellBorders> {
 
 fn parse_tc_borders_el(dom: &Dom, pr: NodeId) -> Option<CellBorders> {
     let borders = direct_named(dom, pr, "tcBorders")?;
+    let edge =
+        |name: &str| border_el(dom, borders, name).and_then(|el| parse_border_edge_full(dom, el));
+    let (top, bottom, left, right) = (edge("top"), edge("bottom"), edge("left"), edge("right"));
     Some(CellBorders {
-        top: border_el(dom, borders, "top").and_then(|el| parse_border_edge(dom, el)),
-        bottom: border_el(dom, borders, "bottom").and_then(|el| parse_border_edge(dom, el)),
-        left: border_el(dom, borders, "left").and_then(|el| parse_border_edge(dom, el)),
-        right: border_el(dom, borders, "right").and_then(|el| parse_border_edge(dom, el)),
+        top: top.map(|e| (e.color, e.width)),
+        bottom: bottom.map(|e| (e.color, e.width)),
+        left: left.map(|e| (e.color, e.width)),
+        right: right.map(|e| (e.color, e.width)),
+        // Each edge keeps the line style it names (#431).
+        lines: CellBorderLines {
+            top: top.map_or(BorderLine::Single, |e| e.line),
+            bottom: bottom.map_or(BorderLine::Single, |e| e.line),
+            left: left.map_or(BorderLine::Single, |e| e.line),
+            right: right.map_or(BorderLine::Single, |e| e.line),
+        },
     })
 }
 

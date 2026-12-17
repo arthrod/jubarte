@@ -390,6 +390,7 @@ fn light_shading_sheet() -> StyleSheet {
                     inside_h: 1.0,
                     inside_v: 1.0,
                 },
+                lines: TblBorderLines::default(),
             }),
         },
     );
