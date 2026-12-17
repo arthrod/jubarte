@@ -3109,9 +3109,11 @@ class AutomatedReview(unittest.TestCase):
     def test_step_0_checks_release_yml(self) -> None:
         self.assertIn("scripts/test_release_workflow.py", step(0))
 
-    def test_step_0_checks_the_release_environment_and_the_signing_secret(self) -> None:
+    def test_step_0_checks_the_publication_environments_and_signing_secret(self) -> None:
         s0 = step(0)
         self.assertIn("environments/release", s0)
+        self.assertIn("environments/github-release", s0)
+        self.assertIn("required_reviewers", s0)
         self.assertIn("ZIPSIGN_PRIVATE_KEY", s0)
 
     def test_the_script_tests_run_on_the_python_floor(self) -> None:

@@ -277,19 +277,26 @@ class GithubSettings(Base):
         self.assertIn("FAIL  signing", r.stdout)
         self.assertIn("fails=1", r.stdout)
 
-    def gh(self, variables: str, rulesets: str = "refs/tags/v*", tag_policy: str = "v*") -> None:
-        """Stubs gh for the upstream's settings: the `release` environment,
-        one active tag ruleset (id 11) whose includes are `rulesets` (none
-        when empty), each environment's tag policy
-        `tag_policy`, and the repository variables `variables` (name TAB
-        value lines). Each call is recorded in $CALLS."""
+    def gh(
+        self,
+        variables: str,
+        rulesets: str = "refs/tags/v*",
+        tag_policy: str = "v*",
+        github_tag_policy: str = "v*",
+        github_reviewers: str = '[{"type":"User","id":7}]',
+    ) -> None:
+        """Stubs protected registry and GitHub release environments, one
+        active tag ruleset, their deployment policies and required GitHub
+        release reviewers, plus repository variables. Calls go to $CALLS."""
         write_exe(
             self.bin / "gh",
             f"""echo "gh $*" >> "$CALLS"
 case "$*" in
   "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) echo '{tag_policy}' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) echo '{github_tag_policy}' ;;
   "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) echo '{tag_policy}' ;;
-  "api repos/jandira-tech/jubarte/environments"*) echo release ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '{github_reviewers}' ;;
+  "api repos/jandira-tech/jubarte/environments"*) printf 'release\ngithub-release\n' ;;
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo '{rulesets}' ;;
   "api repos/jandira-tech/jubarte/rulesets"*) [ -z '{rulesets}' ] || echo 11 ;;
   "variable list"*) printf '{variables}' ;;
@@ -327,6 +334,20 @@ esac
         self.assertIn("--setup-github", r.stdout)
         self.assertIn("fails=1", r.stdout)
 
+    def test_github_release_without_a_reviewer_fails(self) -> None:
+        self.gh(self.SET, github_reviewers="[]")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("environment 'github-release' has no required reviewer", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_github_release_from_any_ref_fails(self) -> None:
+        self.gh(self.SET, github_tag_policy="")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("environment 'github-release' takes any branch or tag", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
     def test_a_tag_ruleset_by_another_name_counts(self) -> None:
         # The upstream's own ruleset is "Release tags": what counts is an
         # active tag ruleset over refs/tags/v*, not its name.
@@ -350,6 +371,7 @@ case "$*" in
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
   "api -X POST repos/jandira-tech/jubarte/rulesets"*) echo "Validation Failed (HTTP 422)" >&2; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
   *"--jq"*) echo '[]' ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
@@ -368,6 +390,8 @@ esac
 case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
   "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[]' ;;
+  "api user --jq .id") echo 42 ;;
   *"--jq"*) echo '[]' ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
@@ -379,7 +403,7 @@ esac
         self.assertNotIn("Not Found", log)
         self.assertIn('{"reviewers":[],"deployment_branch_policy"', log)
 
-    def test_setup_github_protects_the_tags_and_both_environments(self) -> None:
+    def test_setup_github_protects_the_tags_and_three_environments(self) -> None:
         write_exe(
             self.bin / "gh",
             """echo "gh $*" >> "$CALLS"
@@ -387,6 +411,8 @@ case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
   "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '[{"type":"User","id":7}]' ;;
   "api repos/jandira-tech/jubarte/environments/release --jq"*) echo '[]' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[]' ;;
+  "api user --jq .id") echo 42 ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
 """,
@@ -396,13 +422,15 @@ esac
         log = "\n".join(self.calls())
         self.assertIn("gh api -X POST repos/jandira-tech/jubarte/rulesets --input -", log)
         self.assertIn('"include":["refs/tags/v*"]', log)
-        for env in ("release", "signing"):
+        for env in ("release", "github-release", "signing"):
             self.assertIn(f"gh api -X PUT repos/jandira-tech/jubarte/environments/{env} --input -", log)
             self.assertIn(
                 f"gh api -X POST repos/jandira-tech/jubarte/environments/{env}/deployment-branch-policies", log
             )
         # The signing environment keeps the reviewer it had.
         self.assertIn('"reviewers":[{"type":"User","id":7}]', log)
+        # GitHub release publication receives a reviewer when it had none.
+        self.assertIn('"reviewers":[{"type":"User","id":42}]', log)
 
 
 class AdoptionRows(Base):

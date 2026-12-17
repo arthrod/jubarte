@@ -117,8 +117,10 @@ first signed one. `X.Y.Z` below is that release.
    `signing` environment, base64 on one line. Not a repository secret:
    every workflow on every branch can read those, including pull requests
    from the repository's own branches (a fork's pull request gets none).
-   Give `signing` (and `release`) a required reviewer and a deployment
-   policy of tags `v*` first, so no tag signs or ships without a click:
+   Give `signing` and `github-release` a required reviewer and a deployment
+   policy of tags `v*` first, so no tag signs or ships without a click. The
+   separate `release` environment identifies registry trusted publishers and
+   does not grant the GitHub release job their identity:
 
    ```bash
    base64 < ~/secure/jubarte-release-signing.key | tr -d '\n' \
