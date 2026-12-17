@@ -1951,7 +1951,9 @@ impl<'a> Face<'a> {
 
     /// The family's advance of `ch` in this program's units.
     fn family_advance_units(&self, ch: char) -> Option<i32> {
-        let code = u16::try_from(u32::from(ch)).ok()?;
+        // Looked up as painted: Word writes a no-break hyphen as '-', so
+        // the table only knows that one (PR #365 review).
+        let code = u16::try_from(u32::from(painted_char(ch))).ok()?;
         let table = self.family_advances?;
         let at = table.binary_search_by_key(&code, |&(c, _)| c).ok()?;
         Some((f32::from(table[at].1) * self.upem / 1000.0) as i32)
@@ -5247,8 +5249,18 @@ pub(crate) fn add_stand_in_faces<'n>(
     names: impl IntoIterator<Item = &'n str>,
 ) {
     let mut seen = HashSet::new();
+    // Every family is weighed against the document's own faces before any
+    // stand-in goes in: an earlier stand-in is not a face of a later
+    // family's `w:altName` endpoint (PR #357 review: "Segoe UI" named
+    // before "Myriad Pro", whose entry names it).
+    let mut pending = Vec::new();
     for name in names {
         let primary = family_token(name);
+        // Word splits on the comma but does not unquote (`resolve_walk`):
+        // `'Tahoma', Arial` names no Tahoma, and must not stand one in.
+        if primary.starts_with(['"', '\'']) {
+            continue;
+        }
         let Some((line, line_family)) = fonts.stand_in_line(primary, table) else {
             continue;
         };
@@ -5265,11 +5277,14 @@ pub(crate) fn add_stand_in_faces<'n>(
         // The family's own advances where the table has them, else those of
         // the family whose line it takes.
         let widths_family = if super::font_widths::knows(primary) {
-            primary
+            primary.to_string()
         } else {
-            line_family.as_str()
+            line_family
         };
-        fonts.insert_stand_in(primary, line, widths_family, table);
+        pending.push((primary, line, widths_family));
+    }
+    for (primary, line, widths_family) in pending {
+        fonts.insert_stand_in(primary, line, &widths_family, table);
     }
 }
 
@@ -5477,6 +5492,25 @@ fn sanitize_pdf_name(name: &str) -> String {
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 mod tests {
+
+    #[test]
+    fn a_no_break_hyphen_takes_the_familys_hyphen_advance() {
+        // PR #365 review: U+2011 paints as '-', and Word's table, which
+        // only ever sees '-', gives its width.
+        let mut face = Face::bundled(FaceId::SansRegular);
+        let program = face.advance_pt('-', 11.0);
+        face.measure_family_advances(super::super::font_widths::advances("Aptos", false, false));
+        let hyphen = face.advance_pt('-', 11.0);
+        assert!(
+            (hyphen - program).abs() > 0.01,
+            "Aptos's own hyphen differs: {hyphen} vs {program}"
+        );
+        assert_eq!(face.advance_pt('\u{2011}', 11.0), hyphen);
+        assert_eq!(
+            face.shape_kern("a\u{2011}b", 11.0, false)[1].1,
+            face.shape_kern("a-b", 11.0, false)[1].1
+        );
+    }
 
     #[test]
     fn noto_sans_is_left_to_its_slot_and_avenir_next_lt_pro_has_its_own_line() {

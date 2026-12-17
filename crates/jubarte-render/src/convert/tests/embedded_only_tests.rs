@@ -151,6 +151,26 @@ fn a_bare_paragraph_measures_as_a_text_line_of_its_family() {
 /// default list: `bullet` in Symbol, a tab, the item's text; hanging 18 pt,
 /// no space after.
 fn symbol_bulleted_docx(bullet: char, family: &str, half_points: u16, items: [&str; 3]) -> Vec<u8> {
+    bulleted_docx(
+        bullet,
+        "Symbol",
+        "numbering.xml",
+        family,
+        half_points,
+        items,
+    )
+}
+
+/// [`symbol_bulleted_docx`] with the bullet in `bullet_font` and the
+/// numbering part at `word/{numbering_part}`.
+fn bulleted_docx(
+    bullet: char,
+    bullet_font: &str,
+    numbering_part: &str,
+    family: &str,
+    half_points: u16,
+    items: [&str; 3],
+) -> Vec<u8> {
     let item = |text: &str| {
         format!(
             r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"#
@@ -159,7 +179,9 @@ fn symbol_bulleted_docx(bullet: char, family: &str, half_points: u16, items: [&s
     package(&[
         (
             "[Content_Types].xml",
-            r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#,
+            &format!(
+                r#"<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/{numbering_part}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#
+            ),
         ),
         (
             "_rels/.rels",
@@ -167,7 +189,9 @@ fn symbol_bulleted_docx(bullet: char, family: &str, half_points: u16, items: [&s
         ),
         (
             "word/_rels/document.xml.rels",
-            r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#,
+            &format!(
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="{numbering_part}"/></Relationships>"#
+            ),
         ),
         (
             "word/document.xml",
@@ -185,12 +209,42 @@ fn symbol_bulleted_docx(bullet: char, family: &str, half_points: u16, items: [&s
             ),
         ),
         (
-            "word/numbering.xml",
+            &format!("word/{numbering_part}"),
             &format!(
-                r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="{bullet}"/><w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="720"/></w:tabs><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="Symbol" w:hAnsi="Symbol" w:cs="Symbol" w:hint="default"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+                r#"<w:numbering xmlns:w="{W}"><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="{bullet}"/><w:lvlJc w:val="left"/><w:pPr><w:tabs><w:tab w:val="num" w:pos="720"/></w:tabs><w:ind w:left="720" w:hanging="360"/></w:pPr><w:rPr><w:rFonts w:ascii="{bullet_font}" w:hAnsi="{bullet_font}" w:cs="{bullet_font}" w:hint="default"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
             ),
         ),
     ])
+}
+
+#[test]
+fn a_renamed_numbering_part_still_stands_in_its_marker_font() {
+    // PR #357 review: the list loader follows the numbering relationship,
+    // so the font pass reads the same part. A Segoe Print bullet (its
+    // stand-in's first line 12.70 down at 10 pt) lifts an Arial 10 pt line
+    // whatever the part is called.
+    let pitches = |part: &str| {
+        let docx = bulleted_docx(
+            'o',
+            "Segoe Print",
+            part,
+            "Arial",
+            20,
+            ["One", "Two", "Three"],
+        );
+        let ys = embedded_fonts_only(|| first_page_baselines(&docx));
+        assert_eq!(ys.len(), 3, "three lines with ink in {part}: {ys:?}");
+        ys.windows(2).map(|w| w[0] - w[1]).collect::<Vec<_>>()
+    };
+    let usual = pitches("numbering.xml");
+    let renamed = pitches("list-numbering.xml");
+    assert!(
+        usual.iter().all(|p| *p > 14.0),
+        "a Segoe Print bullet lifts the line: {usual:?}"
+    );
+    for (a, b) in usual.iter().zip(&renamed) {
+        assert!((a - b).abs() < 0.01, "{usual:?} vs renamed {renamed:?}");
+    }
 }
 
 #[test]
@@ -291,6 +345,21 @@ fn stand_in_slots_measure_their_familys_line_and_paint_their_program() {
             2.82,
             9.40,
             FaceId::SerifBold,
+        ),
+        (
+            FaceId::BookAntiquaItalic,
+            12.06,
+            2.82,
+            9.26,
+            FaceId::SerifItalic,
+        ),
+        (
+            FaceId::BookAntiquaBoldItalic,
+            12.06,
+            2.82,
+            // Windows box 1888 + 575, 6 units short of the line: 1894 down.
+            9.25,
+            FaceId::SerifBoldItalic,
         ),
         (
             FaceId::ConsolasRegular,
@@ -737,6 +806,57 @@ fn a_family_with_an_embedded_copy_gets_no_stand_in() {
     let (own, embedded_step, _fonts) = embedded_fonts_only(run);
     assert!(own, "the embedded Palatino is the one painted");
     assert!(embedded_step, "and the report says so");
+}
+
+#[test]
+fn a_quoted_font_list_does_not_replace_an_embedded_face() {
+    use super::font_table::parse_font_table_xml;
+    // `'Tahoma', Arial`: Word does not unquote the first token, so it names
+    // no Tahoma, and the document's embedded Tahoma stays (PR #357 review).
+    let run = || {
+        let table = parse_font_table_xml(
+            r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>"#,
+        );
+        let mut fonts = Fonts::new();
+        fonts.insert_embedded("Tahoma", false, false, FaceId::SerifItalic.bytes());
+        font::add_stand_in_faces(&mut fonts, &table, ["'Tahoma', Arial", "\"Tahoma\", Arial"]);
+        let tahoma = fonts.classify_in("Tahoma", false, false, &table);
+        let own = std::ptr::eq(fonts.get(tahoma.0).bytes(), FaceId::SerifItalic.bytes());
+        (own, tahoma.1.step == FontStep::Embedded, fonts)
+    };
+    let (own, embedded_step, _fonts) = embedded_fonts_only(run);
+    assert!(own, "the embedded Tahoma is the one painted");
+    assert!(embedded_step, "and the report says so");
+}
+
+#[test]
+fn a_stand_in_does_not_hide_the_altname_endpoint_of_a_later_family() {
+    use super::font_table::parse_font_table_xml;
+    // "Myriad Pro", whose entry names Segoe UI, takes Segoe UI's line
+    // whichever of the two the document names first (PR #357 review): an
+    // earlier stand-in is not a face of the family's own.
+    let line = |names: [&'static str; 2]| {
+        move || {
+            let table = parse_font_table_xml(
+                r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:font w:name="Myriad Pro"><w:altName w:val="Segoe UI"/><w:family w:val="swiss"/></w:font></w:fonts>"#,
+            );
+            let mut fonts = Fonts::new();
+            font::add_stand_in_faces(&mut fonts, &table, names);
+            let myriad = fonts.classify_in("Myriad Pro", false, false, &table);
+            let segoe = fonts.classify_in("Segoe UI", false, false, &table);
+            (
+                fonts.get(myriad.0).single_line_pt(11.0),
+                fonts.get(segoe.0).single_line_pt(11.0),
+                fonts,
+            )
+        }
+    };
+    let (after, segoe, _fonts) = embedded_fonts_only(line(["Segoe UI", "Myriad Pro"]));
+    let (before, _, _fonts) = embedded_fonts_only(line(["Myriad Pro", "Segoe UI"]));
+    assert!(
+        (after - segoe).abs() < 0.01 && (before - segoe).abs() < 0.01,
+        "Myriad Pro steps Segoe UI's {segoe} in either order; got {after} and {before}"
+    );
 }
 
 /// A document whose body is one table cell of 5000 twips holding `cell`,
