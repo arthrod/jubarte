@@ -296,7 +296,7 @@ pub(super) fn load_footnote_parts(pkg: &PartFs, main: &str, sheet: &StyleSheet) 
             continue;
         }
         let id = attr_any(&ndom, note, "id").unwrap_or("").to_string();
-        if id.is_empty() && !is_separator {
+        if id.is_empty() && !is_separator && !is_continuation {
             continue;
         }
         let mut paras = Vec::new();

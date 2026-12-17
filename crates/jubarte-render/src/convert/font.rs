@@ -2820,9 +2820,12 @@ impl<'a> Fonts<'a> {
             if let Some(line) = stand_in_family_line(current) {
                 return Some((line, current.to_ascii_lowercase()));
             }
-            // A face of its own ends the chain, as in `resolve_walk`.
+            // A face of its own ends the chain, as in `resolve_walk`: an
+            // embedded one, or the catalogue's (Ghost -> Arial -> Segoe UI
+            // is set in Arial, in Arial's line).
             if !seen.insert(current.to_ascii_lowercase())
                 || self.embedded_index(current, false, false).is_some()
+                || Self::catalogue_face(family_token(current), false, false).is_some()
             {
                 return None;
             }
@@ -3221,15 +3224,8 @@ impl<'a> Fonts<'a> {
             // `"Times New Roman", Times, serif` → Cambria, because the first
             // token still carries the quote characters and is not TNR.
             let primary = family_token(current);
-            let quoted = primary.starts_with('"') || primary.starts_with('\'');
-            if !quoted {
-                let key = primary
-                    .to_ascii_lowercase()
-                    .replace([' ', '-'], "")
-                    .replace("mt", "");
-                if let Some(id) = Self::mapped_face(&key, bold, italic) {
-                    break (id, Self::catalogue_step(id));
-                }
+            if let Some(id) = Self::catalogue_face(primary, bold, italic) {
+                break (id, Self::catalogue_step(id));
             }
             let visit_key = primary.to_ascii_lowercase();
             if !visited.insert(visit_key) {
@@ -3384,6 +3380,20 @@ impl Fonts<'_> {
 
     /// Known catalogue faces. `None` means "not in the 47-face table" so
     /// `resolve_in` can try `altName` before the Carlito last resort.
+    /// The catalogue slot that paints `primary` itself, before any
+    /// `w:altName`: Word splits rFonts on comma but does not CSS-unquote,
+    /// so a quoted first token names no catalogue family.
+    fn catalogue_face(primary: &str, bold: bool, italic: bool) -> Option<FaceId> {
+        if primary.starts_with('"') || primary.starts_with('\'') {
+            return None;
+        }
+        let key = primary
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "")
+            .replace("mt", "");
+        Self::mapped_face(&key, bold, italic)
+    }
+
     fn mapped_face(key: &str, bold: bool, italic: bool) -> Option<FaceId> {
         let mono = key.contains("courier")
             || key.contains("monaco")

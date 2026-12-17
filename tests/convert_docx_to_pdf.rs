@@ -18127,6 +18127,28 @@ fn list_level_caps_on_capitalises_the_label_under_a_plain_style() {
 }
 
 #[test]
+fn list_level_small_caps_paints_the_label_in_capitals() {
+    // Review of #399: a level's own w:rPr/w:smallCaps draws its label in
+    // small capitals, as Word draws small-caps run text: "SCHEDULE 1",
+    // not the typed "Schedule 1".
+    let pdf = docx_to_pdf(&numbering_docx_with_styles(
+        SCHEDULE_HEADING_BODY,
+        Some(&schedule_numbering("<w:rPr><w:smallCaps/></w:rPr>")),
+        Some(&caps_style_xml(false)),
+    ))
+    .expect("convert small-caps list label");
+    let painted = pdf_winansi_text(&pdf);
+    assert!(
+        painted.contains("SCHEDULE 1"),
+        "the small-caps label paints in capitals; painted={painted}"
+    );
+    assert!(
+        !painted.contains("Schedule 1"),
+        "the label must not keep its typed case; painted={painted}"
+    );
+}
+
+#[test]
 fn official_image_out_of_folder_overlays_deepl_textbox() {
     // Banner PNG is logo-only (2500×190). Word Quartz paints the sibling
     // VML "Subscribe to DeepL Pro" as overlay at ~188×16pt. Flowing that
@@ -21221,6 +21243,159 @@ fn a_left_framed_footer_takes_no_height_in_the_part() {
     );
 }
 
+/// A left text frame in a footer (no xAlign, hAnchor="margin",
+/// vAnchor="text") at `x`/`y` twips, its PAGE number at `half_points`.
+fn left_frame_at(x: u32, y: u32, half_points: u32, text: &str) -> String {
+    format!(
+        "<w:p><w:pPr><w:framePr w:wrap=\"none\" w:vAnchor=\"text\" w:hAnchor=\"margin\" \
+           w:x=\"{x}\" w:y=\"{y}\"/></w:pPr>\
+         <w:r><w:rPr><w:sz w:val=\"{half_points}\"/></w:rPr><w:t>{text}</w:t></w:r></w:p>"
+    )
+}
+
+/// A footer document: `inner` in the default footer, one body line.
+fn left_frame_doc(inner: &str) -> Vec<u8> {
+    hf_docx(
+        &left_frame_body(1),
+        &[("rIdF1", "footer", "footer1.xml")],
+        &[("word/footer1.xml", left_frame_footer(inner))],
+    )
+}
+
+#[test]
+fn a_left_frame_with_a_positive_y_stands_below_its_anchor_line() {
+    // PR #383 review: `w:y` is down from the anchor's text top, and PDF y
+    // grows up. A frame 20pt down (y=400) in the anchor's own size has its
+    // baseline 20pt under the anchor's; we painted it 20pt above.
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 400, 22, "Q")
+    )))
+    .expect("convert");
+    let (_, yq) = pdf_glyph_text_xy(&pdf, "Q").expect("the frame paints");
+    let (_, yt) = pdf_glyph_text_xy(&pdf, "Footer text").expect("the anchor paints");
+    assert!(
+        (yt - 20.0 - yq).abs() < 0.5,
+        "the frame's baseline is 20pt under the anchor's; frame {yq}, anchor {yt}"
+    );
+}
+
+#[test]
+fn a_larger_left_frame_hangs_from_its_anchors_text_top() {
+    // PR #383 review: at y=0 the frame's top is the anchor's text top, so
+    // a 22pt frame on an 11pt line has its baseline lower than the line's
+    // by the difference of their ascents, not higher.
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 44, "Q")
+    )))
+    .expect("convert");
+    let (_, yq) = pdf_glyph_text_xy(&pdf, "Q").expect("the frame paints");
+    let (_, yt) = pdf_glyph_text_xy(&pdf, "Footer text").expect("the anchor paints");
+    assert!(
+        yq < yt - 5.0,
+        "the 22pt frame's baseline is under the 11pt line's; frame {yq}, anchor {yt}"
+    );
+}
+
+#[test]
+fn two_left_frames_on_one_line_keep_their_own_origins() {
+    // PR #383 review: two frame paragraphs before one anchor each stand at
+    // their own `w:x` (0 and 400 twips: 72pt and 92pt); we laid the second
+    // on from the end of the first.
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 22, "AAAAAAAAAA"),
+        left_frame_at(400, 0, 22, "Z")
+    )))
+    .expect("convert");
+    let (xa, _) = pdf_glyph_text_xy(&pdf, "AAAAAAAAAA").expect("the first frame paints");
+    let (xz, _) = pdf_glyph_text_xy(&pdf, "Z").expect("the second frame paints");
+    assert!(
+        (xa - 72.0).abs() < 0.5,
+        "the first frame at the margin; x={xa}"
+    );
+    assert!(
+        (xz - 92.0).abs() < 0.5,
+        "the second frame at the margin plus 20pt; x={xz}"
+    );
+}
+
+#[test]
+fn a_large_left_frame_adds_no_height_to_its_footer_line() {
+    // PR #383 review: the frame takes no height in the part, so a 48pt
+    // frame on the footer's 11pt line leaves the line where the line stands
+    // without it.
+    let plain = docx_to_pdf(&left_frame_doc(LEFT_FRAME_ANCHOR)).expect("convert plain");
+    let framed = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 96, "Q")
+    )))
+    .expect("convert framed");
+    let (_, y0) = pdf_glyph_text_xy(&plain, "Footer text").expect("plain line");
+    let (_, y1) = pdf_glyph_text_xy(&framed, "Footer text").expect("framed line");
+    assert!(
+        (y0 - y1).abs() < 0.2,
+        "the footer's line keeps its place beside a 48pt frame; {y0} vs {y1}"
+    );
+}
+
+#[test]
+fn a_wide_left_frame_does_not_wrap_its_anchor_line() {
+    // PR #383 review: the frame is not text of the anchor's line, so a
+    // frame as wide as the line does not push the anchor onto a second
+    // line.
+    let wide = "W".repeat(50);
+    let pdf = docx_to_pdf(&left_frame_doc(&format!(
+        "{}{LEFT_FRAME_ANCHOR}",
+        left_frame_at(0, 0, 22, &wide)
+    )))
+    .expect("convert");
+    let plain = docx_to_pdf(&left_frame_doc(LEFT_FRAME_ANCHOR)).expect("convert plain");
+    let (_, y0) = pdf_glyph_text_xy(&plain, "Footer text").expect("plain line");
+    let (_, y1) = pdf_glyph_text_xy(&pdf, "Footer text").expect("framed line");
+    assert!(
+        (y0 - y1).abs() < 0.2,
+        "the anchor's line stays one line; {y0} vs {y1}"
+    );
+}
+
+#[test]
+fn a_left_frame_before_a_header_table_reserves_no_line_above_it() {
+    // PR #383 review: a left frame floats, so a header table after it
+    // starts where it starts without the frame paragraph.
+    let table = "<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/></w:tblPr>\
+         <w:tblGrid><w:gridCol w:w=\"4000\"/></w:tblGrid>\
+         <w:tr><w:tc><w:tcPr><w:tcW w:w=\"4000\" w:type=\"dxa\"/></w:tcPr>\
+           <w:p><w:r><w:t>Cell</w:t></w:r></w:p></w:tc></w:tr></w:tbl>";
+    let doc = |inner: &str| {
+        let header = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\
+             <w:hdr xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\">\
+             {inner}<w:p/></w:hdr>"
+        );
+        let body = "<w:p><w:r><w:t>Body</w:t></w:r></w:p>\
+             <w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdH1\"/>\
+               <w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+               <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\" \
+                 w:header=\"720\" w:footer=\"720\"/></w:sectPr>";
+        docx_to_pdf(&hf_docx(
+            body,
+            &[("rIdH1", "header", "header1.xml")],
+            &[("word/header1.xml", header)],
+        ))
+        .expect("convert header")
+    };
+    let plain = doc(table);
+    let framed = doc(&format!("{}{table}", left_frame_at(0, 0, 22, "Q")));
+    let (_, y0) = pdf_glyph_text_xy(&plain, "Cell").expect("plain cell");
+    let (_, y1) = pdf_glyph_text_xy(&framed, "Cell").expect("framed cell");
+    assert!(
+        (y0 - y1).abs() < 0.2,
+        "the table starts where it starts without the frame; {y0} vs {y1}"
+    );
+}
+
 #[test]
 fn a_header_line_inside_a_top_and_bottom_header_float_drops_under_it() {
     // English b/d3a0981e: header distance 0, empty header paragraphs, and
@@ -22949,16 +23124,17 @@ fn pdf_to_unicode_map(stream: &str) -> std::collections::HashMap<u16, String> {
         else {
             continue;
         };
-        let mut out = String::new();
-        for chunk in text.as_bytes().chunks(4) {
-            if chunk.len() < 4 {
-                break;
-            }
-            let hex = std::str::from_utf8(chunk).unwrap_or("0000");
-            if let Some(c) = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32) {
-                out.push(c);
-            }
-        }
+        // The text is UTF-16: an astral character is a surrogate pair
+        // (PR #386 review).
+        let units: Vec<u16> = text
+            .as_bytes()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter_map(|chunk| std::str::from_utf8(chunk).ok())
+            .filter_map(|hex| u16::from_str_radix(hex, 16).ok())
+            .collect();
+        let out: String = char::decode_utf16(units).filter_map(Result::ok).collect();
         if !out.is_empty() {
             map.insert(gid, out);
         }
@@ -22975,9 +23151,30 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
     let mut maps: std::collections::HashMap<usize, std::collections::HashMap<u16, String>> =
         std::collections::HashMap::new();
     let mut faces: Vec<(String, usize)> = Vec::new();
+    // Each Type0 font's object, in `faces` order.
+    let mut face_objs: Vec<usize> = Vec::new();
+    // A page's resource name for each font object: a face with a simple
+    // entry names its Type0 resource `…CID` while its `/BaseFont` keeps
+    // the face's name (PR #386 review).
+    let mut resources: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (num, body) in &objects {
         if body.contains("beginbfchar") {
             maps.insert(*num, pdf_to_unicode_map(body));
+        }
+        if let Some(fonts) = body
+            .split("/Font <<")
+            .nth(1)
+            .and_then(|s| s.split(">>").next())
+        {
+            let tokens: Vec<&str> = fonts.split_whitespace().collect();
+            for entry in tokens.windows(4) {
+                if let [name, obj, "0", "R"] = entry
+                    && let Some(name) = name.strip_prefix('/')
+                    && let Ok(obj) = obj.parse::<usize>()
+                {
+                    resources.insert(name.to_string(), obj);
+                }
+            }
         }
         if body.contains("/Subtype /Type0") {
             let name = body
@@ -22993,6 +23190,7 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
                 .and_then(|s| s.parse::<usize>().ok())
                 .unwrap_or(0);
             faces.push((name, cmap));
+            face_objs.push(*num);
         }
     }
     let mut painted: Vec<(String, String)> = faces
@@ -23009,7 +23207,10 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
         while i < tokens.len() {
             if tokens[i] == "Tf" && i >= 2 {
                 let name = tokens[i - 2].trim_start_matches('/');
-                current = faces.iter().position(|(face, _)| face == name);
+                current = resources
+                    .get(name)
+                    .and_then(|obj| face_objs.iter().position(|o| o == obj))
+                    .or_else(|| faces.iter().position(|(face, _)| face == name));
                 i += 1;
                 continue;
             }
@@ -23038,6 +23239,29 @@ fn pdf_face_texts(pdf: &[u8]) -> Vec<(String, String)> {
         }
     }
     painted
+}
+
+#[test]
+fn the_to_unicode_reader_joins_a_surrogate_pair() {
+    // PR #386 review: pdf.rs writes `/ToUnicode` text as UTF-16, so an
+    // astral character is a surrogate pair; the reader dropped it.
+    let map = pdf_to_unicode_map("1 beginbfchar\n<0003> <D83DDE00>\n<0004> <4F5C>\nendbfchar\n");
+    assert_eq!(map.get(&3).map(String::as_str), Some("\u{1F600}"));
+    assert_eq!(map.get(&4).map(String::as_str), Some("作"));
+}
+
+#[test]
+fn the_face_text_reader_follows_the_resource_name_to_its_font() {
+    // PR #386 review: a face with a simple and a CID entry names its Type0
+    // resource `…CID` while its `/BaseFont` stays the face's name; the
+    // reader matched the resource name with the `/BaseFont` and lost the
+    // face's text.
+    let pdf = "1 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /Sans /ToUnicode 2 0 R >>\nendobj\n\
+               2 0 obj\n<< >>\nstream\n1 beginbfchar\n<0005> <0041>\nendbfchar\nendstream\nendobj\n\
+               3 0 obj\n<< /Type /Page /Resources << /Font << /SansCID 1 0 R >> >> >>\nendobj\n\
+               4 0 obj\n<< >>\nstream\nBT /SansCID 12 Tf <0005> Tj ET\nendstream\nendobj\n";
+    let painted = pdf_face_texts(pdf.as_bytes());
+    assert_eq!(painted, vec![("Sans".to_string(), "A".to_string())]);
 }
 
 #[test]
@@ -41551,8 +41775,8 @@ fn a_phantom_that_shows_nothing_paints_no_glyphs_and_keeps_its_width() {
     let visible = docx_to_pdf(&minimal_docx_body(&equation(""))).expect("convert visible phantom");
     let hidden = docx_to_pdf(&minimal_docx_body(&equation("<m:show m:val=\"0\"/>")))
         .expect("convert hidden phantom");
-    // The visible phantom paints a, x, y, z and b; the hidden one only
-    // paints a and b.
+    // The visible phantom paints a, +, x, y, z, + and b; the hidden one
+    // only paints a, the two + and b.
     assert_eq!(
         pdf_glyph_count(&visible),
         7,
@@ -54448,9 +54672,11 @@ fn a_label_wider_than_its_hang_tabs_the_text_to_the_next_stop() {
 /// breaks the row and its last line goes over.
 #[test]
 fn a_table_row_that_ends_a_page_keeps_the_room_of_its_closing_rule() {
-    // A 12pt exact line and a 6pt table rule (sz=48) leave the row's
-    // content ending at 721pt, a point above the 720pt bottom margin:
-    // the content fits, the rule that closes the row does not. The
+    // The row's two 12pt exact lines (Q and Z) start at 695pt and end at
+    // 719pt, a point above the body's 720pt floor (top-down: the page's
+    // 792pt less its 72pt bottom margin), and a 6pt table rule (sz=48)
+    // would close the row at 725pt: the content fits, the rule that closes
+    // the row does not. The
     // table's top rule is 0.5pt wide (sz=4) and keeps its own width
     // since #430: the rim no longer takes the bottom rule's 6pt, so the
     // row would start 5.5pt higher, and the paragraph above is 110 twips

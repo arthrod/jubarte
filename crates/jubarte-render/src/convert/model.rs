@@ -1023,6 +1023,9 @@ pub(super) struct FrameLeft {
     pub(super) from_page: bool,
     /// The vertical offset in points below the anchor's text (`w:y`).
     pub(super) y: f32,
+    /// The frame's own paragraph (its `w:framePr` node): two frames on one
+    /// line each keep their own origin (PR #383 review).
+    pub(super) frame: u32,
 }
 
 /// `w:br/@w:clear`: the floating objects a text-wrapping break clears
