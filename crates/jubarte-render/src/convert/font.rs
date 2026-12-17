@@ -1005,6 +1005,42 @@ impl FaceId {
         }
     }
 
+    /// The family a slot's program stands in for, where Word's own PDFs
+    /// gave its advances (#362). The Calibri slots are Carlito's, a twin.
+    fn stand_in_family(self) -> Option<&'static str> {
+        match self {
+            Self::AptosRegular | Self::AptosBold | Self::AptosItalic | Self::AptosBoldItalic => {
+                Some("aptos")
+            }
+            Self::AptosDisplayRegular
+            | Self::AptosDisplayBold
+            | Self::AptosDisplayItalic
+            | Self::AptosDisplayBoldItalic => Some("aptosdisplay"),
+            Self::CalibriLightRegular | Self::CalibriLightItalic => Some("calibrilight"),
+            Self::VerdanaRegular
+            | Self::VerdanaBold
+            | Self::VerdanaItalic
+            | Self::VerdanaBoldItalic => Some("verdana"),
+            Self::CambriaRegular
+            | Self::CambriaBold
+            | Self::CambriaItalic
+            | Self::CambriaBoldItalic => Some("cambria"),
+            Self::ConsolasRegular
+            | Self::ConsolasBold
+            | Self::ConsolasItalic
+            | Self::ConsolasBoldItalic => Some("consolas"),
+            Self::GeorgiaRegular
+            | Self::GeorgiaBold
+            | Self::GeorgiaItalic
+            | Self::GeorgiaBoldItalic => Some("georgia"),
+            Self::BookAntiquaRegular
+            | Self::BookAntiquaBold
+            | Self::BookAntiquaItalic
+            | Self::BookAntiquaBoldItalic => Some("bookantiqua"),
+            _ => None,
+        }
+    }
+
     /// The family's line where the slot's embedded program is another
     /// family's with a different one (#346, #348), or the same line split
     /// another way about the baseline (#354). `None` where the program is
@@ -1288,6 +1324,10 @@ pub(crate) struct Face<'a> {
     /// The catalogue's Symbol slot: its U+F0xx characters are Symbol's
     /// codes, any other face's are read as Wingdings' (`symbol_stand_in`).
     symbol_slot: bool,
+    /// The family's own advances in thousandths of an em, by code point
+    /// (#362): set where the program stands in for another family, which
+    /// Word measures with its own font.
+    family_advances: Option<&'static [super::font_widths::Advance]>,
     /// Shape plans by segment (direction, script, language) and kerning:
     /// building one was a fifth of a conversion when every run built its
     /// own (redline 0006f790: 21% of samples in `ShapePlan::new`).
@@ -1331,6 +1371,13 @@ impl<'a> Face<'a> {
         // line (#346).
         if let Some(family) = id.family_line() {
             face.measure_family_line(&family);
+        }
+        if let Some(family) = id.stand_in_family() {
+            face.measure_family_advances(super::font_widths::advances(
+                family,
+                id.is_bold_style(),
+                id.is_italic_style(),
+            ));
         }
         Some(face)
     }
@@ -1391,6 +1438,7 @@ impl<'a> Face<'a> {
             widths: vec![1024],
             cmap: Vec::new(),
             symbol_slot: false,
+            family_advances: None,
             plans: Mutex::new(HashMap::new()),
             shaped: Mutex::new(BoundedCache::new(
                 MAX_SHAPED_CACHE_BYTES,
@@ -1550,6 +1598,7 @@ impl<'a> Face<'a> {
             widths,
             cmap,
             symbol_slot: id == FaceId::Symbol,
+            family_advances: None,
         })
     }
 
@@ -1606,6 +1655,9 @@ impl<'a> Face<'a> {
         } else {
             f32::from(self.widths.get(usize::from(gid)).copied().unwrap_or(0))
         };
+        let adv = self
+            .family_advance_units(ch)
+            .map_or(adv, |units| units as f32);
         adv * size / self.upem + word_device_track(size)
     }
 
@@ -1673,13 +1725,77 @@ impl<'a> Face<'a> {
                 .collect();
         };
         let units = self.shaped_units(face, text, kern);
+        let family = self.family_units(text, &units, |gid| {
+            i32::from(
+                face.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(gid))
+                    .unwrap_or(0),
+            )
+        });
         units
             .iter()
-            .map(|&(gid, x_advance, _)| {
+            .zip(family)
+            .map(|(&(gid, _, _), x_advance)| {
                 let adv = x_advance as f32 / self.upem * size + word_device_track(size);
                 (gid, adv)
             })
             .collect()
+    }
+
+    /// `units` with the family's own advances where the table has them
+    /// ([`Self::family_advances`], #362): a cluster of one character the
+    /// table holds moves its own distance, and what shaping added to or
+    /// took off the program's advance stays on top of that. A cluster of
+    /// more characters (a mark composed into its base, a lam-alef) and a
+    /// character the table lacks keep the program's.
+    fn family_units(
+        &self,
+        text: &str,
+        units: &ShapedUnits,
+        glyph_advance: impl Fn(u16) -> i32,
+    ) -> Vec<i32> {
+        if self.family_advances.is_none() {
+            return units.iter().map(|unit| unit.1).collect();
+        }
+        let mut ends: Vec<u32> = units.iter().map(|unit| unit.2).collect();
+        ends.sort_unstable();
+        ends.dedup();
+        let mut last = u32::MAX;
+        units
+            .iter()
+            .map(|&(gid, x_advance, cluster)| {
+                let first = cluster != last;
+                last = cluster;
+                let end = ends
+                    .get(ends.partition_point(|&end| end <= cluster))
+                    .copied()
+                    .unwrap_or(text.len() as u32);
+                let own = first
+                    .then(|| text.get(cluster as usize..end as usize))
+                    .flatten()
+                    .filter(|slice| slice.chars().count() == 1)
+                    .and_then(|slice| self.family_advance_units(slice.chars().next()?));
+                match own {
+                    Some(advance) => advance + x_advance - glyph_advance(gid),
+                    None => x_advance,
+                }
+            })
+            .collect()
+    }
+
+    /// The family's advance of `ch` in this program's units.
+    fn family_advance_units(&self, ch: char) -> Option<i32> {
+        let code = u16::try_from(u32::from(ch)).ok()?;
+        let table = self.family_advances?;
+        let at = table.binary_search_by_key(&code, |&(c, _)| c).ok()?;
+        Some((f32::from(table[at].1) * self.upem / 1000.0) as i32)
+    }
+
+    /// Measure in the family's own advances (#362).
+    fn measure_family_advances(
+        &mut self,
+        advances: Option<&'static [super::font_widths::Advance]>,
+    ) {
+        self.family_advances = advances;
     }
 
     /// The text behind each glyph `shape_kern(text, _, kern)` returns: its
@@ -2055,7 +2171,8 @@ fn host_program(id: FaceId) -> Option<Face<'static>> {
 /// The style is exact: a face of another style would paint upright where
 /// the document asks italic, and nothing would fake the slant. The open
 /// substitute is another family's program where the slot has a family line:
-/// it measures that line, as the embedded stand-in does.
+/// it measures that line and takes the family's advances, as the embedded
+/// stand-in does.
 pub(crate) fn host_program_with(
     id: FaceId,
     faces: &impl Fn(&str) -> Vec<((bool, bool), Vec<u8>)>,
@@ -2070,10 +2187,17 @@ pub(crate) fn host_program_with(
                 .find(|((bold, italic), _)| (*bold, *italic) == style)
                 .and_then(|((_, _), bytes)| program_face(id, bytes))
                 .map(|mut face| {
-                    if source == 1
-                        && let Some(family) = id.family_line()
-                    {
-                        face.measure_family_line(&family);
+                    if source == 1 {
+                        if let Some(family) = id.family_line() {
+                            face.measure_family_line(&family);
+                        }
+                        if let Some(family) = id.stand_in_family() {
+                            face.measure_family_advances(super::font_widths::advances(
+                                family,
+                                id.is_bold_style(),
+                                id.is_italic_style(),
+                            ));
+                        }
                     }
                     face
                 })
@@ -2243,6 +2367,7 @@ impl<'a> Fonts<'a> {
         &mut self,
         family: &str,
         family_line: FamilyLine,
+        widths_family: &str,
         table: &super::font_table::FontTable,
     ) {
         let key = family_token(family).to_ascii_lowercase();
@@ -2255,6 +2380,7 @@ impl<'a> Fonts<'a> {
                 continue;
             };
             face.measure_family_line(&family_line);
+            face.measure_family_advances(super::font_widths::advances(widths_family, bold, italic));
             let Ok(idx) = u16::try_from(self.extra.len()) else {
                 break;
             };
@@ -4713,7 +4839,14 @@ pub(crate) fn add_stand_in_faces<'n>(
         {
             continue;
         }
-        fonts.insert_stand_in(primary, line, table);
+        // The family's own advances where the table has them, else those of
+        // the family whose line it takes.
+        let widths_family = if super::font_widths::knows(primary) {
+            primary
+        } else {
+            line_family.as_str()
+        };
+        fonts.insert_stand_in(primary, line, widths_family, table);
     }
 }
 
