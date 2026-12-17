@@ -54524,3 +54524,165 @@ fn a_anchor_outside_its_cell_keeps_the_page_position() {
         "the banner keeps its extent: {w} x {h}"
     );
 }
+
+/// The change bars a PDF paints: the black 0.72pt rects left of the margin.
+/// Each is (x, y, w, h) in PDF coordinates, the y being the rect's bottom.
+fn change_bars(pdf: &[u8]) -> Vec<(f32, f32, f32, f32)> {
+    let hay = String::from_utf8_lossy(pdf);
+    let mut bars = Vec::new();
+    for line in hay.lines() {
+        let Some(rest) = line.strip_suffix(" re f") else {
+            continue;
+        };
+        let Some((colour, nums)) = rest.rsplit_once(" rg ") else {
+            continue;
+        };
+        if colour != BLACK {
+            continue;
+        }
+        let nums: Vec<f32> = nums
+            .split_whitespace()
+            .filter_map(|n| n.parse().ok())
+            .collect();
+        if nums.len() != 4 || (nums[2] - 0.72).abs() > 0.02 {
+            continue;
+        }
+        bars.push((nums[0], nums[1], nums[2], nums[3]));
+    }
+    bars
+}
+
+/// A revised paragraph with the given space after, and the plain paragraph
+/// that follows it with the given space before.
+fn revised_then_plain(revised_after: u32, plain_before: u32) -> String {
+    format!(
+        "<w:p><w:pPr><w:spacing w:after=\"{revised_after}\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+         <w:p><w:pPr><w:spacing w:before=\"{plain_before}\" w:after=\"200\"/></w:pPr>\
+         <w:r><w:t>Plain</w:t></w:r></w:p>"
+    )
+}
+
+/// Word 16 probe sp_after10 (PyMuPDF, 2026-12-11): a revised paragraph with
+/// w:after 200 followed by a plain one draws its change bar from the top
+/// margin (72) down to 97.44 - the 15.44pt line box plus the 10pt space
+/// after. Ours stopped at the line's box (87.44): the bar runs down through
+/// the paragraph's space after (issue #417).
+#[test]
+fn a_revised_paragraphs_change_bar_runs_through_its_space_after() {
+    let body = revised_then_plain(200, 0);
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (x, y, w, h) = bars[0];
+    assert!(
+        (x - 36.0).abs() < 0.1,
+        "the bar stands left of the margin: {x}"
+    );
+    assert!(
+        (w - 0.72).abs() < 0.02,
+        "the bar keeps Word's 0.72pt width: {w}"
+    );
+    // 720 is the body's top in PDF coordinates; the line's box is 15.44pt
+    // (Calibri 11 at 1.15) and the space after 10pt.
+    assert!(
+        (h - 25.44).abs() < 0.5,
+        "the bar covers the line and its space after: {h}"
+    );
+    assert!(
+        (y - (720.0 - 25.44)).abs() < 0.5,
+        "the bar ends 10pt below the last line's box: {y}"
+    );
+}
+
+/// Word 16 probe sp_after10_b24: the next paragraph's 24pt space before
+/// does not reach the bar; it ends 10pt below the last line's box, as a
+/// paragraph with no larger space before does.
+#[test]
+fn a_change_bar_does_not_run_into_the_next_paragraphs_space_before() {
+    let body = revised_then_plain(200, 480);
+    let pdf = docx_to_pdf(&minimal_docx_body(&body)).expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (h - 25.44).abs() < 0.5,
+        "the bar covers the line and its own space after: {h}"
+    );
+    assert!(
+        (y - (720.0 - 25.44)).abs() < 0.5,
+        "the bar ends 10pt below the last line's box: {y}"
+    );
+}
+
+/// Word 16 probe ctx_real_both: contextualSpacing drops the space after
+/// between two paragraphs of one style, and the bar stops at the line's box.
+#[test]
+fn a_change_bar_does_not_run_through_a_dropped_space_after() {
+    let body = "<w:p><w:pPr><w:contextualSpacing/><w:spacing w:after=\"200\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+         <w:p><w:pPr><w:contextualSpacing/><w:spacing w:after=\"200\"/></w:pPr>\
+         <w:r><w:t>Plain</w:t></w:r></w:p>";
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (h - 15.44).abs() < 0.5,
+        "the dropped space after leaves the bar at the line's box: {h}"
+    );
+    assert!(
+        (y - (720.0 - 15.44)).abs() < 0.5,
+        "the bar ends at the last line's box: {y}"
+    );
+}
+
+/// A revised paragraph whose space after runs past the bottom margin, and
+/// the plain paragraph that follows it.
+fn revised_with_a_space_after_past_the_margin() -> String {
+    format!(
+        "<w:p><w:pPr><w:spacing w:after=\"14000\"/></w:pPr>\
+         <w:ins w:id=\"1\" w:author=\"A\"><w:r><w:t>Revised</w:t></w:r></w:ins></w:p>\
+         <w:p><w:r><w:t>Plain</w:t></w:r></w:p>"
+    )
+}
+
+/// The guard: a bar never runs past the bottom of the text area (Word 16
+/// probe huge_after: the bar stops at the bottom margin).
+#[test]
+fn a_change_bar_never_runs_past_the_bottom_margin() {
+    let pdf = docx_to_pdf(&minimal_docx_body(
+        &revised_with_a_space_after_past_the_margin(),
+    ))
+    .expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        y >= 72.0 - 0.05,
+        "the bar stays inside the text area, above the bottom margin: {y}"
+    );
+    assert!(h >= 15.0, "the bar still covers the revised line: {h}");
+}
+
+/// Word 16 probe huge_after (PyMuPDF, 2026-12-11): a revised paragraph whose
+/// 700pt space after runs past the bottom margin draws its bar down to the
+/// margin and stops there (72 from the page's top, 720 in PDF coordinates).
+#[test]
+fn a_change_bar_stops_at_the_bottom_margin_when_the_space_after_does_not_fit() {
+    let pdf = docx_to_pdf(&minimal_docx_body(
+        &revised_with_a_space_after_past_the_margin(),
+    ))
+    .expect("convert the revised paragraph");
+    let bars = change_bars(&pdf);
+    assert_eq!(bars.len(), 1, "one change bar: {bars:?}");
+    let (_, y, _, h) = bars[0];
+    assert!(
+        (y - 72.0).abs() < 0.5,
+        "the bar stops at the bottom margin: {y}"
+    );
+    assert!(
+        (h - 648.0).abs() < 0.5,
+        "the bar runs from the body's top to the bottom margin: {h}"
+    );
+}

@@ -91,6 +91,10 @@ pub(super) struct Layout<'a> {
     /// bar was opened on, and the bar's top there. A page or column break
     /// closes the bar at the last line (`Layout::close_rev_bar`).
     rev_bar: Option<(usize, u8, f32)>,
+    /// The revised paragraph being laid: its own space after, which its
+    /// change bar runs through (Word 16, #417). 0 when that space is
+    /// dropped (contextualSpacing) or the paragraph is not revised.
+    pub(super) rev_bar_after: f32,
     /// True when this page top was reached by overflow or a manual
     /// `w:br type=page`: the space before is dropped. Document start keeps
     /// it; pageBreakBefore and section breaks keep its excess (`top_credit`).
@@ -319,6 +323,7 @@ impl<'a> Layout<'a> {
             keep_next_follow: 0.0,
             keep_chain_until: 0,
             rev_bar: None,
+            rev_bar_after: 0.0,
             suppress_space_before: false,
             top_credit: 0.0,
             top_pending: false,
@@ -2755,6 +2760,10 @@ impl<'a> Layout<'a> {
         list: bool,
         wrap: FloatWrap,
     ) {
+        // The paragraph's own space after, which its change bar runs
+        // through (Word 16, #417). Taken here, so a nested text box's own
+        // paragraphs lay their bars as they do today.
+        let rev_bar_after = std::mem::take(&mut self.rev_bar_after);
         let FloatWrap {
             left: wrap_left,
             right: wrap_right,
@@ -3318,7 +3327,18 @@ impl<'a> Layout<'a> {
             bdr_top.is_some(),
             bdr_bottom.is_some(),
         );
-        self.close_rev_bar_at(text_bottom);
+        // Word runs the change bar down through the paragraph's own space
+        // after (Word 16, #417): a revised paragraph with after 200 ends
+        // its bar 10pt below the last line's box. The next paragraph's
+        // larger space before does not reach the bar, and the bottom of
+        // the text area clips it. A line that already reaches past that
+        // floor keeps its own bottom: the bar covers the line, not more.
+        let bar_bottom = if text_bottom < self.body_floor {
+            text_bottom
+        } else {
+            (text_bottom - rev_bar_after).max(self.body_floor)
+        };
+        self.close_rev_bar_at(bar_bottom);
         self.rev_bar = outer_bar;
         self.y -= style.after;
     }

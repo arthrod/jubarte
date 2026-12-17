@@ -64,6 +64,11 @@ pub(super) fn layout_with_facts(
                     lay.hold_next_page_float(next_images, next_boxes);
                 }
                 let mut style = style.clone();
+                // A revised paragraph's change bar runs through its own
+                // space after (Word 16, #417): contextualSpacing drops that
+                // space, and the next paragraph's larger space before does
+                // not reach the bar.
+                lay.rev_bar_after = 0.0;
                 if let Some(next) = blocks.get(i + 1).and_then(block_para_style) {
                     // Word inter-para space is max(after, next.before).
                     // Heading2 after=10 + before=18 was 28pt vs Word 18.
@@ -84,11 +89,21 @@ pub(super) fn layout_with_facts(
                     } else {
                         next.before
                     };
+                    lay.rev_bar_after = if same_contextual_pair(&style, next) {
+                        0.0
+                    } else {
+                        after
+                    };
                     style.after = contextual_gap(&style, next, after, before);
                     // Do not max body→Heading1 (potpourri before=18): mini
                     // 209–212 dropped no-redline mean −0.057 (potpourri
                     // −1.13, file_170 −2.31). Ungated also packed Cicero
                     // 5→4 and file_22 107→102.
+                } else {
+                    // The last paragraph of the document keeps its own
+                    // space after, and its bar runs through it (Word 16,
+                    // #417: 2a69e1ce5c's bar ends 10pt below its last line).
+                    lay.rev_bar_after = style.after;
                 }
                 // The paragraph's own before, folded into the previous after
                 // just below: a first line that opens a mid-page column
