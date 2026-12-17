@@ -856,7 +856,18 @@ fn border_edges_distinguish_absence_none_and_clamped_stroke_widths() {
             && !borders.inside_h
             && !borders.inside_v
     );
-    assert_eq!((borders.width, borders.outer_width), (0.5, 0.5));
+    // Every edge keeps the default half-point width (#430).
+    assert_eq!(
+        borders.widths,
+        TblBorderWidths {
+            top: 0.5,
+            bottom: 0.5,
+            left: 0.5,
+            right: 0.5,
+            inside_h: 0.5,
+            inside_v: 0.5,
+        }
+    );
 }
 
 #[test]
@@ -869,8 +880,15 @@ fn row_exception_edges_use_outer_width_only_at_the_table_rim() {
         inside_h: true,
         inside_v: true,
         color: [1.0, 0.0, 0.0],
-        width: 1.0,
-        outer_width: 3.0,
+        // The rim is 3pt wide, the inside rules 1pt (#430).
+        widths: TblBorderWidths {
+            top: 3.0,
+            bottom: 3.0,
+            left: 3.0,
+            right: 3.0,
+            inside_h: 1.0,
+            inside_v: 1.0,
+        },
     };
     for first_row in [false, true] {
         for last_row in [false, true] {

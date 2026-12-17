@@ -316,7 +316,7 @@ pub(super) fn collect_hf_tables(
             w: hf_table_width_pt(dom, tbl),
             h: 0.0,
             color: borders.map_or([0.0; 3], |b| b.color),
-            width: borders.map_or(0.0, |b| b.width),
+            width: borders.map_or(0.0, |b| b.widths.inside_h),
             top: false,
             bottom: false,
             left: false,

@@ -9699,17 +9699,38 @@ impl<'a> Layout<'a> {
                 )
             }
         };
-        let (inner, rim) = match borders {
-            Some(b) => (b.width.max(0.24), b.outer_width.max(0.24)),
-            None => (0.5, 0.5),
+        // Each edge keeps the width it names (#430): the table's top
+        // rule is 1pt while its bottom rule is 0.5pt, and the inside
+        // rules keep their own.
+        let (t_th, b_th, l_th, r_th) = match borders {
+            Some(b) => (
+                if first_row {
+                    b.widths.top
+                } else {
+                    b.widths.inside_h
+                }
+                .max(0.24),
+                if last_row {
+                    b.widths.bottom
+                } else {
+                    b.widths.inside_h
+                }
+                .max(0.24),
+                if first_col {
+                    b.widths.left
+                } else {
+                    b.widths.inside_v
+                }
+                .max(0.24),
+                if last_col {
+                    b.widths.right
+                } else {
+                    b.widths.inside_v
+                }
+                .max(0.24),
+            ),
+            None => (0.5, 0.5, 0.5, 0.5),
         };
-        let pick = |on_rim: bool| if on_rim { rim } else { inner };
-        let (t_th, b_th, l_th, r_th) = (
-            pick(first_row),
-            pick(last_row),
-            pick(first_col),
-            pick(last_col),
-        );
         // A horizontal rule hangs below its edge, inside the row whose
         // pitch it adds to (0005052e 288dpi scan).
         let segs = [

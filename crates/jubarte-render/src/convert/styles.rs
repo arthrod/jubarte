@@ -919,25 +919,19 @@ pub(super) fn parse_tbl_borders(dom: &Dom, parent: NodeId) -> Option<TblBorders>
         inside_h: false,
         inside_v: false,
         color: [0.0, 0.0, 0.0],
-        width: 0.5,
-        outer_width: 0.5,
+        widths: TblBorderWidths::default(),
     };
+    // Every edge keeps the width it names (#430): a table whose top rule
+    // is 1pt and whose bottom rule is 0.5pt draws both at their own.
     let (mut outer, mut inner) = (None, None);
-    for (local, flag) in [
-        ("top", &mut out.top),
-        ("bottom", &mut out.bottom),
-        ("left", &mut out.left),
-        ("right", &mut out.right),
-        ("insideH", &mut out.inside_h),
-        ("insideV", &mut out.inside_v),
-    ] {
+    for local in ["top", "bottom", "left", "right", "insideH", "insideV"] {
         let Some(el) = border_el(dom, borders, local) else {
             continue;
         };
         let Some((color, width)) = parse_border_edge(dom, el) else {
             continue;
         };
-        *flag = true;
+        out.set_edge(local, true, width);
         out.color = color;
         if local.starts_with("inside") {
             inner = Some(width);
@@ -945,8 +939,20 @@ pub(super) fn parse_tbl_borders(dom: &Dom, parent: NodeId) -> Option<TblBorders>
             outer = Some(width);
         }
     }
-    out.width = inner.or(outer).unwrap_or(0.5);
-    out.outer_width = outer.or(inner).unwrap_or(0.5);
+    // An edge that names no width keeps the width of its class: the rim
+    // takes the inside rules' width and the inside rules the rim's.
+    let rim = outer.or(inner).unwrap_or(0.5);
+    let inside = inner.or(outer).unwrap_or(0.5);
+    for local in ["top", "bottom", "left", "right"] {
+        if !out.edge(local).0 {
+            out.set_edge(local, false, rim);
+        }
+    }
+    for local in ["insideH", "insideV"] {
+        if !out.edge(local).0 {
+            out.set_edge(local, false, inside);
+        }
+    }
     // Present `w:tblBorders` is a real override, including all-none
     // (file_22 / sd_2517). Returning None here used to inherit TableGrid.
     Some(out)
@@ -961,13 +967,26 @@ pub(super) fn row_exception_cell_borders(
     first_col: bool,
     last_col: bool,
 ) -> CellBorders {
-    let edge =
-        |rim: bool, on: bool| on.then_some((b.color, if rim { b.outer_width } else { b.width }));
+    // Each edge keeps the width it names (#430): a row's exception may
+    // name a 1pt top rule and a 0.5pt bottom one.
+    let edge = |local: &str, on: bool| on.then_some((b.color, b.edge(local).1));
     CellBorders {
-        top: edge(first_row, if first_row { b.top } else { b.inside_h }),
-        bottom: edge(last_row, if last_row { b.bottom } else { b.inside_h }),
-        left: edge(first_col, if first_col { b.left } else { b.inside_v }),
-        right: edge(last_col, if last_col { b.right } else { b.inside_v }),
+        top: edge(
+            if first_row { "top" } else { "insideH" },
+            if first_row { b.top } else { b.inside_h },
+        ),
+        bottom: edge(
+            if last_row { "bottom" } else { "insideH" },
+            if last_row { b.bottom } else { b.inside_h },
+        ),
+        left: edge(
+            if first_col { "left" } else { "insideV" },
+            if first_col { b.left } else { b.inside_v },
+        ),
+        right: edge(
+            if last_col { "right" } else { "insideV" },
+            if last_col { b.right } else { b.inside_v },
+        ),
     }
 }
 
