@@ -54,6 +54,7 @@ fn report_row(docx: &[u8], family: &str) -> FontReportEntry {
 
 #[test]
 fn a_registered_face_answers_for_a_family_no_file_has() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         crate::registered::register_font(
@@ -82,6 +83,7 @@ fn a_registered_face_answers_for_a_family_no_file_has() {
 
 #[test]
 fn without_a_registered_face_the_family_is_drawn_as_it_was() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         let docx = docx_with_family("Lato");
@@ -98,6 +100,7 @@ fn without_a_registered_face_the_family_is_drawn_as_it_was() {
 
 #[test]
 fn a_registered_face_is_the_east_asian_fallback_when_no_file_has_one() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         crate::registered::register_font(
@@ -125,6 +128,7 @@ fn a_registered_face_is_the_east_asian_fallback_when_no_file_has_one() {
 
 #[test]
 fn a_registered_face_measures_with_the_advances_of_the_family_it_stands_in_for() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         crate::registered::register_font(
@@ -169,6 +173,7 @@ fn fixture_font(file: &str) -> Vec<u8> {
 
 #[test]
 fn a_registered_face_replaces_the_embedded_stand_in_of_a_catalogue_family() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         // The pack's Noto face, cut down, standing in for Cambria.
@@ -199,8 +204,78 @@ fn a_registered_face_replaces_the_embedded_stand_in_of_a_catalogue_family() {
     });
 }
 
+/// Whether a conversion of a Cambria run embeds the registered Noto
+/// program.
+fn cambria_draws_noto() -> bool {
+    let docx = docx_with_family("Cambria");
+    let out = super::docx_to_pdf_report(&docx, super::PdfOptions::default()).expect("convert");
+    String::from_utf8_lossy(&out.pdf).contains("NotoSansJP")
+}
+
+#[test]
+fn a_cleared_registry_gives_a_catalogue_slot_back_to_its_own_source() {
+    let _registry = crate::registered::test_lock();
+    // Review of #441: the catalogue kept the registered program for the
+    // process, so a conversion after clear_registered_fonts still drew it.
+    font::with_scope(font::FontScope::HERMETIC, || {
+        crate::registered::clear_registered_fonts();
+        font::with_slot_loader(font::load_slot, || {
+            let program = fixture_font("NotoSansJP-Regular-subset.ttf");
+            crate::registered::register_font("Cambria", false, false, program).expect("register");
+            assert!(cambria_draws_noto(), "the registered program draws Cambria");
+            crate::registered::clear_registered_fonts();
+            assert!(
+                !cambria_draws_noto(),
+                "after the registry is cleared Cambria is drawn as before"
+            );
+        });
+    });
+}
+
+#[test]
+fn a_face_registered_after_the_slot_settled_takes_the_slot() {
+    let _registry = crate::registered::test_lock();
+    font::with_scope(font::FontScope::HERMETIC, || {
+        crate::registered::clear_registered_fonts();
+        font::with_slot_loader(font::load_slot, || {
+            let _ = cambria_draws_noto();
+            let program = fixture_font("NotoSansJP-Regular-subset.ttf");
+            crate::registered::register_font("Cambria", false, false, program).expect("register");
+            assert!(
+                cambria_draws_noto(),
+                "a face registered after a conversion answers the next one"
+            );
+        });
+        crate::registered::clear_registered_fonts();
+    });
+}
+
+#[test]
+fn a_registered_program_in_a_catalogue_slot_is_reported_registered() {
+    let _registry = crate::registered::test_lock();
+    // Review of #441: a registered program the catalogue slot holds was
+    // reported `open_fallback`, the catalogue's own step.
+    font::with_scope(font::FontScope::HERMETIC, || {
+        crate::registered::clear_registered_fonts();
+        font::with_slot_loader(font::load_slot, || {
+            let program = fixture_font("NotoSansJP-Regular-subset.ttf");
+            crate::registered::register_font("Cambria", false, false, program).expect("register");
+            let fonts = Fonts::new();
+            let table = super::font_table::FontTable::default();
+            let (face, entry) = fonts.classify_in("Cambria", false, false, &table);
+            assert!(matches!(face, FaceRef::Catalogue(_)), "{face:?}");
+            assert!(entry.physical.contains("NotoSansJP"), "{entry:?}");
+            assert_eq!(entry.step, FontStep::Registered, "{entry:?}");
+            crate::registered::clear_registered_fonts();
+            let (_, entry) = fonts.classify_in("Cambria", false, false, &table);
+            assert_ne!(entry.step, FontStep::Registered, "{entry:?}");
+        });
+    });
+}
+
 #[test]
 fn a_registered_catalogue_family_is_measured_with_the_familys_own_advances() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         // Liberation Serif is no twin of Cambria: its A is wider than
@@ -233,6 +308,7 @@ fn a_registered_catalogue_family_is_measured_with_the_familys_own_advances() {
 
 #[test]
 fn a_file_on_this_machine_keeps_a_catalogue_slot_from_a_registered_face() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         crate::registered::register_font(
@@ -302,6 +378,7 @@ fn the_pack_manifest_names_fonts_that_exist_and_are_unique() {
 /// Mincho's line, and a Noto Serif JP in its place has Noto's own.
 #[test]
 fn a_registered_stand_in_for_ms_mincho_measures_with_ms_mincho_s_line() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         crate::registered::register_font(
@@ -336,6 +413,7 @@ fn a_registered_stand_in_for_ms_mincho_measures_with_ms_mincho_s_line() {
 
 #[test]
 fn bytes_that_are_not_a_font_are_refused() {
+    let _registry = crate::registered::test_lock();
     crate::registered::clear_registered_fonts();
     let err = crate::registered::register_font("Lato", false, false, vec![0, 1, 2, 3])
         .expect_err("garbage is not a font");
@@ -344,7 +422,26 @@ fn bytes_that_are_not_a_font_are_refused() {
 }
 
 #[test]
+fn a_cff_program_is_refused_at_registration() {
+    // Review of #441: a CFF-outlined program parses, but a conversion
+    // drops it (PDF FontFile2 carries TrueType outlines only), so the
+    // family fell back without a word. The caller hears it instead.
+    let _registry = crate::registered::test_lock();
+    crate::registered::clear_registered_fonts();
+    let cff = include_bytes!("../../../../../tests/fixtures/fonts/STIXTwoMath.otf").to_vec();
+    assert!(
+        ttf_parser::Face::parse(&cff, 0).is_ok(),
+        "the CFF program parses"
+    );
+    let err = crate::registered::register_font("STIX Two Math", false, false, cff)
+        .expect_err("a CFF program is refused");
+    assert!(err.contains("TrueType"), "{err}");
+    assert_eq!(crate::registered::registered_font_count(), 0);
+}
+
+#[test]
 fn the_registry_counts_and_clears_its_faces() {
+    let _registry = crate::registered::test_lock();
     crate::registered::clear_registered_fonts();
     crate::registered::register_font(
         "Lato",

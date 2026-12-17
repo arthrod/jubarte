@@ -171,13 +171,13 @@
       "file": "fonts/NotoSerifJP-Bold.ttf"
     },
     {
-      "family": "ＭＳ ０明朝",
+      "family": "ＭＳ Ｐ明朝",
       "bold": false,
       "italic": false,
       "file": "fonts/NotoSerifJP-Regular.ttf"
     },
     {
-      "family": "ＭＳ ０明朝",
+      "family": "ＭＳ Ｐ明朝",
       "bold": true,
       "italic": false,
       "file": "fonts/NotoSerifJP-Bold.ttf"

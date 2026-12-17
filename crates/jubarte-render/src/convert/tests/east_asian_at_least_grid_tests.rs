@@ -170,6 +170,7 @@ const FAMILY: &str = "ＭＳ ゴシック";
 /// where a line over the grid takes two (36pt).
 #[test]
 fn an_at_least_line_in_an_east_asian_family_steps_one_grid_line() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         crate::registered::register_font(
@@ -196,6 +197,7 @@ fn an_at_least_line_in_an_east_asian_family_steps_one_grid_line() {
 /// and does not wrap.
 #[test]
 fn a_registered_stand_in_balances_its_spaces_on_the_familys_average() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         crate::registered::register_font(
@@ -230,6 +232,7 @@ fn a_registered_stand_in_balances_its_spaces_on_the_familys_average() {
 /// at 10.5pt, where Noto Sans JP's own East Asian line is 1.8824 em.
 #[test]
 fn a_registered_stand_in_measures_with_the_familys_own_line() {
+    let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
         crate::registered::register_font(

@@ -14,6 +14,7 @@
 //! program once and every conversion that follows sees it.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 /// One registered program: the family it answers for, the style, and
@@ -36,8 +37,30 @@ fn registry() -> &'static Mutex<Registry> {
     &REGISTRY
 }
 
+/// How many times the registry has changed in this process: 0 while
+/// nothing was ever registered. The catalogue keeps a slot's face while
+/// it stays the same (`Catalogue::get`).
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// The registry's generation ([`GENERATION`]).
+pub(crate) fn generation() -> u64 {
+    GENERATION.load(Ordering::Acquire)
+}
+
 fn lock() -> std::sync::MutexGuard<'static, Registry> {
     registry()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The lock every test that changes the registry holds from its first
+/// change to its last assertion: the registry is process-wide, and
+/// `cargo test` runs tests as threads of one process. A test that
+/// panicked leaves it poisoned; the next one takes it all the same.
+#[cfg(test)]
+pub(crate) fn test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+    TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
@@ -45,32 +68,42 @@ fn lock() -> std::sync::MutexGuard<'static, Registry> {
 /// Register the bytes as the face of the family in the given style.
 ///
 /// The family name is the Word family the program stands in for ("MS
-/// Mincho"), matched case-insensitively. The bytes must be a font
-/// program; anything else is refused with a message.
+/// Mincho"), matched case-insensitively. The bytes must be a TrueType
+/// font program (`glyf` outlines); anything else, a CFF program
+/// included, is refused with a message.
 pub fn register_font(family: &str, bold: bool, italic: bool, bytes: Vec<u8>) -> Result<(), String> {
     let name = family.trim();
     if name.is_empty() {
         return Err("a font family name is required".to_string());
     }
-    if ttf_parser::Face::parse(&bytes, 0).is_err() {
+    // A program without TrueType outlines (CFF) parses, but the PDF
+    // writer cannot embed it and a conversion drops it: refuse it here,
+    // where the caller hears why.
+    let usable = ttf_parser::Face::parse(&bytes, 0).is_ok_and(|face| face.tables().glyf.is_some());
+    if !usable {
         return Err(format!(
-            "the bytes registered for {name} are not a font program"
+            "the bytes registered for {name} are not a TrueType font program"
         ));
     }
-    lock().insert(
+    let mut registry = lock();
+    registry.insert(
         (name.to_lowercase(), bold, italic),
         Registered {
             family: name.to_string(),
             bytes: Arc::from(bytes),
         },
     );
+    GENERATION.fetch_add(1, Ordering::AcqRel);
     Ok(())
 }
 
 /// Drop every registered face.
 pub fn clear_registered_fonts() {
     let mut registry = lock();
-    registry.clear();
+    if !registry.is_empty() {
+        registry.clear();
+        GENERATION.fetch_add(1, Ordering::AcqRel);
+    }
 }
 
 /// How many faces are registered.
@@ -81,6 +114,12 @@ pub fn registered_font_count() -> usize {
 
 /// The faces of one family, by style: the style and the program.
 pub(crate) type FamilyFaces = Vec<((bool, bool), Arc<[u8]>)>;
+
+/// The registry holds a face of the family (case-insensitively).
+pub(crate) fn has_family(family: &str) -> bool {
+    let name = family.trim().to_lowercase();
+    lock().keys().any(|(registered, _, _)| *registered == name)
+}
 
 /// The registered faces of the family (case-insensitively), by style.
 pub(crate) fn registered_faces(family: &str) -> FamilyFaces {

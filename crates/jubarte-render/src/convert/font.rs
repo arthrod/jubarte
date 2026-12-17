@@ -1336,7 +1336,7 @@ fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
         "ms gothic" | "ms pgothic" | "ms ui gothic" | "ｍｓ ゴシック" | "ｍｓ ｐゴシック" => {
             MS_GOTHIC
         }
-        "ms mincho" | "ms pmincho" | "ｍｓ 明朝" | "ｍｓ ０明朝" => MS_MINCHO,
+        "ms mincho" | "ms pmincho" | "ｍｓ 明朝" | "ｍｓ ｐ明朝" => MS_MINCHO,
         "yu gothic" | "游ゴシック" => YU_GOTHIC,
         "yu gothic ui" => YU_GOTHIC_UI,
         "yu gothic light" | "游ゴシック light" => YU_GOTHIC_LIGHT,
@@ -1467,6 +1467,10 @@ pub(crate) struct Face<'a> {
     /// (#362): set where the program stands in for another family, which
     /// Word measures with its own font.
     family_advances: Option<&'static [super::font_widths::Advance]>,
+    /// The program is one a caller registered (#436): the catalogue gives
+    /// the slot up when the registry changes, and the font report says
+    /// `registered` for it.
+    registered: bool,
     /// Shape plans by segment (direction, script, language) and kerning:
     /// building one was a fifth of a conversion when every run built its
     /// own (redline 0006f790: 21% of samples in `ShapePlan::new`).
@@ -1495,6 +1499,11 @@ impl<'a> Face<'a> {
     /// built from the slot's and outlives the borrow of the slot.
     fn program(&self) -> &'a [u8] {
         self.bytes
+    }
+
+    /// The program is one a caller registered (#436).
+    pub(crate) fn is_registered(&self) -> bool {
+        self.registered
     }
 
     pub(crate) fn pdf_name(&self) -> &str {
@@ -1606,6 +1615,7 @@ impl<'a> Face<'a> {
             cmap: Vec::new(),
             symbol_slot: false,
             family_advances: None,
+            registered: false,
             plans: Mutex::new(HashMap::new()),
             shaped: Mutex::new(BoundedCache::new(
                 MAX_SHAPED_CACHE_BYTES,
@@ -1766,6 +1776,7 @@ impl<'a> Face<'a> {
             cmap,
             symbol_slot: id == FaceId::Symbol,
             family_advances: None,
+            registered: false,
         })
     }
 
@@ -2157,6 +2168,24 @@ pub(crate) type SlotLoader = fn(FaceId) -> Option<Face<'static>>;
 pub(crate) struct Catalogue {
     faces: [OnceLock<Box<Face<'static>>>; 47],
     loader: SlotLoader,
+    /// The slots as they stand once the runtime registry has changed
+    /// (#436), by slot index ([`Catalogue::get_following_registry`]).
+    live: Mutex<HashMap<usize, LiveSlot>>,
+}
+
+/// A slot loaded after the runtime registry changed: the registry
+/// generation it was loaded at, and its face.
+struct LiveSlot {
+    generation: u64,
+    face: LiveFace,
+}
+
+enum LiveFace {
+    /// The face the slot settled on before anything was registered.
+    Settled,
+    /// A face loaded since. It is kept for the process: a conversion
+    /// that holds it may still be running when the registry changes.
+    Loaded(&'static Face<'static>),
 }
 
 impl Catalogue {
@@ -2165,11 +2194,20 @@ impl Catalogue {
         Self {
             faces: std::array::from_fn(|_| OnceLock::new()),
             loader,
+            live: Mutex::new(HashMap::new()),
         }
     }
 
     /// The slot's face; `None` when no source provides one.
     pub(crate) fn get(&self, id: FaceId) -> Option<&Face<'static>> {
+        match registered::generation() {
+            // Nothing was ever registered: the slot is loaded once.
+            0 => self.get_settled(id),
+            generation => self.get_following_registry(id, generation),
+        }
+    }
+
+    fn get_settled(&self, id: FaceId) -> Option<&Face<'static>> {
         let slot = &self.faces[id.index()];
         if let Some(face) = slot.get() {
             return Some(face.as_ref());
@@ -2178,6 +2216,69 @@ impl Catalogue {
         // A racing successful probe may win; return the stored face either way.
         Some(slot.get_or_init(|| Box::new(face)).as_ref())
     }
+
+    /// The slot's face once the registry has changed (#436, review of
+    /// #441). A slot whose face was a registered program, or whose
+    /// families the registry now answers for, is loaded again: a face
+    /// registered after the slot settled takes it, and a cleared one
+    /// gives it back to the source that filled it before. A slot the
+    /// registry has nothing to do with keeps its face.
+    fn get_following_registry(&self, id: FaceId, generation: u64) -> Option<&Face<'static>> {
+        let index = id.index();
+        let mut live = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let settled = self.faces[index].get().map(AsRef::as_ref);
+        if let Some(slot) = live.get_mut(&index) {
+            let face = match slot.face {
+                LiveFace::Settled => settled,
+                LiveFace::Loaded(face) => Some(face),
+            };
+            if let Some(face) = face {
+                if slot.generation == generation {
+                    return Some(face);
+                }
+                if !face.is_registered() && !registry_answers_for(id) {
+                    slot.generation = generation;
+                    return Some(face);
+                }
+            }
+        } else if let Some(face) = settled
+            && !face.is_registered()
+            && !registry_answers_for(id)
+        {
+            live.insert(
+                index,
+                LiveSlot {
+                    generation,
+                    face: LiveFace::Settled,
+                },
+            );
+            return Some(face);
+        }
+        let Some(face) = (self.loader)(id) else {
+            // Retried, as an empty settled slot is.
+            live.remove(&index);
+            return None;
+        };
+        let face: &'static Face<'static> = Box::leak(Box::new(face));
+        live.insert(
+            index,
+            LiveSlot {
+                generation,
+                face: LiveFace::Loaded(face),
+            },
+        );
+        Some(face)
+    }
+}
+
+/// The registry holds a face for one of the families the slot's sources
+/// read: its own family ([`registered_program`]) or its open substitute
+/// ([`host_program`]).
+fn registry_answers_for(id: FaceId) -> bool {
+    registered::has_family(id.logical_family()) || registered::has_family(open_substitute(id))
 }
 
 /// The process's catalogue: every source, in [`load_slot`]'s order.
@@ -2353,6 +2454,7 @@ pub(crate) fn registered_program(id: FaceId) -> Option<Face<'static>> {
         .find(|((bold, italic), _)| (*bold, *italic) == style)
         .and_then(|((_, _), bytes)| program_face(id, bytes.to_vec()))
         .map(|mut face| {
+            face.registered = true;
             if let Some(line) = id.family_line() {
                 face.measure_family_line(&line);
             }
@@ -2375,8 +2477,12 @@ fn system_program(id: FaceId) -> Option<Face<'static>> {
 /// A face installed on this machine for the slot: its own family's face
 /// of the slot's style, else its open substitute's ([`open_substitute`]).
 fn host_program(id: FaceId) -> Option<Face<'static>> {
+    // Whether the family last asked for answered from the registry: the
+    // search stops at the family whose face it takes.
+    let from_registry = Cell::new(false);
     host_program_with(id, &|family| {
         let mut faces = installed_family_faces(family);
+        from_registry.set(false);
         // A face a caller registered answers where an installed one
         // would (#436): the disk keeps priority.
         if faces.is_empty() {
@@ -2384,8 +2490,13 @@ fn host_program(id: FaceId) -> Option<Face<'static>> {
                 .into_iter()
                 .map(|((bold, italic), bytes)| ((bold, italic), bytes.to_vec()))
                 .collect();
+            from_registry.set(!faces.is_empty());
         }
         faces
+    })
+    .map(|mut face| {
+        face.registered = from_registry.get();
+        face
     })
 }
 
@@ -3139,6 +3250,9 @@ impl<'a> Fonts<'a> {
     fn catalogue_step(id: FaceId) -> FontStep {
         if system_override(id).is_some() {
             FontStep::Explicit
+        } else if catalogue_face(id).is_some_and(Face::is_registered) {
+            // The slot holds the program a caller registered (#436).
+            FontStep::Registered
         } else {
             FontStep::OpenFallback
         }
@@ -7516,6 +7630,38 @@ mod tests {
             (line - 13.80).abs() < 0.02,
             "the embedded Times is measured on the slot's line, 13.80 pt; got {line}"
         );
+    }
+
+    #[test]
+    fn every_east_asian_family_the_npm_pack_names_has_its_words_line() {
+        // Review of #441: the pack named MS PMincho `ＭＳ ０明朝` (a
+        // full-width zero for the P), and the line table had the same
+        // typo, so a document asking for `ＭＳ Ｐ明朝` matched neither.
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(format!(
+                "{}/../../jubarte-wasm/jubarte-fonts/manifest.json",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .expect("the manifest"),
+        )
+        .expect("the manifest is JSON");
+        let families: std::collections::BTreeSet<&str> = manifest["fonts"]
+            .as_array()
+            .expect("the manifest lists fonts")
+            .iter()
+            .filter_map(|entry| entry["family"].as_str())
+            .filter(|family| !family.is_ascii())
+            .collect();
+        assert!(
+            families.contains("ＭＳ Ｐ明朝"),
+            "MS PMincho's Japanese name: {families:?}"
+        );
+        for family in families {
+            assert!(
+                stand_in_family_line(&family.to_lowercase()).is_some(),
+                "{family} has Word's line"
+            );
+        }
     }
 
     #[test]
