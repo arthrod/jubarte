@@ -26,7 +26,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
 
 use crate::registered;
 
@@ -2189,7 +2189,9 @@ pub(crate) struct Catalogue {
     loader: SlotLoader,
     /// The slots as they stand once the runtime registry has changed
     /// (#436), by slot index ([`Catalogue::get_following_registry`]).
-    live: Mutex<HashMap<usize, LiveSlot>>,
+    /// Read-locked on the way through: a slot already current at this
+    /// generation is returned without the write lock (#441 review).
+    live: RwLock<HashMap<usize, LiveSlot>>,
 }
 
 /// A slot loaded after the runtime registry changed: the registry
@@ -2213,7 +2215,7 @@ impl Catalogue {
         Self {
             faces: std::array::from_fn(|_| OnceLock::new()),
             loader,
-            live: Mutex::new(HashMap::new()),
+            live: RwLock::new(HashMap::new()),
         }
     }
 
@@ -2244,11 +2246,27 @@ impl Catalogue {
     /// registry has nothing to do with keeps its face.
     fn get_following_registry(&self, id: FaceId, generation: u64) -> Option<&Face<'static>> {
         let index = id.index();
+        let settled = self.faces[index].get().map(AsRef::as_ref);
+        // The fast path: the slot is current at this generation.
+        if let Some(slot) = self
+            .live
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&index)
+            && slot.generation == generation
+        {
+            let face = match slot.face {
+                LiveFace::Settled => settled,
+                LiveFace::Loaded(face) => Some(face),
+            };
+            if face.is_some() {
+                return face;
+            }
+        }
         let mut live = self
             .live
-            .lock()
+            .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let settled = self.faces[index].get().map(AsRef::as_ref);
         if let Some(slot) = live.get_mut(&index) {
             let face = match slot.face {
                 LiveFace::Settled => settled,
@@ -2458,13 +2476,23 @@ fn load_slot_with(
 /// the better one). The program keeps its own glyphs, and the run is
 /// measured with the family's own advances, as Word measures it (#362).
 pub(crate) fn registered_program(id: FaceId) -> Option<Face<'static>> {
+    registered_program_in(id, &|family| !installed_family_faces(family).is_empty())
+}
+
+/// [`registered_program`] with the machine's answer given by the caller:
+/// `has_file` says whether a file on this machine holds the family. A
+/// test answers it without a font folder of its own (#441 review).
+pub(crate) fn registered_program_in(
+    id: FaceId,
+    has_file: &dyn Fn(&str) -> bool,
+) -> Option<Face<'static>> {
     let family = id.logical_family();
     let registered = registered::registered_faces(family);
     if registered.is_empty() {
         return None;
     }
     // The disk keeps priority: a file on this machine keeps the slot.
-    if !installed_family_faces(family).is_empty() {
+    if has_file(family) {
         return None;
     }
     let style = (id.is_bold_style(), id.is_italic_style());

@@ -307,7 +307,7 @@ fn a_registered_catalogue_family_is_measured_with_the_familys_own_advances() {
 }
 
 #[test]
-fn a_file_on_this_machine_keeps_a_catalogue_slot_from_a_registered_face() {
+fn a_registered_face_fills_a_catalogue_slot_when_no_file_exists() {
     let _registry = crate::registered::test_lock();
     font::with_scope(font::FontScope::HERMETIC, || {
         crate::registered::clear_registered_fonts();
@@ -320,6 +320,44 @@ fn a_file_on_this_machine_keeps_a_catalogue_slot_from_a_registered_face() {
         .expect("register");
         // Without a file of its own the registered face answers.
         assert!(font::registered_program(FaceId::CambriaRegular).is_some());
+        crate::registered::clear_registered_fonts();
+    });
+}
+
+/// #441 review (CodeRabbit): the disk keeps priority. A machine whose
+/// folders hold Cambria keeps the slot from the registered face; the same
+/// registration fills it where no file does.
+#[test]
+fn a_file_on_this_machine_keeps_a_catalogue_slot_from_a_registered_face() {
+    let _registry = crate::registered::test_lock();
+    font::with_scope(font::FontScope::HERMETIC, || {
+        crate::registered::clear_registered_fonts();
+        crate::registered::register_font(
+            "Cambria",
+            false,
+            false,
+            liberation("LiberationSerif-Regular.ttf"),
+        )
+        .expect("register");
+        let asked = std::cell::RefCell::new(Vec::new());
+        let on_disk = |family: &str| {
+            asked.borrow_mut().push(family.to_string());
+            true
+        };
+        assert!(
+            font::registered_program_in(FaceId::CambriaRegular, &on_disk).is_none(),
+            "a file on this machine keeps the slot"
+        );
+        assert_eq!(
+            asked.borrow().as_slice(),
+            ["Cambria"],
+            "the disk is asked for the family"
+        );
+        assert!(
+            font::registered_program_in(FaceId::CambriaRegular, &|_| false)
+                .is_some_and(|face| face.is_registered()),
+            "with no file the registered face takes the slot"
+        );
         crate::registered::clear_registered_fonts();
     });
 }
