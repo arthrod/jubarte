@@ -21,7 +21,7 @@
 
 set -euo pipefail
 
-if [ $# -ne 1 ]; then
+if [[ $# -ne 1 ]]; then
   echo "usage: $0 OUT_DIR" >&2
   exit 2
 fi
@@ -29,7 +29,7 @@ ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 dirty=$(git -C "$ROOT" status --porcelain -- src assets schemas keys crates Cargo.toml Cargo.lock \
   jubarte-python/src jubarte-python/Cargo.toml jubarte-python/Cargo.lock \
   jubarte-wasm/src jubarte-wasm/Cargo.toml jubarte-wasm/Cargo.lock)
-if [ -n "$dirty" ]; then
+if [[ -n "$dirty" ]]; then
   printf '%s\n' "$dirty" >&2
   echo "error: commit these first — ENGINE_COMMIT.txt would name a commit the build does not embody" >&2
   exit 1
@@ -39,7 +39,7 @@ mkdir -p "$1"
 OUT=$(cd "$1" && pwd)
 
 echo "== maturin develop --release (jubarte-python)"
-(cd "$ROOT/jubarte-python" && uv run --with maturin maturin develop --release)
+(cd "$ROOT/jubarte-python" && uv run --no-build --with maturin maturin develop --release)
 
 # a fresh package folder: wasm-pack must not build over a previous run's
 # files, and ENGINE_COMMIT.txt must be this run's

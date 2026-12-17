@@ -36,17 +36,15 @@ def every_variant_released(request, monkeypatch):
     when slim rejoins RELEASED_VARIANTS (arthrod/jubarte#335)."""
     if request.node.name == "test_the_release_ships_full_alone_until_slim_meets_its_budget":
         return
-    import check_skill_release
-    import gen_market_manifests
-    monkeypatch.setattr(check_skill_release, "RELEASED_VARIANTS", tuple(VARIANTS))
-    monkeypatch.setattr(gen_market_manifests, "RELEASED_VARIANTS", tuple(VARIANTS))
+    monkeypatch.setattr("check_skill_release.RELEASED_VARIANTS", tuple(VARIANTS))
+    monkeypatch.setattr("gen_market_manifests.RELEASED_VARIANTS", tuple(VARIANTS))
 
 
 def test_the_release_ships_full_alone_until_slim_meets_its_budget():
-    import check_skill_release
-    import gen_market_manifests
-    assert gen_market_manifests.RELEASED_VARIANTS == ("full",)
-    assert check_skill_release.RELEASED_VARIANTS is gen_market_manifests.RELEASED_VARIANTS
+    from check_skill_release import RELEASED_VARIANTS as gate_variants
+    from gen_market_manifests import RELEASED_VARIANTS as generated_variants
+    assert generated_variants == ("full",)
+    assert gate_variants is generated_variants
 
 
 def bundle(folder):
@@ -96,7 +94,7 @@ def test_integration_wrong_hash_is_refused(dist, kind):
     else:
         data['plugins'][1]['source']['sha256'] = '0' * 64
     path.write_text(json.dumps(data))
-    with pytest.raises(ValueError, match="hash|metadata"):
+    with pytest.raises(ValueError, match=r"hash|metadata"):
         check_release(dist, VERSION)
     assert main([str(dist), "--version", VERSION]) == 1
 
@@ -135,13 +133,13 @@ def test_integration_full_over_16_mib_is_accepted_slim_is_refused(dist):
     prepare(dist, VERSION)
     assert check_release(dist, VERSION)['full/macos-aarch64']['total'] > 16_777_216
     rewrite_skill(dist, 'slim', grow)
-    with pytest.raises(ValueError, match="bytes|budget|total"):
+    with pytest.raises(ValueError, match=r"bytes|budget|total"):
         prepare(dist, VERSION)
 
 
 def test_integration_wrong_architecture_is_refused_even_with_correct_name(dist):
     rewrite_skill(dist, 'slim', lambda f: f.update({'bin/jubarte': native_header('macos-x86_64')}))
-    with pytest.raises(ValueError, match="binary.*target"):
+    with pytest.raises(ValueError, match=r"binary.*target"):
         prepare(dist, VERSION)
 
 
@@ -307,7 +305,6 @@ def test_integration_a_failed_copy_leaves_no_partial_stage(dist, tmp_path, monke
     # Review of #294: a copy that fails halfway must not leave some assets
     # staged and others missing.
     import shutil
-    import check_skill_release
 
     prepare(dist, VERSION)
     calls = []
@@ -319,7 +316,7 @@ def test_integration_a_failed_copy_leaves_no_partial_stage(dist, tmp_path, monke
             raise OSError("disk full")
         return real(source, destination, *args, **kwargs)
 
-    monkeypatch.setattr(check_skill_release.shutil, "copyfile", failing)
+    monkeypatch.setattr("check_skill_release.shutil.copyfile", failing)
     stage = tmp_path / "stage"
     with pytest.raises(OSError, match="disk full"):
         check_release(dist, VERSION, stage)
@@ -331,18 +328,18 @@ def test_integration_the_staging_copy_is_made_on_the_stage_file_system(dist, tmp
     # Review of #294: the renames into `stage` stay on one file system only
     # when the temporary copy is made inside `stage`; its parent can be on
     # another (a mounted volume), and `replace` cannot cross that boundary.
-    import check_skill_release
+    import tempfile
 
     prepare(dist, VERSION)
     made = []
-    real = check_skill_release.tempfile.mkdtemp
+    real = tempfile.mkdtemp
 
     def recording(*args, **kwargs):
         if kwargs.get("prefix") == ".stage-":
             made.append(Path(kwargs["dir"]))
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(check_skill_release.tempfile, "mkdtemp", recording)
+    monkeypatch.setattr("check_skill_release.tempfile.mkdtemp", recording)
     stage = tmp_path / "mount" / "stage"
     check_release(dist, VERSION, stage)
     assert made == [stage]

@@ -256,6 +256,15 @@ function markupDetail(result, o) {
   return `${parts.join(", ")} by "${report.author}"`;
 }
 
+/** UTF-16 code-unit order: what `sort()` with no compare function does,
+ * spelled out so no reader takes it for a locale order. The binary sorts
+ * by UTF-8 bytes, which agrees except where a character past U+FFFF meets
+ * one in U+E000..U+FFFF. */
+function byCodeUnits(a, b) {
+  if (a < b) return -1;
+  return a > b ? 1 : 0;
+}
+
 /** The distinct authors the document's tracked changes and comments name,
  * sorted; an unsigned mark reads `<no author>`. */
 function markupAuthors(docx) {
@@ -266,14 +275,14 @@ function markupAuthors(docx) {
   try {
     for (const comment of JSON.parse(wasm.listComments(docx, null, false))) authors.add(comment.author ?? "<no author>");
   } catch {}
-  return [...authors].sort();
+  return [...authors].sort(byCodeUnits);
 }
 
 /** A value with every object's keys sorted, as the binary's JSON prints them. */
 function sortedKeys(value) {
   if (Array.isArray(value)) return value.map(sortedKeys);
   if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(Object.keys(value).sort().map((key) => [key, sortedKeys(value[key])]));
+  return Object.fromEntries(Object.keys(value).sort(byCodeUnits).map((key) => [key, sortedKeys(value[key])]));
 }
 
 /** One JSON line as the binary prints it: compact, keys sorted. */
@@ -1123,7 +1132,7 @@ function main(argv) {
 }
 
 /** A number of seconds as Rust's f64 parse reads one: no white space or hex. */
-const SECONDS = /^[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
+const SECONDS = /^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$/;
 /** The words Rust's parse reads as infinity or NaN, refused as not finite. */
 const NOT_FINITE = /^[+-]?(?:inf|infinity|nan)$/i;
 /** The longest delay a Node timer holds (2^31 - 1 ms, about 24.8 days). */

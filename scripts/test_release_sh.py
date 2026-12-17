@@ -108,6 +108,24 @@ class NoSourceBuilds(unittest.TestCase):
             with self.subTest(call=call):
                 self.assertIn("--no-build ", call)
 
+    def test_every_uv_run_refuses_source_builds(self) -> None:
+        # Every dependency uv fetches for a step comes as a wheel (pytest,
+        # pyyaml, maturin); uv run still builds the project it runs in.
+        # One logical line per command: a trailing backslash continues it.
+        logical = RELEASE_SH.read_text().replace("\\\n", " ").splitlines()
+        calls = [
+            " ".join(line.split())
+            for line in logical
+            if re.search(r"(?:^|[\s(=&])uv run ", line)
+            and not line.lstrip().startswith(("#", "before|", "after|"))
+            and "|" not in line.split("uv run", 1)[0]
+        ]
+        runs = [run for call in calls for run in call.split("uv run ")[1:]]
+        self.assertGreaterEqual(len(runs), 7, runs)
+        for run in runs:
+            with self.subTest(run=run):
+                self.assertTrue("--no-build " in run or "--no-build-package " in run, run)
+
 
 class ResumeDryRuns(unittest.TestCase):
     """A resumed release must not die in step 5 on a registry that already
@@ -408,9 +426,12 @@ class Lessons0101(unittest.TestCase):
         # before the upload; v0.11.0's verify failed on a release that was
         # live. The project listing is purged on upload.
         lines = RELEASE_SH.read_text().splitlines()
-        probe = next(l for l in lines if l.startswith("pypi_dist_has()"))
+        probe = shell_functions("pypi_dist_has")
         self.assertNotIn("/$VER/json", probe)
         self.assertIn("pypi.org/pypi/$1/json", probe)
+        # Scorecard Pinned-Dependencies (downloadThenRun): the listing is read
+        # whole and handed over as data, never piped into an interpreter.
+        self.assertNotRegex(probe, r"curl[^\n]*\|\s*python")
         # A release holds the engine (jubarte-docx) and its shim (jubarte-redlines).
         both = next(l for l in lines if l.startswith("pypi_has()"))
         self.assertIn("pypi_dist_has jubarte-docx", both)
@@ -1064,8 +1085,6 @@ class MarketplacePin(unittest.TestCase):
 class Header(unittest.TestCase):
     def test_the_step_list_numbers_the_steps_the_script_prints(self) -> None:
         """The header's "What it does" list counts the steps as `say` names them."""
-        import re
-
         text = RELEASE_SH.read_text()
         header = text.split("# What it does, in order:", 1)[1].split("\n#\n", 1)[0]
         listed = [int(n) for n in re.findall(r"^#\s+(\d+)\. ", header, re.M)]
@@ -1119,7 +1138,7 @@ class LibraryReadmes(unittest.TestCase):
         )
 
     def test_dry_run_step_proves_every_registry_ships_its_cut(self) -> None:
-        dry = self.section('say "7.', 'if [ "$DRY_RUN" = 1 ]')
+        dry = self.section('say "7.', 'if [[ "$DRY_RUN" = 1 ]]')
         self.assertIn('library_readmes.py --check --version "$VER"', dry)
         self.assertIn("grep -qx README.crates.md", dry)
         self.assertIn("PKG-INFO", dry)
@@ -1561,7 +1580,7 @@ class Checklist(unittest.TestCase):
         # summaries validation, well before the preflight.
         text = RELEASE_SH.read_text()
         self.assertLess(
-            text.index('if [ "$CHECKLIST" = 1 ]'),
+            text.index('if [[ "$CHECKLIST" = 1 ]]'),
             text.index('say "0. Preflight"'),
         )
 
@@ -3121,7 +3140,7 @@ class AutomatedReview(unittest.TestCase):
     def test_the_rendered_docs_open_only_on_request(self) -> None:
         s6 = step(6)
         self.assertIn('RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items', s6)
-        self.assertRegex(s6, r'if \[ "\$OPEN_DOCS" = 1 \]')
+        self.assertRegex(s6, r'if \[\[ "\$OPEN_DOCS" = 1 \]\]')
 
 
 class ChangelogPlaceholders(unittest.TestCase):
@@ -3323,7 +3342,7 @@ class AdoptionAndHeaders(unittest.TestCase):
         # gates block, so --skip-gates does not skip it
         text = RELEASE_SH.read_text()
         s4 = step(4)
-        s5 = text[text.index("\nbash scripts/security-check.sh\n"):text.index('if [ "$SKIP_GATES" = 0 ]; then\n  say "5.')]
+        s5 = text[text.index("\nbash scripts/security-check.sh\n"):text.index('if [[ "$SKIP_GATES" = 0 ]]; then\n  say "5.')]
         self.assertIn("adoption_main_rows", s4)
         self.assertIn("die", s4[s4.index("adoption_main_rows"):][:600])
         self.assertIn("headerless_files", s5)
@@ -3554,9 +3573,17 @@ class InstallProofs(unittest.TestCase):
         self.assertEqual(listing, ["package.json"])
         self.assertFalse((self.tmp / "dist" / "install-proof").exists(), "the proof cleans up after itself")
 
-    NPM = ('npm() { case "$1" in init) echo "{}" > package.json ;; i) mkdir -p node_modules/jubarte-wasm\n'
-           '  printf \'{"name":"jubarte-wasm","version":"%s","main":"index.js"}\' "${GOT:-9.9.9}" > node_modules/jubarte-wasm/package.json\n'
-           '  echo "module.exports = { compareDocuments: ${FN:-() => 1} };" > node_modules/jubarte-wasm/index.js ;; esac; }')
+    # `npm view` answers the registry's dist for 9.9.9; `npm ci` installs only
+    # what a package-lock.json pins by integrity, as the real one does. A
+    # bare `npm i` is refused: the proof's install is the pinned one.
+    NPM = ('npm() { case "$1" in\n'
+           '  view) printf \'{"integrity":"%s","tarball":"https://registry.example/jubarte-wasm-9.9.9.tgz"}\' "${INTEGRITY-sha512-AAAA}" ;;\n'
+           '  ci) grep -q "\\"integrity\\":\\"${INTEGRITY-sha512-AAAA}\\"" package-lock.json || return 1\n'
+           '    grep -q "\\"jubarte-wasm\\":\\"9.9.9\\"" package.json || return 1\n'
+           '    mkdir -p node_modules/jubarte-wasm\n'
+           '    printf \'{"name":"jubarte-wasm","version":"%s","main":"index.js"}\' "${GOT:-9.9.9}" > node_modules/jubarte-wasm/package.json\n'
+           '    echo "module.exports = { compareDocuments: ${FN:-() => 1} };" > node_modules/jubarte-wasm/index.js ;;\n'
+           '  *) return 1 ;; esac; }')
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_npm_installs_the_wasm_package_and_requires_it(self) -> None:
@@ -3566,6 +3593,18 @@ class InstallProofs(unittest.TestCase):
         self.assertNotEqual(self.run_fn("npm_requires", self.NPM, GOT="9.9.8").returncode, 0)
         self.assertNotEqual(self.run_fn("npm_requires", self.NPM, FN="1").returncode, 0)
         self.assertNotEqual(self.run_fn("npm_requires", "npm() { return 1; }").returncode, 0)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_npm_install_is_pinned_to_the_registry_integrity(self) -> None:
+        # Scorecard Pinned-Dependencies: the install goes through `npm ci`
+        # against a lock that carries the registry's sha512; a dist with no
+        # sha512 integrity installs nothing.
+        body = shell_functions("npm_requires")
+        self.assertIn("npm ci ", body)
+        self.assertNotRegex(body, r"npm i(nstall)? ")
+        for bad in ("", "sha1-AAAA", "sha512-not base64!"):
+            self.assertNotEqual(self.run_fn("npm_requires", self.NPM, INTEGRITY=bad).returncode, 0, bad)
+        self.assertFalse((self.tmp / "dist" / "install-proof").exists())
 
     def test_docs_rs_status(self) -> None:
         built = 'curl() { echo \'{"doc_status":true,"version":"9.9.9"}\'; }'
@@ -3582,7 +3621,7 @@ class InstallProofs(unittest.TestCase):
         self.assertIn("docsrs_built", s12)
         # the call, not the definition above it (#1765)
         call = next(m.start() for m in re.finditer(r"^check .*eventually npm_requires", s12, re.M))
-        self.assertLess(call, s12.index('[ "$ok" = 1 ] || die'))
+        self.assertLess(call, s12.index('[[ "$ok" = 1 ]] || die'))
 
 
 
