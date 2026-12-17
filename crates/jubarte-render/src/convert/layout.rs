@@ -8739,7 +8739,45 @@ impl<'a> Layout<'a> {
                                 Align::Right => (inner - dw).max(0.0),
                                 Align::Left | Align::Justify => 0.0,
                             });
-                            let ix = x + pad_l + extra;
+                            // An anchor laid out in its cell measures its
+                            // horizontal frame from that cell: the page
+                            // frame is the cell's own box, the margin and
+                            // column frames its text area (Word 16 probes,
+                            // PR #415).
+                            let cell_box = matches!(
+                                img.slot,
+                                ImageSlot::Float {
+                                    h_rel: RelFrame::Cell,
+                                    ..
+                                }
+                            );
+                            let mut ix = if cell_box {
+                                x + extra
+                            } else {
+                                x + pad_l + extra
+                            };
+                            // Word pulls an object that would run past the
+                            // cell's edge back into it, its effect extent
+                            // included (PR #415).
+                            if matches!(
+                                img.slot,
+                                ImageSlot::Float {
+                                    h_rel: RelFrame::Cell,
+                                    ..
+                                }
+                            ) || matches!(
+                                img.slot,
+                                ImageSlot::Float {
+                                    v_rel: RelFrame::Cell,
+                                    ..
+                                }
+                            ) {
+                                let effect_r = match img.slot {
+                                    ImageSlot::Float { effect_r, .. } => effect_r,
+                                    ImageSlot::Flow => 0.0,
+                                };
+                                ix = ix.min(x + w - dw - effect_r).max(x);
+                            }
                             if room && (narrow.0 > 0 || cell_float_below(para, img, drop, text_h)) {
                                 self.push_image(img, ix, para_top - drop - dh, dw, dh);
                                 float_bottom = float_bottom.max(drop + dh);

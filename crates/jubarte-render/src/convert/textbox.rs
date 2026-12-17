@@ -172,6 +172,7 @@ pub(super) fn collect_textboxes_styled(
                     dist_t: 0.0,
                     dist_b: 0.0,
                     effect_b: 0.0,
+                    effect_r: 0.0,
                     h_rel: RelFrame::Column,
                     v_rel: RelFrame::Paragraph,
                     v_off: None,

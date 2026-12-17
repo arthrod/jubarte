@@ -1830,6 +1830,9 @@ pub(super) enum ImageSlot {
         /// `effectExtent/@b` alone: a box lifted onto the page ends this
         /// far above the bottom margin (Word 16 probes p49).
         effect_b: f32,
+        /// `wp:effectExtent/@r` in points: the room the picture's
+        /// effects take on its right (Word keeps it inside the cell).
+        effect_r: f32,
         /// Horizontal `relativeFrom` (ST_RelFromH) for align-only anchors.
         h_rel: RelFrame,
         /// Vertical `relativeFrom` (ST_RelFromV): the frame of `v_align`
@@ -1858,6 +1861,9 @@ pub(super) fn float_is_text_anchored(slot: ImageSlot) -> bool {
 /// so `ImageSlot` stays small inside `Block`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RelFrame {
+    /// The anchor is laid out in its table cell: its frames are the
+    /// cell's (Word's `wp:anchor/@layoutInCell`).
+    Cell,
     Page,
     Margin,
     Column,
@@ -1876,6 +1882,7 @@ impl RelFrame {
     /// The ECMA-376 attribute value `resolve_anchor` matches on.
     fn as_str(self) -> &'static str {
         match self {
+            Self::Cell => "cell",
             Self::Page => "page",
             Self::Margin => "margin",
             Self::Column => "column",

@@ -294,7 +294,7 @@ pub(super) fn cell_para_height(fonts: &Fonts, para: &CellPara, wrap_w: f32) -> f
         .filter(|img| !lead.is_some_and(|l| std::ptr::eq(l, *img)))
     {
         let (_, _, drop, room) = cell_image_place(img, para.style.align);
-        if !room {
+        if !room || cell_anchored(img) {
             continue;
         }
         let h = cell_image_wh(img).1;
@@ -397,6 +397,25 @@ pub(super) fn cell_side_float(fonts: &Fonts, para: &CellPara, wrap_w: f32) -> Op
     let shift = (col_x.unwrap_or(0.0) + dw + dist_r).max(0.0);
     (wrap_w - shift >= MIN_SIDE_FLOAT_ROOM_PT && drop < cell_para_line_box(fonts, para).1)
         .then_some((shift, drop + dh + dist_b))
+}
+
+/// An anchor laid out in its cell (Word's `wp:anchor/@layoutInCell`):
+/// it hangs from its paragraph's top and overlaps the text, so the cell
+/// is as tall as the object, not the object plus the text (PR #415).
+pub(super) fn cell_anchored(img: &LaidImage) -> bool {
+    matches!(
+        img.slot,
+        ImageSlot::Float {
+            h_rel: RelFrame::Cell,
+            ..
+        }
+    ) || matches!(
+        img.slot,
+        ImageSlot::Float {
+            v_rel: RelFrame::Cell,
+            ..
+        }
+    )
 }
 
 /// A floating cell picture that starts below its paragraph's text: Word
@@ -585,10 +604,23 @@ pub(super) fn cell_content_height(fonts: &Fonts, cell: &TableCell, col_w: &[f32]
                 p.images.is_empty() && p.runs.iter().all(|r| r.text.trim().is_empty())
             });
         let counted = cell.paras.len() - usize::from(closing);
-        cell.paras[..counted]
+        let paras_h: f32 = cell.paras[..counted]
             .iter()
             .map(|p| cell_para_height(fonts, p, wrap_w))
-            .sum()
+            .sum();
+        // An anchor laid out in the cell hangs from its paragraph's top
+        // and overlaps the text: the cell is as tall as the object, not
+        // the object plus the text (Word 16 probes, PR #415).
+        let mut above = 0.0_f32;
+        let mut anchored = 0.0_f32;
+        for p in &cell.paras[..counted] {
+            for img in p.images.iter().filter(|img| cell_anchored(img)) {
+                let (_, _, drop, _) = cell_image_place(img, p.style.align);
+                anchored = anchored.max(above + drop + cell_image_wh(img).1);
+            }
+            above += cell_para_height(fonts, p, wrap_w);
+        }
+        paras_h.max(anchored)
     };
     let closing = cell.paras.len()
         - usize::from(
