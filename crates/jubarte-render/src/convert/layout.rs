@@ -95,6 +95,12 @@ pub(super) struct Layout<'a> {
     /// change bar runs through (Word 16, #417). 0 when that space is
     /// dropped (contextualSpacing) or the paragraph is not revised.
     pub(super) rev_bar_after: f32,
+    /// The y at the top of the next paragraph's space-before region: the
+    /// bottom of this paragraph's own space after (Word 16, #424), with
+    /// the page it was measured on. None when the next paragraph applies
+    /// its own space before (it follows a table, a break, or opens the
+    /// document).
+    pub(super) rev_gap_top: Option<(usize, f32)>,
     /// True when this page top was reached by overflow or a manual
     /// `w:br type=page`: the space before is dropped. Document start keeps
     /// it; pageBreakBefore and section breaks keep its excess (`top_credit`).
@@ -324,6 +330,7 @@ impl<'a> Layout<'a> {
             keep_chain_until: 0,
             rev_bar: None,
             rev_bar_after: 0.0,
+            rev_gap_top: None,
             suppress_space_before: false,
             top_credit: 0.0,
             top_pending: false,
@@ -2835,9 +2842,20 @@ impl<'a> Layout<'a> {
         // A header's text box laid while this paragraph breaks a page has
         // its own bar; this one resumes after it.
         let revised = style.fmt_rev || runs.iter().any(|r| r.rev);
+        // Word runs a revised paragraph's change bar through its space
+        // before as well (Word 16, #424): the bar starts at the top of the
+        // space before the paragraph's text, which is the bottom of the
+        // paragraph above's own space after. A paragraph that applies its
+        // own space before starts its bar where that space starts, and one
+        // whose space before was lost with a page break starts it at its
+        // own text.
+        let bar_top = match self.rev_gap_top {
+            Some((page, top)) if page == self.pages.len() => top,
+            _ => above,
+        };
         let outer_bar = std::mem::replace(
             &mut self.rev_bar,
-            revised.then_some((self.pages.len(), self.col_i, y_top)),
+            revised.then_some((self.pages.len(), self.col_i, bar_top)),
         );
         let hanging = if style.indent_first < 0.0 {
             -style.indent_first
@@ -3340,6 +3358,10 @@ impl<'a> Layout<'a> {
         };
         self.close_rev_bar_at(bar_bottom);
         self.rev_bar = outer_bar;
+        // The next paragraph's space before starts where this paragraph's
+        // own space after ends: its change bar starts there (Word 16,
+        // #424), so two revised paragraphs draw one bar.
+        self.rev_gap_top = Some((self.pages.len(), text_bottom - rev_bar_after));
         self.y -= style.after;
     }
 
@@ -7518,6 +7540,9 @@ impl<'a> Layout<'a> {
         let start = self.current().ops.len();
         // Each table stands before the paragraph it precedes, as in a cell.
         let width = dw - li - ri;
+        // The box's own paragraphs apply their own space before: their
+        // change bars start where that space starts (Word 16, #424).
+        self.rev_gap_top = None;
         let mut tables = box_.tables.iter().peekable();
         for (i, (runs, style)) in box_.paras.iter().enumerate() {
             while let Some((_, table)) = tables.next_if(|(at, _)| *at <= i) {
