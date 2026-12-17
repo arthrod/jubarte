@@ -2437,8 +2437,13 @@ mod coverage_round_four_tests {
         };
         let (size, face_id, h) = super::super::cell_line_metrics(&fonts, &para, &para.runs);
         assert!(h + 0.05 >= 30.0, "cell line {h} does not hold the math box");
-        let drop =
-            super::super::cell_baseline_drop(fonts.get(face_id), size, &para.runs, h, false, 0.0);
+        let drop = super::super::cell_baseline_drop(
+            super::super::cell_line_ascent(&fonts, &para.runs, fonts.get(face_id).ascent_pt(size)),
+            &para.runs,
+            h,
+            false,
+            0.0,
+        );
         assert!(
             (drop - 18.0).abs() < 0.05,
             "baseline drop {drop} is not the math ascent"

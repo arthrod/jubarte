@@ -15,6 +15,51 @@ fn cell_para_face(fonts: &Fonts, para: &CellPara) -> (f32, FaceRef) {
     cell_runs_face(fonts, &para.runs)
 }
 
+/// The face that paints a run: what its text asks for, after the East
+/// Asian and complex-script faces (`paint_family`).
+pub(super) fn cell_run_face(fonts: &Fonts, run: &TextRun) -> FaceRef {
+    fonts.resolve(
+        paint_family(&run.style, &run.text),
+        run.style.bold,
+        run.style.italic,
+    )
+}
+
+/// Among the runs of one size, the one whose face has the tallest line,
+/// then the tallest part above the baseline: Word sizes a cell line by its
+/// tallest face, whichever run comes first (#359: a Times New Roman run
+/// before Calibri ones gave the line Times's 11.50 for Calibri's 12.21).
+fn cell_run_sizes_higher(fonts: &Fonts, a: &TextRun, b: &TextRun) -> bool {
+    let line = |r: &TextRun| {
+        fonts
+            .get(cell_run_face(fonts, r))
+            .single_line_pt(r.style.size.max(1.0))
+    };
+    let ascent = |r: &TextRun| {
+        fonts
+            .get(cell_run_face(fonts, r))
+            .ascent_pt(r.style.size.max(1.0))
+    };
+    (line(b) - line(a)).abs() > 0.001 && line(b) > line(a)
+        || ((line(b) - line(a)).abs() <= 0.001 && ascent(b) > ascent(a) + 0.001)
+}
+
+/// The tallest part above the baseline among a cell line's inked runs, and
+/// never less than `floor`: Word seats a line on it as the body does
+/// (`Layout::line_face_metrics`), whichever run comes first. #359: a
+/// Wingdings bullet (0.899 em) before Calibri 10 text (0.952 em) seated the
+/// text 0.53 pt high.
+pub(super) fn cell_line_ascent(fonts: &Fonts, line: &[TextRun], floor: f32) -> f32 {
+    line.iter()
+        .filter(|r| !r.text.trim().is_empty())
+        .map(|r| {
+            fonts
+                .get(cell_run_face(fonts, r))
+                .ascent_pt(r.style.size.max(1.0))
+        })
+        .fold(floor, f32::max)
+}
+
 fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
     let size = runs.iter().map(|r| r.style.size).fold(0.0_f32, f32::max);
     let size = if size > 0.0 { size } else { 11.0 };
@@ -27,19 +72,21 @@ fn cell_runs_face(fonts: &Fonts, runs: &[TextRun]) -> (f32, FaceRef) {
                     !r.text.is_empty()
                 }
             })
-            .reduce(|a, b| if b.style.size > a.style.size { b } else { a })
+            .reduce(|a, b| {
+                if b.style.size > a.style.size
+                    || (b.style.size == a.style.size && cell_run_sizes_higher(fonts, a, b))
+                {
+                    b
+                } else {
+                    a
+                }
+            })
     };
     let face_id = largest(true)
         .or_else(|| largest(false))
         // The face that paints the run: Chinese text in a Times New Roman
         // run sets a YaHei line (004c4763's cells step 23.8pt in Word).
-        .map(|r| {
-            fonts.resolve(
-                paint_family(&r.style, &r.text),
-                r.style.bold,
-                r.style.italic,
-            )
-        })
+        .map(|r| cell_run_face(fonts, r))
         .unwrap_or_else(|| FaceId::CarlitoRegular.into());
     (size, face_id)
 }
@@ -129,10 +176,10 @@ fn line_box_for_math(
     box_h.max(line_box_from_natural(natural, style))
 }
 
-/// How far the baseline sits below the top of a cell line.
+/// How far the baseline sits below the top of a cell line. `ascent` is
+/// the line's tallest part above the baseline ([`cell_line_ascent`]).
 pub(super) fn cell_baseline_drop(
-    face: &Face,
-    size: f32,
+    ascent: f32,
     line: &[TextRun],
     line_box: f32,
     exact: bool,
@@ -153,9 +200,9 @@ pub(super) fn cell_baseline_drop(
     // The equation's own ascent. A grid pad on top of it drops the
     // radical out of the row.
     if math_up > 0.0 {
-        face.ascent_pt(size).max(math_up)
+        ascent.max(math_up)
     } else {
-        face.ascent_pt(size) + grid_pad
+        ascent + grid_pad
     }
 }
 
