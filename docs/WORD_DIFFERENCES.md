@@ -544,11 +544,15 @@ for `fill_control`, the clean edit output also retains the control.
 - **What we do.** `--revisions word` copies it: the equation keeps only the
   underline its own run asks for (`omml_uniform_inner_insertions_lay_out_the_whole_equation`,
   `an_inserted_equation_is_inked_without_an_underline`). The
-  `conventional` and `custom` styles underline an inserted equation as
-  they underline inserted prose
+  `conventional` style underlines an inserted equation as it underlines
+  inserted prose
   (`omml_an_inserted_equation_keeps_its_underline_outside_word_mode`).
-- **Which is better.** Ours: the underline says the equation was inserted
-  in every colour scheme. Word mode keeps Word's look for parity.
+  The `custom` style marks an equation with the marks it is configured
+  to give inserted prose: an underline when its insertion mark has one,
+  none when it is set to no line.
+- **Which is better.** Ours: in the `conventional` style the underline
+  says the equation was inserted, whatever its colour. Word mode keeps
+  Word's look for parity.
 
 ## Accept All / Reject All: where Word's result is worse (not copied yet)
 
