@@ -16174,6 +16174,24 @@ fn table_cell_underline_stops_at_ink_not_xml_space_padding() {
 }
 
 #[test]
+fn an_empty_paragraphs_underlined_mark_paints_no_rule() {
+    // PR #350 review: the strut of an empty paragraph (" ", #345) takes the
+    // mark's rPr, underline and colour included. A line with no ink draws no
+    // underline (#434), so the empty paragraph paints nothing, as Word's
+    // does.
+    let body = "<w:p><w:pPr><w:rPr><w:b/><w:color w:val=\"2563EB\"/><w:u w:val=\"single\"/></w:rPr></w:pPr></w:p>\
+         <w:p><w:pPr><w:rPr><w:color w:val=\"2563EB\"/><w:u w:val=\"single\"/><w:sz w:val=\"28\"/></w:rPr></w:pPr></w:p>\
+         <w:sectPr><w:pgSz w:w=\"12240\" w:h=\"15840\"/>\
+           <w:pgMar w:top=\"1440\" w:right=\"1440\" w:bottom=\"1440\" w:left=\"1440\"/></w:sectPr>";
+    let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert empty underlined marks");
+    let rules = pdf_fill_rects(&pdf, 0.145, 0.388, 0.922);
+    assert!(
+        rules.is_empty(),
+        "an empty paragraph draws no underline: {rules:?}"
+    );
+}
+
+#[test]
 fn official_sample_iter2_github_underline_stops_before_cell_edge() {
     // Word p1 right-cell hyperlink underline is 374.9–488.9. Ours ran
     // to clip_right 540 through generator xml:space padding.
