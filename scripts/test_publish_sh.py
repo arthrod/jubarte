@@ -297,6 +297,7 @@ class GithubSettings(Base):
         signing_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
         github_env: str = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}',
         envs: str = '{"environments":[{"name":"release"},{"name":"github-release"}]}',
+        github_env_rc: str = "0",
     ) -> None:
         """Stubs the environments list and the release, github-release and
         signing environments (the raw payloads, which each -q/--jq
@@ -311,7 +312,9 @@ case "$*" in
   "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{github_policies}' | jq -rc "${{@: -1}}" ;;
   "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{signing_policies}' | jq -rc "${{@: -1}}" ;;
   "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
-  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{github_env}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*)
+    if [ '{github_env_rc}' = 0 ]; then printf '%s' '{github_env}' | jq -rc "${{@: -1}}"
+    else echo 'gh: service unavailable (HTTP 503)' >&2; exit 1; fi ;;
   "api repos/jandira-tech/jubarte/environments/release --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
   "api repos/jandira-tech/jubarte/environments/signing --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
   "api repos/jandira-tech/jubarte/environments"*) printf '%s' '{envs}' | jq -rc "${{@: -1}}" ;;
@@ -361,6 +364,19 @@ esac
         r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
         self.assertIn("environment 'github-release' has no required reviewer", r.stdout)
         self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_an_unreadable_reviewer_setting_is_not_no_reviewer(self) -> None:
+        # CodeRabbit review 6444047037: a failed read of github-release's
+        # reviewers was coerced to `[]` and reported as "has no required
+        # reviewer" with a --setup-github remedy — a reconfiguration advised
+        # on a state the run never read. --check aggregates, so this is a
+        # FAIL that says the setting is unknown, with no setup advice.
+        self.gh(self.SET, github_env_rc="1")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("cannot read the reviewers of environment 'github-release'", r.stdout)
+        self.assertNotIn("has no required reviewer", r.stdout)
+        self.assertNotIn("--setup-github", r.stdout)
         self.assertIn("fails=1", r.stdout)
 
     def test_github_release_from_any_ref_fails(self) -> None:

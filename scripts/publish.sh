@@ -329,7 +329,7 @@ check_pypi() {
 }
 
 check_github_settings() {
-  local envs reviewers vars v missing=""
+  local envs reviewers vars v missing="" status=0
   envs=$(gh api "repos/$UPSTREAM/environments" -q '.environments[].name' 2>/dev/null || true)
   if printf '%s\n' "$envs" | grep -x release >/dev/null; then
     ok github "environment 'release' exists (the trusted publishers name it)"
@@ -337,12 +337,20 @@ check_github_settings() {
     fail github "$UPSTREAM has no 'release' environment → create it (Settings → Environments)"
   fi
   if printf '%s\n' "$envs" | grep -x github-release >/dev/null; then
-    reviewers=$(env_reviewers github-release) || reviewers='[]'
-    if [[ "$reviewers" != "[]" ]]; then
-      ok github "environment 'github-release' has a required reviewer"
-    else
-      fail github "environment 'github-release' has no required reviewer → scripts/publish.sh --setup-github"
-    fi
+    # env_reviewers' three answers stay three: a read that failed is not
+    # "no required reviewer" (whose remedy, --setup-github, rewrites the
+    # reviewers over a setting this run never saw), and a confirmed miss is
+    # the missing environment, whatever the environments list said.
+    status=0
+    reviewers=$(env_reviewers github-release) || status=$?
+    case "$status:$reviewers" in
+      # `[]` first: the glob below would take it too, `*` matching nothing.
+      0:[]) fail github "environment 'github-release' has no required reviewer → scripts/publish.sh --setup-github" ;;
+      0:\[*\]) ok github "environment 'github-release' has a required reviewer" ;;
+      0:*) fail github "cannot read the reviewers of environment 'github-release' — the answer was not a reviewer list; check gh and rerun --check" ;;
+      2:*) fail github "$UPSTREAM has no 'github-release' environment → scripts/publish.sh --setup-github" ;;
+      *) fail github "cannot read the reviewers of environment 'github-release' (gh api repos/$UPSTREAM/environments/github-release) — whether it has a required reviewer is unknown; check gh and rerun --check" ;;
+    esac
   else
     fail github "$UPSTREAM has no 'github-release' environment → scripts/publish.sh --setup-github"
   fi
