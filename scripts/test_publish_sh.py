@@ -480,6 +480,57 @@ esac
             "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/3", log
         )
 
+    def test_a_failed_reviewer_read_stops_the_setup_before_the_put(self) -> None:
+        # CodeRabbit review comment 4968528073: any read failure fell back to
+        # `[]`, and the github-release branch then put the current user over
+        # the reviewers the environment has. A read that did not confirm the
+        # environment (anything but 404) must stop before that PUT instead.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo "HTTP 503: Service Unavailable"; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("github-release", r.stderr)
+        self.assertIn("503", r.stderr)
+        log = "\n".join(self.calls())
+        # The environment the setup could read is untouched by the guard and
+        # the unreadable one is never put over.
+        self.assertIn("gh api -X PUT repos/jandira-tech/jubarte/environments/release --input -", log)
+        self.assertNotIn("gh api -X PUT repos/jandira-tech/jubarte/environments/github-release", log)
+
+    def test_a_missing_github_release_environment_still_gets_a_reviewer(self) -> None:
+        # A 404 is a confirmed absence: nothing to preserve, so the current
+        # user still becomes the required reviewer (the behavior before the
+        # guard).
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        self.assertIn("gh api -X PUT repos/jandira-tech/jubarte/environments/github-release --input -", log)
+        self.assertIn('{"reviewers":[{"type":"User","id":42}],"deployment_branch_policy"', log)
+
 
 class AdoptionRows(Base):
     """release.sh refuses a release while docs/adoption labels a row `main`;

@@ -556,10 +556,18 @@ v_tag_ruleset() {
   return 1
 }
 
-# The required reviewers of environment $1 as [{type, id}]; fails when the
-# environment cannot be read.
+# The required reviewers of environment $1 as [{type, id}]. A read that
+# confirms the environment is missing (404 — gh prints its error body on
+# stdout) fails with 2; any other failure fails with 1 and shows gh's error,
+# so a caller about to PUT reviewers can stop instead of writing defaults
+# over ones it never saw.
 env_reviewers() {
-  gh api "repos/$UPSTREAM/environments/$1" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]' 2>/dev/null
+  local body
+  body=$(gh api "repos/$UPSTREAM/environments/$1" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]' 2>&1) || {
+    printf '%s\n' "$body" >&2
+    case "$body" in *404*|*"Not Found"*) return 2 ;; *) return 1 ;; esac
+  }
+  printf '%s\n' "$body"
 }
 
 # Protects the release on the upstream (#332): a tag ruleset lets only
@@ -569,7 +577,7 @@ env_reviewers() {
 # the current maintainer as reviewer when it has none; every other existing
 # reviewer is preserved. Rerunning changes nothing.
 setup_github() {
-  local v reviewers me=""
+  local v reviewers me="" status=0
   if v_tag_ruleset >/dev/null; then
     step "an active tag ruleset already covers refs/tags/v*"
   else
@@ -579,10 +587,17 @@ JSON
     step "tag ruleset '$TAG_RULESET': only admins push v* tags"
   fi
   for v in release github-release signing; do
-    # A missing environment (404) has no reviewers; gh prints the error
-    # body on stdout, so only a successful read is kept.
-    reviewers=$(env_reviewers "$v") || reviewers='[]'
-    case "$reviewers" in \[*) ;; *) reviewers='[]' ;; esac
+    # A missing environment (404) has no reviewers to keep. Any other read
+    # failure says nothing about the reviewers the environment has, and the
+    # defaults below would be written over them — stop with the environment
+    # untouched instead.
+    status=0
+    reviewers=$(env_reviewers "$v") || status=$?
+    case "$status" in
+      0) ;;
+      2) reviewers='[]' ;;
+      *) die "cannot read the reviewers of environment '$v' (gh's error above) — it is left unchanged; check gh and rerun scripts/publish.sh --setup-github" ;;
+    esac
     if [ "$v" = github-release ] && [ "$reviewers" = "[]" ]; then
       [ -n "$me" ] || me=$(gh api user --jq .id)
       reviewers="[{\"type\":\"User\",\"id\":$me}]"
@@ -632,9 +647,16 @@ setup_signing() {
   [[ "$(wc -c < "$pub" | tr -d ' ')" = 32 ]] || die "$pub is not a 32-byte ed25519 public key"
   setup_github
   # The signing environment needs a required reviewer (release.sh step 0):
-  # the maintainer, unless it already has one.
-  local held
-  held=$(env_reviewers signing) || held='[]'
+  # the maintainer, unless it already has one. A read failure other than a
+  # 404 leaves the question open, so it stops rather than putting the
+  # maintainer over reviewers it never saw.
+  local held status=0
+  held=$(env_reviewers signing) || status=$?
+  case "$status" in
+    0) ;;
+    2) held='[]' ;;
+    *) die "cannot read the reviewers of environment 'signing' (gh's error above) — it is left unchanged; check gh and rerun scripts/publish.sh --setup-signing" ;;
+  esac
   if [[ "$held" = "[]" ]]; then
     me=$(gh api user --jq .id)
     gh api -X PUT "repos/$UPSTREAM/environments/signing" --input - >/dev/null <<JSON
