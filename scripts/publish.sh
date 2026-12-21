@@ -362,7 +362,10 @@ check_github_settings() {
       release|github-release) ;;
       *) printf '%s\n' "$envs" | grep -x "$v" >/dev/null || continue ;;
     esac
-    if gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" --jq '.branch_policies[] | select(.type == "tag") | .name' 2>/dev/null | grep -xF 'v*' >/dev/null; then
+    # The rule release.sh's preflight applies: `tag v*` alone, sorted — a
+    # branch policy left beside it would let a non-v* ref deploy here.
+    if gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
+        --jq '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' 2>/dev/null | grep -x 'tag v\*' >/dev/null; then
       ok github "environment '$v' deploys v* tags only"
     else
       fail github "environment '$v' takes any branch or tag → scripts/publish.sh --setup-github"
@@ -561,9 +564,10 @@ env_reviewers() {
 
 # Protects the release on the upstream (#332): a tag ruleset lets only
 # repository admins create, move or delete a v* tag, and the release,
-# github-release and signing environments take deployments from v* tags only.
-# github-release gets the current maintainer as reviewer when it has none;
-# every other existing reviewer is preserved. Rerunning changes nothing.
+# github-release and signing environments take deployments from v* tags only
+# (every deployment policy outside `tag v*` is removed). github-release gets
+# the current maintainer as reviewer when it has none; every other existing
+# reviewer is preserved. Rerunning changes nothing.
 setup_github() {
   local v reviewers me=""
   if v_tag_ruleset >/dev/null; then
@@ -586,6 +590,13 @@ JSON
     gh api -X PUT "repos/$UPSTREAM/environments/$v" --input - >/dev/null <<JSON
 {"reviewers":$reviewers,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
 JSON
+    # The PUT leaves the policies the environment already had, and one that
+    # is not `tag v*` (a branch, another glob) is what --check and the
+    # release's preflight refuse: remove every policy but that rule.
+    for id in $(gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
+        --jq '.branch_policies[] | select((.type != "tag") or (.name != "v*")) | .id' 2>/dev/null || true); do
+      gh api -X DELETE "repos/$UPSTREAM/environments/$v/deployment-branch-policies/$id" >/dev/null 2>&1 || true
+    done
     gh api -X POST "repos/$UPSTREAM/environments/$v/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null 2>&1 || true
     if [ "$v" = github-release ]; then
       step "environment '$v': required reviewer, v* tags only"

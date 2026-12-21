@@ -281,20 +281,24 @@ class GithubSettings(Base):
         self,
         variables: str,
         rulesets: str = "refs/tags/v*",
-        tag_policy: str = "v*",
-        github_tag_policy: str = "v*",
+        release_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
+        github_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
+        signing_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
         github_reviewers: str = '[{"type":"User","id":7}]',
     ) -> None:
         """Stubs protected registry and GitHub release environments, one
-        active tag ruleset, their deployment policies and required GitHub
-        release reviewers, plus repository variables. Calls go to $CALLS."""
+        active tag ruleset, their deployment policies (the raw payloads,
+        which each --jq expression runs against through the real jq, as gh
+        would) and required GitHub release reviewers, plus repository
+        variables. Calls go to $CALLS."""
         write_exe(
             self.bin / "gh",
             f"""echo "gh $*" >> "$CALLS"
 case "$*" in
-  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) echo '{tag_policy}' ;;
-  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) echo '{github_tag_policy}' ;;
-  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) echo '{tag_policy}' ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{release_policies}' | jq -r "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{github_policies}' | jq -r "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{signing_policies}' | jq -r "${{@: -1}}" ;;
+  "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
   "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '{github_reviewers}' ;;
   "api repos/jandira-tech/jubarte/environments"*) printf 'release\ngithub-release\n' ;;
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo '{rulesets}' ;;
@@ -328,7 +332,7 @@ esac
 
     def test_an_environment_any_ref_may_deploy_to_fails(self) -> None:
         # #332: the release environment takes only the v* tags.
-        self.gh(self.SET, tag_policy="")
+        self.gh(self.SET, release_policies='{"branch_policies":[]}')
         r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
         self.assertIn("FAIL  github", r.stdout)
         self.assertIn("--setup-github", r.stdout)
@@ -342,7 +346,21 @@ esac
         self.assertIn("fails=1", r.stdout)
 
     def test_github_release_from_any_ref_fails(self) -> None:
-        self.gh(self.SET, github_tag_policy="")
+        self.gh(self.SET, github_policies='{"branch_policies":[]}')
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("environment 'github-release' takes any branch or tag", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_a_branch_policy_beside_the_v_tag_fails(self) -> None:
+        # release.sh's preflight accepts `tag v*` alone ([.type + .name]
+        # sorted equals it); a branch policy left beside the tag rule lets a
+        # non-v* ref deploy to the environment that publishes, so --check
+        # must refuse it the same way instead of grepping for the tag alone.
+        self.gh(
+            self.SET,
+            github_policies='{"branch_policies":[{"type":"tag","name":"v*","id":3},{"type":"branch","name":"main","id":9}]}',
+        )
         r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
         self.assertIn("environment 'github-release' takes any branch or tag", r.stdout)
         self.assertIn("--setup-github", r.stdout)
@@ -431,6 +449,36 @@ esac
         self.assertIn('"reviewers":[{"type":"User","id":7}]', log)
         # GitHub release publication receives a reviewer when it had none.
         self.assertIn('"reviewers":[{"type":"User","id":42}]', log)
+
+    def test_setup_github_deletes_the_policies_outside_the_v_tag(self) -> None:
+        # A branch policy left beside `tag v*` is what --check refuses and
+        # the PUT alone cannot fix, so the setup deletes every policy that
+        # is not the `tag v*` rule and keeps that rule itself.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[{"type":"tag","name":"v*","id":3},{"type":"branch","name":"main","id":9}]}' | jq -r "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -r "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -r "${@: -1}" ;;
+  "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[{"type":"User","id":7}]' ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        self.assertIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/9", log
+        )
+        self.assertNotIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/3", log
+        )
 
 
 class AdoptionRows(Base):
