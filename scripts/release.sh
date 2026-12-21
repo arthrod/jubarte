@@ -1806,9 +1806,13 @@ check_now 11
 # deployment (the release job never started — the case this fallback exists
 # for) or one whose reviewer approval succeeded. A failed read stops the run;
 # a rejection passing as "no deployment" would publish what a reviewer
-# declined.
+# declined. And a success is believed only where GitHub's own provenance
+# names this run — the deployment was created by the github-actions app and
+# the status's log_url points into it: a token with Deployments write can
+# otherwise add a newer deployment and a success on it, so anything short of
+# that fails closed.
 github_release_gate() {
-  local sha id state desc statuses
+  local sha id state desc url slug statuses
   sha=$(git rev-parse "$TAG^{commit}") \
     || die "cannot resolve $TAG to a commit (git rev-parse) — no GitHub release was created; fix the checkout and rerun this script"
   # ?sha= matches the commit, and two v* tags can share one (this script
@@ -1826,12 +1830,36 @@ github_release_gate() {
     | sort -n | tail -n 1) \
     || die "cannot read the github-release deployments of $TAG's commit (gh api deployments?sha=$sha) — no GitHub release was created; a rejected reviewer approval must not pass as none"
   [[ -n "$id" ]] || return 0
+  # Where the deployment came from (a job-created one says github-actions)
+  # and where its newest status was written from, beside state and
+  # description: the success check below needs both.
+  slug=$(gh api "repos/jandira-tech/jubarte/deployments/$id" \
+    --jq '.performed_via_github_app.slug // ""' </dev/null 2>/dev/null) \
+    || die "cannot read the github-release deployment $id (gh api deployments/$id) — no GitHub release was created; a rejected reviewer approval must not pass as unread"
   statuses=$(gh api "repos/jandira-tech/jubarte/deployments/$id/statuses" \
-    --jq '[(max_by(.id).state // ""), (max_by(.id).description // "")] | @tsv' </dev/null 2>/dev/null) \
+    --jq '[(max_by(.id).state // ""), (max_by(.id).description // ""), (max_by(.id).log_url // "")] | @tsv' </dev/null 2>/dev/null) \
     || die "cannot read the github-release deployment $id's statuses (gh api deployments/$id/statuses) — no GitHub release was created; a rejected reviewer approval must not pass as undecided"
-  IFS=$'\t' read -r state desc <<<"$statuses"
+  # Split by hand: GitHub leaves the description empty on a success, and
+  # `read` would collapse that run of tabs into one delimiter (IFS
+  # whitespace) and land the log_url in desc. @tsv escapes tabs in the
+  # values, so the three fields are the first, middle and last.
+  state=${statuses%%$'\t'*}
+  desc=${statuses#*$'\t'}
+  desc=${desc%%$'\t'*}
+  url=${statuses##*$'\t'}
   case "$state" in
-    success) ;;
+    success)
+      # Only the reviewed release job of run $1 may pass: a success whose
+      # deployment another creator made, or whose log_url names another
+      # run, is not the reviewer's answer — fail closed on whichever
+      # marker is missing. A forged record can only block the other
+      # states, which is the safe direction.
+      if [[ "$slug" != github-actions ]]; then
+        die "the newest success on the github-release deployment of $TAG is not the reviewed release job of run ${1:-RUN_ID}: the deployment was not created by the github-actions app (performed_via_github_app.slug is '${slug:-absent}') — no GitHub release was created; approve the release job on $TAG, then rerun this script"
+      fi
+      if [[ "$url" != *"/actions/runs/${1:-RUN_ID}/"* ]]; then
+        die "the newest success on the github-release deployment of $TAG is not the reviewed release job of run ${1:-RUN_ID}: its log_url ($url) does not name this run — no GitHub release was created; approve the release job on $TAG, then rerun this script"
+      fi ;;
     # A rejection carries GitHub's own words in the description; every
     # other failure is a job the reviewer approved that died before the
     # release existed — a different remedy, the failed run's log.

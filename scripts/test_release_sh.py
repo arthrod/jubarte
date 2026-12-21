@@ -2788,6 +2788,16 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
     payload=${DEPLOY_STATUSES:-[]}
     if [ -n "${DEPLOY_STATUSES_2:-}" ] && [ "$reads" -ge 1 ]; then payload=$DEPLOY_STATUSES_2; fi
     printf '%s' "$payload" | jq -rc "$q" ;;
+  "api repos/jandira-tech/jubarte/deployments/"*)
+    # The deployment object itself: the gate reads where GitHub says the
+    # deployment came from (a job-created deployment's
+    # performed_via_github_app.slug is github-actions). The id in the path
+    # must be the newest one in $DEPLOYMENTS — the deployment the gate
+    # says it judged.
+    want=$(printf '%s' "${DEPLOYMENTS:-[]}" | jq -r 'max_by(.id).id // empty')
+    got=${2##*/}
+    [ "$got" = "$want" ] || { echo "unexpected gh $*" >&2; exit 9; }
+    printf '%s' "${DEPLOYMENTS:-[]}" | jq -r --arg id "$got" '[.[] | select(.id == ($id | tonumber))][0].performed_via_github_app.slug // ""' ;;
   "release create")
     printf '%s\n' "$@" > "${CREATE_OUT:-/dev/null}"
     while [ $# -gt 0 ]; do
@@ -3032,7 +3042,8 @@ class FallbackReviewerGate(unittest.TestCase):
         # deployment beside the newer one; the decision that counts is the
         # newest deployment's, not the first in the payload.
         r, created = self.run_fallback(
-            DEPLOYMENTS='[{"id":7,"ref":"v9.9.9"},{"id":9,"ref":"v9.9.9"}]', DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success"}]'
+            DEPLOYMENTS='[{"id":7,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}},{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(created.exists())
@@ -3053,8 +3064,8 @@ class FallbackReviewerGate(unittest.TestCase):
 
     def test_this_tags_deployment_on_the_same_commit_decides(self) -> None:
         r, created = self.run_fallback(
-            DEPLOYMENTS='[{"id":7,"ref":"v9.9.8"},{"id":9,"ref":"v9.9.9"}]',
-            DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success"}]',
+            DEPLOYMENTS='[{"id":7,"ref":"v9.9.8"},{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(created.exists())
@@ -3107,7 +3118,13 @@ class FallbackReviewerGate(unittest.TestCase):
         self.assertFalse(created.exists(), "gh release create ran")
 
     def test_an_approved_deployment_releases(self) -> None:
-        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]', DEPLOY_STATUSES='[{"state":"success"}]')
+        # The success fixtures carry what GitHub really records on a
+        # job-created deployment: the github-actions app and the status's
+        # log_url into this run — the provenance the gate now requires.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(created.exists())
 
@@ -3128,14 +3145,44 @@ class FallbackReviewerGate(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         r = run_fallback(
             tmp,
-            DEPLOYMENTS='[{"id":5,"ref":"v9.9.9"},{"id":30,"ref":"v9.9.9"}]',
+            DEPLOYMENTS='[{"id":5,"ref":"v9.9.9"},{"id":30,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
             DEPLOY_PAGES="30\n5",
             DEPLOY_CALLS=str(tmp / "deploy-calls"),
-            DEPLOY_STATUSES='[{"id":8,"state":"success"}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue((tmp / "created.txt").exists(), "gh release create did not run")
         self.assertIn("--paginate", (tmp / "deploy-calls").read_text())
+
+    def test_a_success_from_something_other_than_the_release_job_is_not_believed(self) -> None:
+        # CodeRabbit review comment 5002533234: the gate trusted any newest
+        # success. A token with Deployments write can create a newer
+        # github-release deployment and post success on it, so GitHub's own
+        # provenance decides: a job-created deployment's
+        # performed_via_github_app.slug is github-actions, and anything
+        # else fails closed.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not the reviewed release job", r.stderr)
+        self.assertIn("performed_via_github_app", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_a_success_whose_log_url_names_another_run_is_not_believed(self) -> None:
+        # The slug alone is not the whole provenance: the success must be
+        # the one this run's release job recorded, and every status of a
+        # job-created deployment carries the log_url of the job that wrote
+        # it. Another run's success does not answer for run 42.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"}}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/43/job/77"}]',
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not the reviewed release job", r.stderr)
+        self.assertIn("log_url", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
 
     def test_a_success_path_leaves_no_cp_error_in_the_stderr_the_assertions_read(self) -> None:
         # Kilo review comment 5000192230: this harness passed CREATE_OUT but
@@ -3147,8 +3194,8 @@ class FallbackReviewerGate(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         r = run_fallback(
             tmp,
-            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]',
-            DEPLOY_STATUSES='[{"id":8,"state":"success"}]',
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("cp:", r.stderr)
@@ -3163,8 +3210,8 @@ class FallbackReviewerGate(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         r = run_fallback(
             tmp,
-            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]',
-            DEPLOY_STATUSES='[{"id":8,"state":"success"}]',
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
             DEPLOY_STATUSES_2='[{"id":8,"state":"failure","description":"Deployment was rejected"}]',
             STATUS_READS=str(tmp / "status-reads"),
         )
