@@ -578,7 +578,7 @@ env_reviewers() {
 # the current maintainer as reviewer when it has none; every other existing
 # reviewer is preserved. Rerunning changes nothing.
 setup_github() {
-  local v reviewers me="" status=0
+  local v reviewers me="" status=0 type name id has_v_tag
   if v_tag_ruleset >/dev/null; then
     step "an active tag ruleset already covers refs/tags/v*"
   else
@@ -608,12 +608,20 @@ JSON
 JSON
     # The PUT leaves the policies the environment already had, and one that
     # is not `tag v*` (a branch, another glob) is what --check and the
-    # release's preflight refuse: remove every policy but that rule.
-    for id in $(gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
-        --jq '.branch_policies[] | select((.type != "tag") or (.name != "v*")) | .id' 2>/dev/null || true); do
+    # release's preflight refuse: remove every policy but that rule. The
+    # list is read once, and the rule is posted only when it is not among
+    # them — the API allows a second `tag v*`, and a rerun would then leave
+    # exactly the duplicate those checks reject, with no way back.
+    has_v_tag=0
+    while IFS=$'\t' read -r type name id; do
+      if [[ "$type $name" = "tag v*" ]]; then has_v_tag=1; continue; fi
+      [[ -n "$id" ]] || continue
       gh api -X DELETE "repos/$UPSTREAM/environments/$v/deployment-branch-policies/$id" >/dev/null 2>&1 || true
-    done
-    gh api -X POST "repos/$UPSTREAM/environments/$v/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null 2>&1 || true
+    done < <(gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
+        --jq '.branch_policies[] | [(.type // ""), (.name // ""), (.id // "")] | @tsv' 2>/dev/null || true)
+    if [[ "$has_v_tag" = 0 ]]; then
+      gh api -X POST "repos/$UPSTREAM/environments/$v/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null 2>&1 || true
+    fi
     if [[ "$v" = github-release ]]; then
       step "environment '$v': required reviewer, v* tags only"
     else

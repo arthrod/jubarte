@@ -486,6 +486,62 @@ esac
             "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/3", log
         )
 
+    def test_setup_github_does_not_repost_a_v_tag_policy_it_keeps(self) -> None:
+        # Kilo review comments 5000178965/5000192129: the POST ran on every
+        # rerun, so an environment that already had `tag v*` ended with two
+        # of them — which the exact-match checks and the release's preflight
+        # then reject, and no rerun can clear. The `tag v*` rule is added
+        # only when the list the setup read has none.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}' | jq -rc "${@: -1}" ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        self.assertNotIn(
+            "gh api -X POST repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies", log
+        )
+        self.assertNotIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/3", log
+        )
+
+    def test_setup_github_posts_the_v_tag_policy_when_it_is_missing(self) -> None:
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(
+            "gh api -X POST repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies",
+            "\n".join(self.calls()),
+        )
+
     def test_a_failed_reviewer_read_stops_the_setup_before_the_put(self) -> None:
         # CodeRabbit review comment 4968528073: any read failure fell back to
         # `[]`, and the github-release branch then put the current user over
