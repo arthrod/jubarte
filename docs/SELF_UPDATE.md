@@ -118,10 +118,14 @@ first signed one. `X.Y.Z` below is that release.
    every workflow on every branch can read those, including pull requests
    from the repository's own branches (a fork's pull request gets none).
    Give `signing` and `github-release` a required reviewer and a deployment
-   policy of tags `v*` first, so no tag signs or reaches the GitHub release
-   without a click. The separate `release` environment identifies registry
-   trusted publishers and does not grant the GitHub release job their
-   identity.
+   policy of tags `v*` first, so no tag signs, and release.yml's release
+   job does not reach the GitHub release, without a click. The separate
+   `release` environment identifies registry trusted publishers and does
+   not grant the GitHub release job their identity. If that release job
+   never started (an upstream job failed), `scripts/release.sh` may create
+   the GitHub release from the run's artifacts without a click; a
+   deployment the reviewer rejected or has not decided stops that
+   fallback.
 
    ```bash
    base64 < ~/secure/jubarte-release-signing.key | tr -d '\n' \
