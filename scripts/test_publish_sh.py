@@ -270,6 +270,17 @@ class GithubSettings(Base):
     def run_fn(self, body: str, **env: str) -> subprocess.CompletedProcess[str]:
         return super().run_fn(f'SIGNING_KEYS="{self.keys}"; {body}', **env)
 
+    def test_a_missing_github_release_environment_fails_and_names_the_setup(self) -> None:
+        # Kilo review comment 5000192207: the environments list in the stub
+        # was hardcoded, so check_github_settings' "no 'github-release'
+        # environment" branch had no test — a regression deleting it would
+        # not have failed anything.
+        self.gh(self.SET, envs='{"environments":[{"name":"release"}]}')
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("no 'github-release' environment", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
     def test_a_public_key_without_a_signing_environment_fails(self) -> None:
         (self.keys / "release-signing.pub").write_bytes(bytes(32))
         self.gh(self.SET)
@@ -277,21 +288,50 @@ class GithubSettings(Base):
         self.assertIn("FAIL  signing", r.stdout)
         self.assertIn("fails=1", r.stdout)
 
-    def gh(self, variables: str, rulesets: str = "refs/tags/v*", tag_policy: str = "v*") -> None:
-        """Stubs gh for the upstream's settings: the `release` environment,
-        one active tag ruleset (id 11) whose includes are `rulesets` (none
-        when empty), each environment's tag policy
-        `tag_policy`, and the repository variables `variables` (name TAB
-        value lines). Each call is recorded in $CALLS."""
+    def gh(
+        self,
+        variables: str,
+        rulesets: str = "refs/tags/v*",
+        release_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
+        github_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
+        signing_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
+        github_env: str = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}',
+        envs: str = '{"environments":[{"name":"release"},{"name":"github-release"}]}',
+        github_env_rc: str = "0",
+        envs_rc: str = "0",
+    ) -> None:
+        """Stubs the environments list and the release, github-release and
+        signing environments (the raw payloads, which each -q/--jq
+        expression runs against through the real jq, as gh would), one
+        active tag ruleset, the environments' deployment policies, plus
+        repository variables. Calls go to $CALLS."""
         write_exe(
             self.bin / "gh",
             f"""echo "gh $*" >> "$CALLS"
 case "$*" in
-  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) echo '{tag_policy}' ;;
-  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) echo '{tag_policy}' ;;
-  "api repos/jandira-tech/jubarte/environments"*) echo release ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{release_policies}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{github_policies}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{signing_policies}' | jq -rc "${{@: -1}}" ;;
+  "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*)
+    case '{github_env_rc}' in
+      0) printf '%s' '{github_env}' | jq -rc "${{@: -1}}" ;;
+      # real gh on a missing environment: the JSON body on stdout, its
+      # own miss on stderr, exit 1 (env_reviewers answers 2 for it)
+      404) echo '{{"message":"Not Found","status":"404"}}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+      *) echo 'gh: service unavailable (HTTP 503)' >&2; exit 1 ;;
+    esac ;;
+  "api repos/jandira-tech/jubarte/environments/release --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments"*)
+    if [ '{envs_rc}' = 0 ]; then printf '%s' '{envs}' | jq -rc "${{@: -1}}"
+    else echo 'gh: service unavailable (HTTP 503)' >&2; exit 1; fi ;;
+  "api user --jq .id") echo 42 ;;
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo '{rulesets}' ;;
   "api repos/jandira-tech/jubarte/rulesets"*) [ -z '{rulesets}' ] || echo 11 ;;
+  "api -X PUT repos/jandira-tech/jubarte/environments/"*" --input -") cat >> "$CALLS" ;;
+  "api -X POST repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies"*) ;;
+  "api -X POST repos/jandira-tech/jubarte/rulesets"*) cat >/dev/null ;;
   "variable list"*) printf '{variables}' ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
@@ -321,9 +361,128 @@ esac
 
     def test_an_environment_any_ref_may_deploy_to_fails(self) -> None:
         # #332: the release environment takes only the v* tags.
-        self.gh(self.SET, tag_policy="")
+        self.gh(self.SET, release_policies='{"branch_policies":[]}')
         r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
         self.assertIn("FAIL  github", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_github_release_without_a_reviewer_fails(self) -> None:
+        self.gh(self.SET, github_env='{"protection_rules":[]}')
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("environment 'github-release' has no required reviewer", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_an_unreadable_reviewer_setting_is_not_no_reviewer(self) -> None:
+        # CodeRabbit review 6444047037: a failed read of github-release's
+        # reviewers was coerced to `[]` and reported as "has no required
+        # reviewer" with a --setup-github remedy — a reconfiguration advised
+        # on a state the run never read. --check aggregates, so this is a
+        # FAIL that says the setting is unknown, with no setup advice.
+        self.gh(self.SET, github_env_rc="1")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("cannot read the reviewers of environment 'github-release'", r.stdout)
+        self.assertNotIn("has no required reviewer", r.stdout)
+        self.assertNotIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_an_environment_that_vanished_between_the_reads_is_the_missing_one(self) -> None:
+        # Kilo review 5005148267: env_reviewers answers 2 for gh's own 404,
+        # and that arm named the missing environment with its setup remedy —
+        # unpinned until now, every 404 stub driving setup_github instead.
+        self.gh(self.SET, github_env_rc="404")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("has no 'github-release' environment", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertNotIn("cannot read", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_an_unreadable_environments_list_is_not_a_missing_environment(self) -> None:
+        # CodeRabbit review 5005118192: the list read hid its status, so a
+        # 503 read as "no such environment" with a --setup-github remedy.
+        # Unknown is unknown: one FAIL saying so, no setup advice, and none
+        # of the three existence verdicts on a list this run never read.
+        self.gh(self.SET, envs_rc="1")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("cannot read the environments of jandira-tech/jubarte", r.stdout)
+        self.assertNotIn("--setup-github", r.stdout)
+        self.assertNotIn("has no '", r.stdout)
+        self.assertNotIn("environment 'release' exists", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_github_release_from_any_ref_fails(self) -> None:
+        self.gh(self.SET, github_policies='{"branch_policies":[]}')
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("environment 'github-release' takes any branch or tag", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_a_failed_policy_read_reports_unknown_without_setup_advice(self) -> None:
+        # CodeRabbit review comment 5002664777: a transient gh failure fell
+        # through the pipe as "takes any branch or tag", with a
+        # --setup-github remedy that rewrites the environment on a state
+        # this run never read. gh_read_matches' --check mirror: the read
+        # says unknown instead, and --check keeps aggregating.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) echo "HTTP 503: Service Unavailable"; exit 1 ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) echo 'tag v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[{"type":"User","id":7}]' ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/environments"*) printf 'release\\ngithub-release\\n' ;;
+  "variable list"*) printf 'MCP_REGISTRY_NAMESPACE\\tx\\nMCP_PUBLISHER_VERSION\\tv1.2.3\\nMCP_PUBLISHER_SHA256\\tabc\\n' ;;
+  *) echo "unexpected gh $*" >&2; exit 9 ;;
+esac
+""",
+        )
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("cannot read environment 'release's deployment policies", r.stdout)
+        self.assertIn("check gh and rerun --check", r.stdout)
+        self.assertNotIn("--setup-github", r.stdout)
+        self.assertNotIn("environment 'release' takes any branch or tag", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_a_missing_environment_s_policy_404_stays_the_missing_environment(self) -> None:
+        # The loop's case skips the existence check for release and
+        # github-release, so a 404 on their policy read is the missing
+        # environment the check above already named — not "takes any
+        # branch or tag", and not unknown either.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) echo 'tag v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[{"type":"User","id":7}]' ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/environments"*) printf 'github-release\\n' ;;
+  "variable list"*) printf 'MCP_REGISTRY_NAMESPACE\\tx\\nMCP_PUBLISHER_VERSION\\tv1.2.3\\nMCP_PUBLISHER_SHA256\\tabc\\n' ;;
+  *) echo "unexpected gh $*" >&2; exit 9 ;;
+esac
+""",
+        )
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("has no 'release' environment", r.stdout)
+        self.assertNotIn("environment 'release' takes any branch or tag", r.stdout)
+        self.assertNotIn("cannot read", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_a_branch_policy_beside_the_v_tag_fails(self) -> None:
+        # release.sh's preflight accepts `tag v*` alone ([.type + .name]
+        # sorted equals it); a branch policy left beside the tag rule lets a
+        # non-v* ref deploy to the environment that publishes, so --check
+        # must refuse it the same way instead of grepping for the tag alone.
+        self.gh(
+            self.SET,
+            github_policies='{"branch_policies":[{"type":"tag","name":"v*","id":3},{"type":"branch","name":"main","id":9}]}',
+        )
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("environment 'github-release' takes any branch or tag", r.stdout)
         self.assertIn("--setup-github", r.stdout)
         self.assertIn("fails=1", r.stdout)
 
@@ -350,7 +509,8 @@ case "$*" in
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
   "api -X POST repos/jandira-tech/jubarte/rulesets"*) echo "Validation Failed (HTTP 422)" >&2; exit 1 ;;
-  *"--jq"*) echo '[]' ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
 """,
@@ -367,8 +527,10 @@ esac
             """echo "gh $*" >> "$CALLS"
 case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
-  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
-  *"--jq"*) echo '[]' ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
 """,
@@ -379,14 +541,16 @@ esac
         self.assertNotIn("Not Found", log)
         self.assertIn('{"reviewers":[],"deployment_branch_policy"', log)
 
-    def test_setup_github_protects_the_tags_and_both_environments(self) -> None:
+    def test_setup_github_protects_the_tags_and_three_environments(self) -> None:
         write_exe(
             self.bin / "gh",
             """echo "gh $*" >> "$CALLS"
 case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
-  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '[{"type":"User","id":7}]' ;;
-  "api repos/jandira-tech/jubarte/environments/release --jq"*) echo '[]' ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*) printf '%s' '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release --jq"*) printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  "api user --jq .id") echo 42 ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
 """,
@@ -396,13 +560,271 @@ esac
         log = "\n".join(self.calls())
         self.assertIn("gh api -X POST repos/jandira-tech/jubarte/rulesets --input -", log)
         self.assertIn('"include":["refs/tags/v*"]', log)
-        for env in ("release", "signing"):
+        for env in ("release", "github-release", "signing"):
             self.assertIn(f"gh api -X PUT repos/jandira-tech/jubarte/environments/{env} --input -", log)
             self.assertIn(
                 f"gh api -X POST repos/jandira-tech/jubarte/environments/{env}/deployment-branch-policies", log
             )
         # The signing environment keeps the reviewer it had.
         self.assertIn('"reviewers":[{"type":"User","id":7}]', log)
+        # GitHub release publication receives a reviewer when it had none.
+        self.assertIn('"reviewers":[{"type":"User","id":42}]', log)
+
+    def test_setup_github_deletes_the_policies_outside_the_v_tag(self) -> None:
+        # A branch policy left beside `tag v*` is what --check refuses and
+        # the PUT alone cannot fix, so the setup deletes every policy that
+        # is not the `tag v*` rule and keeps that rule itself.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[{"type":"tag","name":"v*","id":3},{"type":"branch","name":"main","id":9}]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}' | jq -rc "${@: -1}" ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        self.assertIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/9", log
+        )
+        self.assertNotIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/3", log
+        )
+
+    def test_setup_github_does_not_repost_a_v_tag_policy_it_keeps(self) -> None:
+        # Kilo review comments 5000178965/5000192129: the POST ran on every
+        # rerun, so an environment that already had `tag v*` ended with two
+        # of them — which the exact-match checks and the release's preflight
+        # then reject, and no rerun can clear. The `tag v*` rule is added
+        # only when the list the setup read has none.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}' | jq -rc "${@: -1}" ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        self.assertNotIn(
+            "gh api -X POST repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies", log
+        )
+        self.assertNotIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/3", log
+        )
+
+    def test_setup_github_deletes_a_duplicated_v_tag_policy(self) -> None:
+        # CodeRabbit review comment 5002480430: keeping every `tag v*` row
+        # left an environment the former unconditional POST had duplicated
+        # at `tag v*,tag v*`, which the exact-match checks reject and no
+        # rerun could clear. The setup keeps the lowest id and deletes the
+        # later copy with the policies outside `tag v*`.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[{"type":"tag","name":"v*","id":9},{"type":"tag","name":"v*","id":5},{"type":"branch","name":"main","id":7}]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}' | jq -rc "${@: -1}" ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        # The later copy (9) and the branch policy (7) go; the kept rule is
+        # the lowest id (5), though the payload listed 9 first.
+        self.assertIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/9", log
+        )
+        self.assertIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/7", log
+        )
+        self.assertNotIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/5", log
+        )
+        self.assertNotIn(
+            "gh api -X POST repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies", log
+        )
+
+    def test_a_failed_policy_read_stops_the_setup_before_the_post(self) -> None:
+        # CodeRabbit comments 5002480443/5002664769: the policy list was read
+        # in a process substitution whose failure was invisible, so a 503
+        # (an expired token, a jq error) looked like an empty list and the
+        # setup POSTed `tag v*` over policies it never saw. A failed read
+        # must stop with the environment left as it is — no POST, no DELETE.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/"*"deployment-branch-policies"*) echo "HTTP 503: Service Unavailable"; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cannot read", r.stderr)
+        self.assertIn("environment 'release'", r.stderr)
+        self.assertIn("deployment-branch-policies", r.stderr)
+        log = "\n".join(self.calls())
+        self.assertNotIn("POST repos/jandira-tech/jubarte/environments/release/deployment-branch-policies", log)
+        self.assertNotIn("-X DELETE", log)
+
+    def test_setup_github_posts_the_v_tag_policy_when_it_is_missing(self) -> None:
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(
+            "gh api -X POST repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies",
+            "\n".join(self.calls()),
+        )
+
+    def test_a_failed_reviewer_read_stops_the_setup_before_the_put(self) -> None:
+        # CodeRabbit review comment 4968528073: any read failure fell back to
+        # `[]`, and the github-release branch then put the current user over
+        # the reviewers the environment has. A read that did not confirm the
+        # environment (anything but 404) must stop before that PUT instead.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo "HTTP 503: Service Unavailable"; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("github-release", r.stderr)
+        self.assertIn("503", r.stderr)
+        log = "\n".join(self.calls())
+        # The environment the setup could read is untouched by the guard and
+        # the unreadable one is never put over.
+        self.assertIn("gh api -X PUT repos/jandira-tech/jubarte/environments/release --input -", log)
+        self.assertNotIn("gh api -X PUT repos/jandira-tech/jubarte/environments/github-release", log)
+
+    def test_a_failure_quoting_404_is_not_read_as_a_missing_environment(self) -> None:
+        # Kilo review comment 5000178954: the miss was read out of any error
+        # text holding "404" or "Not Found", so a 503 whose body quotes a
+        # 404 URL read as a confirmed-missing environment and the setup put
+        # [] over reviewers it never saw. Only gh's own
+        # `Not Found (HTTP 404)` marks the environment as missing.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo 'gh: service unavailable — see https://docs.github.com/rest/404-not-found (HTTP 503)'; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn('if env_reviewers github-release; then echo "status=0"; else echo "status=$?"; fi')
+        self.assertIn("status=1", r.stdout)
+        r = self.run_fn("setup_github")
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(
+            "gh api -X PUT repos/jandira-tech/jubarte/environments/github-release", "\n".join(self.calls())
+        )
+
+    def test_a_missing_github_release_environment_still_gets_a_reviewer(self) -> None:
+        # A 404 is a confirmed absence: nothing to preserve, so the current
+        # user still becomes the required reviewer (the behavior before the
+        # guard).
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        self.assertIn("gh api -X PUT repos/jandira-tech/jubarte/environments/github-release --input -", log)
+        self.assertIn('{"reviewers":[{"type":"User","id":42}],"deployment_branch_policy"', log)
+
+    def test_env_reviewers_filters_the_raw_environment_payload(self) -> None:
+        # CodeRabbit review comment 4968528086: the stub answered with
+        # reviewers already in their final shape, so the jq filter in
+        # env_reviewers never ran under test; it must pick the reviewer ids
+        # out of the environment payload GitHub actually returns.
+        self.gh(self.SET)
+        r = self.run_fn("env_reviewers github-release")
+        self.assertEqual(r.stdout, '[{"type":"User","id":7}]\n')
+
+    def test_a_wait_timer_rule_is_no_reviewer_and_the_setup_adds_one(self) -> None:
+        # The filter takes required_reviewers alone: a wait_timer rule has
+        # no reviewers, so --setup-github adds the current user as one.
+        self.gh(self.SET, github_env='{"protection_rules":[{"type":"wait_timer","wait_timer":300}]}')
+        r = self.run_fn("env_reviewers github-release")
+        self.assertEqual(r.stdout, '[]\n')
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(
+            'gh api -X PUT repos/jandira-tech/jubarte/environments/github-release --input -\n'
+            '{"reviewers":[{"type":"User","id":42}],"deployment_branch_policy"',
+            "\n".join(self.calls()),
+        )
 
 
 class AdoptionRows(Base):
@@ -504,6 +926,57 @@ esac
         # The updater's test reads the committed key: the two agree.
         r2 = self.run_fn(f'{self.env}; check_signing; echo "fails=$FAILS"')
         self.assertIn("fails=0", r2.stdout, r2.stdout)
+
+    def test_a_failed_signing_reviewer_read_stops_setup_signing_before_the_put(self) -> None:
+        # Kilo review comment 5000192220: the mirror guard — any reviewer
+        # read failure but a 404 stops instead of putting the maintainer
+        # over reviewers it never saw — was exercised only for the
+        # github-release read. A 503 on the signing read must stop before
+        # the signing environment's PUT and its secret. CodeRabbit comments
+        # 5002480463/5002533247: setup_signing calls setup_github first,
+        # whose own kept_reviewers read would die on a stub that fails
+        # every signing read — so only the read setup_signing's guard makes
+        # fails here: the first signing read (setup_github's) answers an
+        # empty reviewer list through the real jq filter, the second (the
+        # guard's own) is the 503.
+        key = self.tmp / "secure" / "release.key"
+        write_exe(
+            self.bin / "zipsign",
+            """echo "zipsign $*" >> "$CALLS"
+[ "$1" = gen-key ] || exit 9
+printf 'PRIVATE' > "$2"
+printf '\\001\\002\\003\\004\\005\\006\\007\\010\\011\\012\\013\\014\\015\\016\\017\\020\\021\\022\\023\\024\\025\\026\\027\\030\\031\\032\\033\\034\\035\\036\\037\\040' > "$3"
+""",
+        )
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*)
+    if [ "$(grep -c 'environments/signing --jq' "$CALLS")" -le 1 ]; then
+      printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}"
+    else
+      echo "HTTP 503: Service Unavailable"; exit 1
+    fi ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn(f'{self.env}; JUBARTE_SIGNING_KEY="{key}" setup_signing 0.21.0')
+        self.assertNotEqual(r.returncode, 0)
+        # The die is setup_signing's own guard's (kept_reviewers' rerun).
+        self.assertIn("--setup-signing", r.stderr)
+        log = "\n".join(self.calls())
+        # Both signing reads happened: setup_github's, then the guard's.
+        self.assertEqual(log.count("gh api repos/jandira-tech/jubarte/environments/signing --jq"), 2)
+        # Only setup_github's PUT ran (it writes the signing environment
+        # before setup_signing reaches its guard); the secret never does.
+        self.assertEqual(log.count("gh api -X PUT repos/jandira-tech/jubarte/environments/signing"), 1)
+        self.assertNotIn("gh secret set", log)
 
 
 class ReleaseCall(Base):

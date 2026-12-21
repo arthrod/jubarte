@@ -69,7 +69,8 @@ phases out. Any other flag passes through to `release.sh`, for example
 `--check` reports each of these as a FAIL until it is done:
 
 - **GitHub:** `gh auth login` as a maintainer of `jandira-tech/jubarte`. The
-  `release` environment exists.
+  `release` environment exists for registry trusted publishing, and the
+  `github-release` environment requires a reviewer for GitHub publication.
 - **MCP Registry:** `scripts/publish.sh --setup-mcp` sets the three
   variables `release.yml` reads:
   - `MCP_REGISTRY_NAMESPACE` (`io.github.jandira-tech`);
@@ -79,11 +80,12 @@ phases out. Any other flag passes through to `release.sh`, for example
 
   Rerun it to move to a newer `mcp-publisher`.
 - **Release protection:** `scripts/publish.sh --setup-github` adds a tag
-  ruleset that lets only admins push a `v*` tag, and gives the `release`
-  and `signing` environments a deployment policy of `v*` tags only. Each
-  environment keeps the reviewers it has. `release.yml` also refuses a
-  lightweight tag and a tag whose commit is not on main, before any other
-  job runs.
+  ruleset that lets only admins push a `v*` tag, and gives the `release`,
+  `github-release` and `signing` environments a deployment policy of `v*`
+  tags only. It adds the current maintainer as `github-release`'s required
+  reviewer when none exists and preserves all other reviewers. `release.yml`
+  also refuses a lightweight tag and a tag whose commit is not on main,
+  before any other job runs.
 - **Signed self-update:** `scripts/publish.sh --setup-signing 0.21.0`, once,
   before the first signed release. It generates the zipsign key pair, keeps
   the private key outside the repository

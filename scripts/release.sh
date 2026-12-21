@@ -174,7 +174,7 @@ before|you|Decide where the release runs: a clean worktree on main, release PR m
 before|you|release_info: the bench wrote the six evidence files for @V@ BEFORE this script runs (its step 3 refuses without them); with a bench checkout at hand the sha256 columns are verified against the real files. An interrupted flow resumes with --only and the stages still owed (install, sample, generate, export, measure, convert, score, write; the order never changes). LibreOffice renders the fixtures it lacks only as 26.8.0.3, the build its work folder names, and the flow refuses another — when the soffice on PATH is newer, install 26.8.0.3 beside it and export SOFFICE=<that LibreOffice.app>/Contents/MacOS/soffice|cd ../neurotic_docx_bench && uv run python -m neurotic_docx_bench.jubarte_release_info @V@ --engine-dir <engine> --binary <candidate>
 before|you|identity: the candidate that produced the scored outputs is byte-identical in output to the release commit's binary on the release samples (the two-binary identity run, exit 0 and its identity.log kept), or the assumption is stated in the release notes when skipped|python3 scripts/identity.py <candidate> <release-commit binary> <out dir> release_info/sample_*_@V@_*.csv --root ../neurotic_docx_bench (outputs named by row index; keeps only differences)
 before|you|parity: the CLI, PyO3 and WASM bindings agree on the samples, build identity proven (--expect-commit HEAD), stale artifacts refused|bash tools/parity/build.sh tools/parity/parity-work; uv run --python 3.12 --script tools/parity/parity_check.py --cli target/release/jubarte --py-python jubarte-python/.venv/bin/python --wasm tools/parity/parity-work/wasm-pkg --expect-commit "$(git rev-parse HEAD)" --engine-dir . --pairs release_info/sample_redline_@V@_*.csv
-0|auto|release.yml reviewed before the tag, by scripts/test_release_workflow.py on Python 3.12: the wheel matrix (7 jobs) equals the README's supported-environments row and scripts/check_release_artifacts.py REQUIRED_WHEEL_TAGS, the binary matrix (5 jobs) equals step 11's list, the three publish jobs (crates.io, PyPI, npm) run in the release environment the trusted publishers name (#1642) and alone with the GitHub-release attestation may mint an id-token, every action is SHA-pinned; GitHub holds the release environment, no repository-level ZIPSIGN_PRIVATE_KEY and, whenever keys/ holds a public key, a signing environment with a required reviewer, a deployment policy of `v*` tags alone and that secret; a failed secret listing stops the run — the signed era refuses unsigned archives|uv run --no-project --python 3.12 --with pyyaml python scripts/test_release_workflow.py; gh api repos/jandira-tech/jubarte/environments/release (docs/SELF_UPDATE.md, Signed releases)
+0|auto|release.yml reviewed before the tag, by scripts/test_release_workflow.py on Python 3.12: the wheel matrix (7 jobs) equals the README's supported-environments row and scripts/check_release_artifacts.py REQUIRED_WHEEL_TAGS, the binary matrix (5 jobs) equals step 11's list, the three publish jobs (crates.io, PyPI, npm) run in the release environment the trusted publishers name (#1642), the GitHub release runs in its separately reviewer-gated environment, and only those jobs and attestations may mint an id-token; every action is SHA-pinned; GitHub holds those environments, no repository-level ZIPSIGN_PRIVATE_KEY and, whenever keys/ holds a public key, a signing environment with a required reviewer, a deployment policy of `v*` tags alone and that secret; a failed secret listing stops the run — the signed era refuses unsigned archives|uv run --no-project --python 3.12 --with pyyaml python scripts/test_release_workflow.py; gh api repos/jandira-tech/jubarte/environments/github-release (docs/SELF_UPDATE.md, Signed releases)
 before|you|CI of the release PR: read each red check's log — fix only genuine test or coverage failures; billing, quota, paused-bot and runner-offline reds are reported and left; pushes that start hosted runners are batched into ONE|gh run view <run-id> --log-failed (one batched push per review round)
 8|auto|main takes the release: scripts/push_main.sh pushes, or opens a pull request for the release commits and merges it at once; a refusal (a "Restrict updates" rule with an empty bypass list refuses even an admin merge, and only the owner changes rulesets) stops the run with nothing published|gh api repos/jandira-tech/jubarte/rulesets
 before|you|a run in flight owns its worktree: the version bump stays uncommitted from step 1 to step 8 by design — nobody commits, pushes, edits or tidies there until the script ends (0.11.2: the bump was committed mid-run with a .gitignore line that made step 8 unable to stage the vendored app); and only release.sh pushes main and the tag — a hand-pushed tag starts release.yml while steps 9 to 13 never run here (0.13.0: step 13 never ran, so jubarte.pro and the app's facts stayed on 0.12.0); an interrupted run resumes by running release.sh again with the same summaries|git -C <release worktree> status --short (changes there during a run are the release, not dirt)
@@ -959,6 +959,26 @@ APP_REPO=${JUBARTE_APP_DIR:-jubarte-app}
 app_release() { env -u GH_REPO "$APP_REPO/scripts/release-engine.sh" "$VER" --engine-dir "$PWD" "$@"; }
 app_release --preflight
 
+# gh api "$1" --jq "$2", judged against "$3" (an extended regex): exit 0
+# when the answer matches, 1 when the read came back and does not — a 404
+# is gh's own "no such environment" and reads as not matching, so the
+# caller's die keeps its missing-or-misconfigured message. Any other read
+# failure dies here naming the endpoint, with none of the reconfiguration
+# advice those messages carry: a 5xx, an expired token or a timeout says
+# nothing about how the environment is configured, and --setup-github
+# would rewrite its settings on a guess (Kilo review comment 5000192188).
+gh_read_matches() {
+  local answer status=0
+  answer=$(gh api "$1" --jq "$2" </dev/null 2>&1) || status=$?
+  if [[ "$status" = 0 ]]; then
+    [[ "$answer" =~ $3 ]] && return 0
+    return 1
+  fi
+  case "$answer" in *"HTTP 404)"*) return 1 ;; esac
+  printf '%s\n' "$answer" >&2
+  die "cannot read $1 (gh api $1) — whether it is configured as this release needs is unknown; fix gh and rerun"
+}
+
 # The release.yml review — the wheel and binary matrices against the README
 # and steps 11's lists, SHA-pinned actions, the publish jobs in the release
 # environment with the only id-token grants — is scripts/test_release_workflow.py,
@@ -967,6 +987,16 @@ uv run -q --no-project --no-build --python 3.12 --with pyyaml python scripts/tes
   || die "release.yml fails its review — run: uv run --no-project --no-build --python 3.12 --with pyyaml python scripts/test_release_workflow.py"
 gh api repos/jandira-tech/jubarte/environments/release >/dev/null 2>&1 \
   || die "no \`release\` environment on GitHub — the registries trust release.yml in that environment (#1642)"
+# The contents:write job runs in a separate environment so its OIDC token
+# cannot satisfy the registries' trusted publishers. A maintainer must approve
+# it, and only a v* tag may request that approval. The environment reads go
+# through gh_read_matches, so a transient gh failure is not answered with
+# the reconfiguration advice a real negative answer carries.
+gh_read_matches repos/jandira-tech/jubarte/environments/github-release '[.protection_rules[].type]' required_reviewers \
+  || die "the \`github-release\` environment is missing or has no required reviewer — release.yml creates the GitHub release there"
+gh_read_matches repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies \
+    '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' '^tag v\*$' \
+  || die "the \`github-release\` environment does not limit deployments to \`v*\` tags alone — run scripts/publish.sh --setup-github"
 # The signing key is a secret of the `signing` environment, which release.yml's
 # `sign` job alone runs in (docs/SELF_UPDATE.md, "Signed releases"). A
 # repository-level copy is readable by every workflow, pull requests
@@ -977,20 +1007,18 @@ repo_secrets=$(gh secret list -R jandira-tech/jubarte --json name -q '.[].name' 
 printf '%s\n' "$repo_secrets" | grep -x ZIPSIGN_PRIVATE_KEY >/dev/null \
   && die "ZIPSIGN_PRIVATE_KEY is a repository secret, readable by every workflow — delete it (gh secret delete ZIPSIGN_PRIVATE_KEY -R jandira-tech/jubarte) and keep it in the signing environment only"
 if compgen -G 'keys/*.pub' >/dev/null; then
-  gh api repos/jandira-tech/jubarte/environments/signing --jq '[.protection_rules[].type]' </dev/null 2>/dev/null \
-    | grep -q required_reviewers \
+  gh_read_matches repos/jandira-tech/jubarte/environments/signing '[.protection_rules[].type]' required_reviewers \
     || die "keys/ holds a release public key but the \`signing\` environment is missing or has no required reviewer — release.yml's sign job holds the key there"
   # Only `v*` tags may deploy to `signing` — one tag rule and no branch rule —
   # so a run from a branch cannot ask for the key (docs/SELF_UPDATE.md step 3).
-  gh api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies \
-    --jq '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' </dev/null 2>/dev/null \
-    | grep -x 'tag v\*' >/dev/null \
+  gh_read_matches repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies \
+    '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' '^tag v\*$' \
     || die "the \`signing\` environment does not limit deployments to \`v*\` tags alone — set its deployment policy (docs/SELF_UPDATE.md step 3)"
   gh secret list -R jandira-tech/jubarte --env signing --json name -q '.[].name' </dev/null 2>/dev/null \
     | grep -x ZIPSIGN_PRIVATE_KEY >/dev/null \
     || die "keys/ holds a release public key but the signing environment has no ZIPSIGN_PRIVATE_KEY secret — signed-era binaries would refuse this release"
 fi
-step "release.yml reviewed; the release environment and the signing secret are in place"
+step "release.yml reviewed; the publication environments and signing secret are in place"
 
 security_gate
 
@@ -1772,13 +1800,92 @@ say "11. PyPI"
 # =============================================================================
 check_now 11
 
+# The fallback runs on the operator's own gh session, past the reviewer gate
+# release.yml's release job answers in the github-release environment: before
+# it creates anything, the tag's commit must have no github-release
+# deployment (the release job never started — the case this fallback exists
+# for) or one whose reviewer approval succeeded. A failed read stops the run;
+# a rejection passing as "no deployment" would publish what a reviewer
+# declined. And a success is believed only where GitHub's own provenance
+# names this run — the deployment was created by the github-actions app and
+# the status's log_url points into it: a token with Deployments write can
+# otherwise add a newer deployment and a success on it, so anything short of
+# that fails closed.
+github_release_gate() {
+  local sha id state desc url slug statuses
+  sha=$(git rev-parse "$TAG^{commit}") \
+    || die "cannot resolve $TAG to a commit (git rev-parse) — no GitHub release was created; fix the checkout and rerun this script"
+  # ?sha= matches the commit, and two v* tags can share one (this script
+  # re-creates a misshapen tag on the same commit and reruns), so the
+  # deployment's ref must name this tag: another tag's reviewer decision
+  # does not answer for it. GitHub records a tag deployment's ref as the
+  # bare tag name (jandira-tech/jubarte's deployments: ref=v0.21.0), so
+  # that is what is matched; the full refs/tags/ form is taken too. The
+  # newest of the rest decides (ids are monotonic); none left means the
+  # release job never started. --paginate reads past gh's 30-per-page
+  # default (a deployment beyond page 1 must not pass as none), and --jq
+  # then answers once per page, so the largest id across the lines wins.
+  id=$(gh api "repos/jandira-tech/jubarte/deployments?sha=$sha&environment=github-release" \
+    --paginate --jq "[.[] | select(.ref == \"$TAG\" or .ref == \"refs/tags/$TAG\")] | max_by(.id).id // empty" </dev/null 2>/dev/null \
+    | sort -n | tail -n 1) \
+    || die "cannot read the github-release deployments of $TAG's commit (gh api deployments?sha=$sha) — no GitHub release was created; a rejected reviewer approval must not pass as none"
+  [[ -n "$id" ]] || return 0
+  # Where the deployment came from (a job-created one says github-actions)
+  # and where its newest status was written from, beside state and
+  # description: the success check below needs both.
+  slug=$(gh api "repos/jandira-tech/jubarte/deployments/$id" \
+    --jq '.performed_via_github_app.slug // ""' </dev/null 2>/dev/null) \
+    || die "cannot read the github-release deployment $id (gh api deployments/$id) — no GitHub release was created; a rejected reviewer approval must not pass as unread"
+  statuses=$(gh api "repos/jandira-tech/jubarte/deployments/$id/statuses" \
+    --jq '[(max_by(.id).state // ""), (max_by(.id).description // ""), (max_by(.id).log_url // "")] | @tsv' </dev/null 2>/dev/null) \
+    || die "cannot read the github-release deployment $id's statuses (gh api deployments/$id/statuses) — no GitHub release was created; a rejected reviewer approval must not pass as undecided"
+  # Split by hand: GitHub leaves the description empty on a success, and
+  # `read` would collapse that run of tabs into one delimiter (IFS
+  # whitespace) and land the log_url in desc. @tsv escapes tabs in the
+  # values, so the three fields are the first, middle and last.
+  state=${statuses%%$'\t'*}
+  desc=${statuses#*$'\t'}
+  desc=${desc%%$'\t'*}
+  url=${statuses##*$'\t'}
+  case "$state" in
+    success)
+      # Only the reviewed release job of run $1 may pass: a success whose
+      # deployment another creator made, or whose log_url names another
+      # run, is not the reviewer's answer — fail closed on whichever
+      # marker is missing. A forged record can only block the other
+      # states, which is the safe direction.
+      if [[ "$slug" != github-actions ]]; then
+        die "the newest success on the github-release deployment of $TAG is not the reviewed release job of run ${1:-RUN_ID}: the deployment was not created by the github-actions app (performed_via_github_app.slug is '${slug:-absent}') — no GitHub release was created; approve the release job on $TAG, then rerun this script"
+      fi
+      if [[ "$url" != *"/actions/runs/${1:-RUN_ID}/"* ]]; then
+        die "the newest success on the github-release deployment of $TAG is not the reviewed release job of run ${1:-RUN_ID}: its log_url ($url) does not name this run — no GitHub release was created; approve the release job on $TAG, then rerun this script"
+      fi ;;
+    # A rejection carries GitHub's own words in the description; every
+    # other failure is a job the reviewer approved that died before the
+    # release existed — a different remedy, the failed run's log.
+    failure)
+      if [[ "$desc" = *"was rejected"* ]]; then
+        die "the reviewer rejected the github-release deployment of $TAG and release.yml created no release — no GitHub release was created; approve or rerun the release job on $TAG, then rerun this script"
+      fi
+      die "the github-release deployment of $TAG was approved but its release job failed before creating the release — no GitHub release was created; read its log (gh run view ${1:-RUN_ID} --log-failed), fix or rerun the release job on $TAG, then rerun this script"
+      ;;
+    *) die "the github-release deployment of $TAG is not approved yet (its newest status is ${state:-unknown}) — no GitHub release was created; approve the release job on $TAG, then rerun this script" ;;
+  esac
+}
+
 # release.yml attaches the wheels to the GitHub release it creates. When any
 # binary fails its release job is skipped (v0.10.1: the Windows runner could
 # not check out long fixture paths), and the wheels exist only as workflow
 # artifacts: the release is then created here from that run's artifacts,
-# with a note naming the binaries it lacks.
+# with a note naming the binaries it lacks. The gate keeps the reviewer's
+# answer, and is read twice: before the download (so an obviously rejected
+# run stops before minutes of fetching) and again right before the release
+# itself — an answer can change while the artifacts come over. A rejected
+# or undecided github-release deployment of the tag is not released from
+# here.
 release_from_artifacts() {
   local run_id=$1 a missing=""
+  github_release_gate "$run_id"
   rm -rf dist/release dist/release-art
   mkdir -p dist/release
   # Only the artifacts the release job ships, each in its own folder: the
@@ -1825,6 +1932,9 @@ release_from_artifacts() {
       '\n**Full Changelog**: https://github.com/jandira-tech/jubarte/compare/%s...%s\n' \
       "$PREV_TAG" "$TAG"
   } > dist/release-notes.md
+  # The answer the early gate read is minutes old by now; read it once
+  # more with nothing between it and the release itself.
+  github_release_gate "$run_id"
   gh release create "$TAG" --title "jubarte $TAG" --notes-file dist/release-notes.md -R jandira-tech/jubarte dist/release/*
   step "GitHub release $TAG created from run $run_id${missing:+ — missing:$missing}"
 }
