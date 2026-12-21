@@ -3350,6 +3350,91 @@ class AutomatedReview(unittest.TestCase):
         self.assertRegex(s6, r'if \[\[ "\$OPEN_DOCS" = 1 \]\]')
 
 
+class Step0GithubReads(unittest.TestCase):
+    """Kilo review comment 5000192188: the preflight read the github-release
+    and signing environment settings with `gh api … | grep … || die "missing
+    or has no required reviewer"`, so a transient gh failure — a 5xx, an
+    expired token, a timeout — was reported as misconfiguration, with a
+    remedy (--setup-github) that rewrites the environment's settings on a
+    guess. The read and its verdict are separated: a read that came back,
+    404's "no such environment" included, is judged; one that did not stops
+    naming the endpoint."""
+
+    def run_read(self, answer: str, rc: str = "0") -> subprocess.CompletedProcess[str]:
+        d = Path(tempfile.mkdtemp(prefix="step0read-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "answer").write_text(answer)
+        gh = d / "gh"
+        gh.write_text('#!/bin/bash\ncat "$FIXTURE"; exit "$RC"\n')
+        gh.chmod(0o755)
+        script = (
+            "set -euo pipefail\n"
+            'die() { echo "ERROR: $*" >&2; exit 1; }\n'
+            f'{shell_functions("gh_read_matches")}\n'
+            'if gh_read_matches repos/jandira-tech/jubarte/environments/github-release '
+            "'[.protection_rules[].type]' required_reviewers; then echo MATCH; else echo NOMATCH; fi\n"
+        )
+        return subprocess.run(["bash", "-c", script], cwd=d,
+                              env=dict(os.environ, PATH=f"{d}:{os.environ['PATH']}",
+                                       FIXTURE=str(d / "answer"), RC=rc),
+                              capture_output=True, text=True, timeout=30)
+
+    def test_a_transient_gh_failure_stops_without_reconfiguration_advice(self) -> None:
+        r = self.run_read("gh: service unavailable — see https://docs.github.com/rest/404-not-found (HTTP 503)", rc="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cannot read", r.stderr)
+        self.assertIn("environments/github-release", r.stderr)
+        self.assertNotIn("--setup-github", r.stderr)
+        self.assertNotIn("MATCH", r.stdout)
+        self.assertNotIn("NOMATCH", r.stdout)
+
+    def test_a_404_is_an_answer_and_reads_as_not_matching(self) -> None:
+        # real gh: the JSON body on stdout, `message (HTTP 404)` on stderr
+        r = self.run_read('{"message":"Not Found","status":"404"}\ngh: Not Found (HTTP 404)\n', rc="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("NOMATCH", r.stdout)
+
+    def test_a_read_that_came_back_and_does_not_match_is_not_misconfiguration(self) -> None:
+        r = self.run_read('["wait_timer"]\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("NOMATCH", r.stdout)
+
+    def test_a_read_that_matches_passes(self) -> None:
+        r = self.run_read('["required_reviewers"]\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("MATCH", r.stdout)
+
+    def test_the_v_tag_policy_answer_matches_as_a_whole_line(self) -> None:
+        d = Path(tempfile.mkdtemp(prefix="step0read-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        gh = d / "gh"
+        gh.write_text('#!/bin/bash\ncat "$FIXTURE"; exit "$RC"\n')
+        gh.chmod(0o755)
+        script = (
+            "set -euo pipefail\n"
+            'die() { echo "ERROR: $*" >&2; exit 1; }\n'
+            f'{shell_functions("gh_read_matches")}\n'
+            'if gh_read_matches repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies '
+            '\'[.branch_policies[] | "\\(.type) \\(.name)"] | sort | join(",")\' \'^tag v\\*$\'; '
+            "then echo MATCH; else echo NOMATCH; fi\n"
+        )
+        for answer, want in (("tag v*", "MATCH"), ("tag v*,branch main", "NOMATCH")):
+            (d / "answer").write_text(answer + "\n")
+            r = subprocess.run(["bash", "-c", script], cwd=d,
+                               env=dict(os.environ, PATH=f"{d}:{os.environ['PATH']}",
+                                        FIXTURE=str(d / "answer"), RC="0"),
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn(want, r.stdout, answer)
+
+    def test_step_0_reads_the_github_release_and_signing_settings_through_it(self) -> None:
+        s0 = step(0)
+        self.assertEqual(s0.count("gh_read_matches repos/jandira-tech/jubarte/"), 4)
+        for endpoint in ("environments/github-release ", "environments/github-release/deployment-branch-policies ",
+                         "environments/signing ", "environments/signing/deployment-branch-policies "):
+            self.assertIn(endpoint, s0)
+
+
 class ChangelogPlaceholders(unittest.TestCase):
     """The section ships verbatim as the GitHub release notes: a TODO in it
     stops the release at step 2, a word that merely contains one does not."""

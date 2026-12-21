@@ -959,6 +959,26 @@ APP_REPO=${JUBARTE_APP_DIR:-jubarte-app}
 app_release() { env -u GH_REPO "$APP_REPO/scripts/release-engine.sh" "$VER" --engine-dir "$PWD" "$@"; }
 app_release --preflight
 
+# gh api "$1" --jq "$2", judged against "$3" (an extended regex): exit 0
+# when the answer matches, 1 when the read came back and does not — a 404
+# is gh's own "no such environment" and reads as not matching, so the
+# caller's die keeps its missing-or-misconfigured message. Any other read
+# failure dies here naming the endpoint, with none of the reconfiguration
+# advice those messages carry: a 5xx, an expired token or a timeout says
+# nothing about how the environment is configured, and --setup-github
+# would rewrite its settings on a guess (Kilo review comment 5000192188).
+gh_read_matches() {
+  local answer status=0
+  answer=$(gh api "$1" --jq "$2" </dev/null 2>&1) || status=$?
+  if [[ "$status" = 0 ]]; then
+    [[ "$answer" =~ $3 ]] && return 0
+    return 1
+  fi
+  case "$answer" in *"HTTP 404)"*) return 1 ;; esac
+  printf '%s\n' "$answer" >&2
+  die "cannot read $1 (gh api $1) — whether it is configured as this release needs is unknown; fix gh and rerun"
+}
+
 # The release.yml review — the wheel and binary matrices against the README
 # and steps 11's lists, SHA-pinned actions, the publish jobs in the release
 # environment with the only id-token grants — is scripts/test_release_workflow.py,
@@ -969,13 +989,13 @@ gh api repos/jandira-tech/jubarte/environments/release >/dev/null 2>&1 \
   || die "no \`release\` environment on GitHub — the registries trust release.yml in that environment (#1642)"
 # The contents:write job runs in a separate environment so its OIDC token
 # cannot satisfy the registries' trusted publishers. A maintainer must approve
-# it, and only a v* tag may request that approval.
-gh api repos/jandira-tech/jubarte/environments/github-release --jq '[.protection_rules[].type]' </dev/null 2>/dev/null \
-  | grep required_reviewers >/dev/null \
+# it, and only a v* tag may request that approval. The environment reads go
+# through gh_read_matches, so a transient gh failure is not answered with
+# the reconfiguration advice a real negative answer carries.
+gh_read_matches repos/jandira-tech/jubarte/environments/github-release '[.protection_rules[].type]' required_reviewers \
   || die "the \`github-release\` environment is missing or has no required reviewer — release.yml creates the GitHub release there"
-gh api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies \
-    --jq '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' </dev/null 2>/dev/null \
-  | grep -x 'tag v\*' >/dev/null \
+gh_read_matches repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies \
+    '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' '^tag v\*$' \
   || die "the \`github-release\` environment does not limit deployments to \`v*\` tags alone — run scripts/publish.sh --setup-github"
 # The signing key is a secret of the `signing` environment, which release.yml's
 # `sign` job alone runs in (docs/SELF_UPDATE.md, "Signed releases"). A
@@ -987,14 +1007,12 @@ repo_secrets=$(gh secret list -R jandira-tech/jubarte --json name -q '.[].name' 
 printf '%s\n' "$repo_secrets" | grep -x ZIPSIGN_PRIVATE_KEY >/dev/null \
   && die "ZIPSIGN_PRIVATE_KEY is a repository secret, readable by every workflow — delete it (gh secret delete ZIPSIGN_PRIVATE_KEY -R jandira-tech/jubarte) and keep it in the signing environment only"
 if compgen -G 'keys/*.pub' >/dev/null; then
-  gh api repos/jandira-tech/jubarte/environments/signing --jq '[.protection_rules[].type]' </dev/null 2>/dev/null \
-    | grep -q required_reviewers \
+  gh_read_matches repos/jandira-tech/jubarte/environments/signing '[.protection_rules[].type]' required_reviewers \
     || die "keys/ holds a release public key but the \`signing\` environment is missing or has no required reviewer — release.yml's sign job holds the key there"
   # Only `v*` tags may deploy to `signing` — one tag rule and no branch rule —
   # so a run from a branch cannot ask for the key (docs/SELF_UPDATE.md step 3).
-  gh api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies \
-    --jq '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' </dev/null 2>/dev/null \
-    | grep -x 'tag v\*' >/dev/null \
+  gh_read_matches repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies \
+    '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' '^tag v\*$' \
     || die "the \`signing\` environment does not limit deployments to \`v*\` tags alone — set its deployment policy (docs/SELF_UPDATE.md step 3)"
   gh secret list -R jandira-tech/jubarte --env signing --json name -q '.[].name' </dev/null 2>/dev/null \
     | grep -x ZIPSIGN_PRIVATE_KEY >/dev/null \
