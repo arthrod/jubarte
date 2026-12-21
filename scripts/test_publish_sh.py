@@ -284,25 +284,31 @@ class GithubSettings(Base):
         release_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
         github_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
         signing_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
-        github_reviewers: str = '[{"type":"User","id":7}]',
+        github_env: str = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}',
     ) -> None:
         """Stubs protected registry and GitHub release environments, one
-        active tag ruleset, their deployment policies (the raw payloads,
-        which each --jq expression runs against through the real jq, as gh
-        would) and required GitHub release reviewers, plus repository
+        active tag ruleset, their deployment policies and the github-release
+        environment (the raw payloads, which each --jq expression runs
+        against through the real jq, as gh would), plus repository
         variables. Calls go to $CALLS."""
         write_exe(
             self.bin / "gh",
             f"""echo "gh $*" >> "$CALLS"
 case "$*" in
-  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{release_policies}' | jq -r "${{@: -1}}" ;;
-  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{github_policies}' | jq -r "${{@: -1}}" ;;
-  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{signing_policies}' | jq -r "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{release_policies}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{github_policies}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{signing_policies}' | jq -rc "${{@: -1}}" ;;
   "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
-  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '{github_reviewers}' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{github_env}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/release --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
   "api repos/jandira-tech/jubarte/environments"*) printf 'release\ngithub-release\n' ;;
+  "api user --jq .id") echo 42 ;;
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo '{rulesets}' ;;
   "api repos/jandira-tech/jubarte/rulesets"*) [ -z '{rulesets}' ] || echo 11 ;;
+  "api -X PUT repos/jandira-tech/jubarte/environments/"*" --input -") cat >> "$CALLS" ;;
+  "api -X POST repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies"*) ;;
+  "api -X POST repos/jandira-tech/jubarte/rulesets"*) cat >/dev/null ;;
   "variable list"*) printf '{variables}' ;;
   *) echo "unexpected gh $*" >&2; exit 9 ;;
 esac
@@ -339,7 +345,7 @@ esac
         self.assertIn("fails=1", r.stdout)
 
     def test_github_release_without_a_reviewer_fails(self) -> None:
-        self.gh(self.SET, github_reviewers="[]")
+        self.gh(self.SET, github_env='{"protection_rules":[]}')
         r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
         self.assertIn("environment 'github-release' has no required reviewer", r.stdout)
         self.assertIn("--setup-github", r.stdout)
@@ -390,7 +396,7 @@ case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
   "api -X POST repos/jandira-tech/jubarte/rulesets"*) echo "Validation Failed (HTTP 422)" >&2; exit 1 ;;
   "api user --jq .id") echo 42 ;;
-  *"--jq"*) echo '[]' ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
 """,
@@ -408,9 +414,9 @@ esac
 case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
   "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
-  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[]' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}" ;;
   "api user --jq .id") echo 42 ;;
-  *"--jq"*) echo '[]' ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
 """,
@@ -427,9 +433,9 @@ esac
             """echo "gh $*" >> "$CALLS"
 case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
-  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '[{"type":"User","id":7}]' ;;
-  "api repos/jandira-tech/jubarte/environments/release --jq"*) echo '[]' ;;
-  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[]' ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*) printf '%s' '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release --jq"*) printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}" ;;
   "api user --jq .id") echo 42 ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
@@ -459,13 +465,13 @@ esac
             """echo "gh $*" >> "$CALLS"
 case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
-  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[{"type":"tag","name":"v*","id":3},{"type":"branch","name":"main","id":9}]}' | jq -r "${@: -1}" ;;
-  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -r "${@: -1}" ;;
-  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -r "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[{"type":"tag","name":"v*","id":3},{"type":"branch","name":"main","id":9}]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
   "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
-  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[{"type":"User","id":7}]' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}' | jq -rc "${@: -1}" ;;
   "api user --jq .id") echo 42 ;;
-  *"--jq"*) echo '[]' ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
 esac
 """,
@@ -530,6 +536,29 @@ esac
         log = "\n".join(self.calls())
         self.assertIn("gh api -X PUT repos/jandira-tech/jubarte/environments/github-release --input -", log)
         self.assertIn('{"reviewers":[{"type":"User","id":42}],"deployment_branch_policy"', log)
+
+    def test_env_reviewers_filters_the_raw_environment_payload(self) -> None:
+        # CodeRabbit review comment 4968528086: the stub answered with
+        # reviewers already in their final shape, so the jq filter in
+        # env_reviewers never ran under test; it must pick the reviewer ids
+        # out of the environment payload GitHub actually returns.
+        self.gh(self.SET)
+        r = self.run_fn("env_reviewers github-release")
+        self.assertEqual(r.stdout, '[{"type":"User","id":7}]\n')
+
+    def test_a_wait_timer_rule_is_no_reviewer_and_the_setup_adds_one(self) -> None:
+        # The filter takes required_reviewers alone: a wait_timer rule has
+        # no reviewers, so --setup-github adds the current user as one.
+        self.gh(self.SET, github_env='{"protection_rules":[{"type":"wait_timer","wait_timer":300}]}')
+        r = self.run_fn("env_reviewers github-release")
+        self.assertEqual(r.stdout, '[]\n')
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn(
+            'gh api -X PUT repos/jandira-tech/jubarte/environments/github-release --input -\n'
+            '{"reviewers":[{"type":"User","id":42}],"deployment_branch_policy"',
+            "\n".join(self.calls()),
+        )
 
 
 class AdoptionRows(Base):
