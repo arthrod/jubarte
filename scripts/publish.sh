@@ -363,9 +363,21 @@ check_github_settings() {
       *) printf '%s\n' "$envs" | grep -x "$v" >/dev/null || continue ;;
     esac
     # The rule release.sh's preflight applies: `tag v*` alone, sorted — a
-    # branch policy left beside it would let a non-v* ref deploy here.
-    if gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
-        --jq '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' 2>/dev/null | grep -x 'tag v\*' >/dev/null; then
+    # branch policy left beside it would let a non-v* ref deploy here. The
+    # answer is read with its status (gh_read_matches' --check mirror): a
+    # failed read is not "takes any branch or tag" and gets no setup
+    # remedy; a 404 is the missing environment the FAIL above named.
+    answer=$(gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
+        --jq '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' 2>&1) || {
+      case "$answer" in
+        *"HTTP 404)"*) continue ;;
+        *)
+          fail github "cannot read environment '$v's deployment policies (gh api repos/$UPSTREAM/environments/$v/deployment-branch-policies) — whether it deploys v* tags alone is unknown; check gh and rerun --check"
+          continue
+          ;;
+      esac
+    }
+    if printf '%s\n' "$answer" | grep -x 'tag v\*' >/dev/null; then
       ok github "environment '$v' deploys v* tags only"
     else
       fail github "environment '$v' takes any branch or tag → scripts/publish.sh --setup-github"

@@ -370,6 +370,60 @@ esac
         self.assertIn("--setup-github", r.stdout)
         self.assertIn("fails=1", r.stdout)
 
+    def test_a_failed_policy_read_reports_unknown_without_setup_advice(self) -> None:
+        # CodeRabbit review comment 5002664777: a transient gh failure fell
+        # through the pipe as "takes any branch or tag", with a
+        # --setup-github remedy that rewrites the environment on a state
+        # this run never read. gh_read_matches' --check mirror: the read
+        # says unknown instead, and --check keeps aggregating.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) echo "HTTP 503: Service Unavailable"; exit 1 ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) echo 'tag v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[{"type":"User","id":7}]' ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/environments"*) printf 'release\\ngithub-release\\n' ;;
+  "variable list"*) printf 'MCP_REGISTRY_NAMESPACE\\tx\\nMCP_PUBLISHER_VERSION\\tv1.2.3\\nMCP_PUBLISHER_SHA256\\tabc\\n' ;;
+  *) echo "unexpected gh $*" >&2; exit 9 ;;
+esac
+""",
+        )
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("cannot read environment 'release's deployment policies", r.stdout)
+        self.assertIn("check gh and rerun --check", r.stdout)
+        self.assertNotIn("--setup-github", r.stdout)
+        self.assertNotIn("environment 'release' takes any branch or tag", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_a_missing_environment_s_policy_404_stays_the_missing_environment(self) -> None:
+        # The loop's case skips the existence check for release and
+        # github-release, so a 404 on their policy read is the missing
+        # environment the check above already named — not "takes any
+        # branch or tag", and not unknown either.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) echo 'tag v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '[{"type":"User","id":7}]' ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/environments"*) printf 'github-release\\n' ;;
+  "variable list"*) printf 'MCP_REGISTRY_NAMESPACE\\tx\\nMCP_PUBLISHER_VERSION\\tv1.2.3\\nMCP_PUBLISHER_SHA256\\tabc\\n' ;;
+  *) echo "unexpected gh $*" >&2; exit 9 ;;
+esac
+""",
+        )
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("has no 'release' environment", r.stdout)
+        self.assertNotIn("environment 'release' takes any branch or tag", r.stdout)
+        self.assertNotIn("cannot read", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
     def test_a_branch_policy_beside_the_v_tag_fails(self) -> None:
         # release.sh's preflight accepts `tag v*` alone ([.type + .name]
         # sorted equals it); a branch policy left beside the tag rule lets a
