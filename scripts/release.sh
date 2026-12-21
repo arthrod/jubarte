@@ -1790,7 +1790,7 @@ check_now 11
 # a rejection passing as "no deployment" would publish what a reviewer
 # declined.
 github_release_gate() {
-  local sha id state
+  local sha id state desc statuses
   sha=$(git rev-parse "$TAG^{commit}") \
     || die "cannot resolve $TAG to a commit (git rev-parse) — no GitHub release was created; fix the checkout and rerun this script"
   # ?sha= matches the commit, and two v* tags can share one (this script
@@ -1802,12 +1802,21 @@ github_release_gate() {
     --jq "[.[] | select(.ref == \"refs/tags/$TAG\")] | max_by(.id).id // empty" </dev/null 2>/dev/null) \
     || die "cannot read the github-release deployments of $TAG's commit (gh api deployments?sha=$sha) — no GitHub release was created; a rejected reviewer approval must not pass as none"
   [[ -n "$id" ]] || return 0
-  state=$(gh api "repos/jandira-tech/jubarte/deployments/$id/statuses" \
-    --jq 'max_by(.id).state' </dev/null 2>/dev/null) \
+  statuses=$(gh api "repos/jandira-tech/jubarte/deployments/$id/statuses" \
+    --jq '[(max_by(.id).state // ""), (max_by(.id).description // "")] | @tsv' </dev/null 2>/dev/null) \
     || die "cannot read the github-release deployment $id's statuses (gh api deployments/$id/statuses) — no GitHub release was created; a rejected reviewer approval must not pass as undecided"
+  IFS=$'\t' read -r state desc <<<"$statuses"
   case "$state" in
     success) ;;
-    failure) die "the reviewer rejected the github-release deployment of $TAG and release.yml created no release — no GitHub release was created; approve or rerun the release job on $TAG, then rerun this script" ;;
+    # A rejection carries GitHub's own words in the description; every
+    # other failure is a job the reviewer approved that died before the
+    # release existed — a different remedy, the failed run's log.
+    failure)
+      if [[ "$desc" = *"was rejected"* ]]; then
+        die "the reviewer rejected the github-release deployment of $TAG and release.yml created no release — no GitHub release was created; approve or rerun the release job on $TAG, then rerun this script"
+      fi
+      die "the github-release deployment of $TAG was approved but its release job failed before creating the release — no GitHub release was created; read its log (gh run view ${1:-RUN_ID} --log-failed), fix or rerun the release job on $TAG, then rerun this script"
+      ;;
     *) die "the github-release deployment of $TAG is not approved yet (its newest status is ${state:-unknown}) — no GitHub release was created; approve the release job on $TAG, then rerun this script" ;;
   esac
 }
@@ -1821,7 +1830,7 @@ github_release_gate() {
 # the tag is not released from here.
 release_from_artifacts() {
   local run_id=$1 a missing=""
-  github_release_gate
+  github_release_gate "$run_id"
   rm -rf dist/release dist/release-art
   mkdir -p dist/release
   # Only the artifacts the release job ships, each in its own folder: the

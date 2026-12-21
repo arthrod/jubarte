@@ -2935,7 +2935,7 @@ class FallbackReviewerGate(unittest.TestCase):
         # id instead of reading [0]. Here the newest status (a rejection on
         # a rerun) sorts last.
         r, created = self.run_fallback(
-            DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]', DEPLOY_STATUSES='[{"id":1,"state":"success"},{"id":2,"state":"failure"}]'
+            DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]', DEPLOY_STATUSES='[{"id":1,"state":"success"},{"id":2,"state":"failure","description":"Deployment was rejected"}]'
         )
         self.assertNotEqual(r.returncode, 0, r.stderr)
         self.assertIn("rejected", r.stderr)
@@ -2972,6 +2972,32 @@ class FallbackReviewerGate(unittest.TestCase):
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(created.exists())
+
+    def test_an_approved_job_that_failed_is_not_read_as_a_rejection(self) -> None:
+        # Kilo review comment 5000192184: a release job the reviewer
+        # approved but that failed before gh release create lands in
+        # `failure` too — GitHub writes what happened into the status
+        # description. The message must send the operator to the failed
+        # run's log, not to chase an approval that already exists.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"failure","description":"Deploy job exited 1"}]',
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("rejected", r.stderr)
+        self.assertIn("approved but", r.stderr)
+        self.assertIn("--log-failed", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_the_rejection_is_read_from_the_status_description(self) -> None:
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"failure","description":"Deployment was rejected by the deployment protection rules"}]',
+        )
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rejected", r.stderr)
+        self.assertIn("no GitHub release was created", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
 
     def test_a_rejected_deployment_is_never_released_from_here(self) -> None:
         r, created = self.run_fallback(DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]', DEPLOY_STATUSES='[{"state":"failure","description":"Deployment was rejected"}]')
