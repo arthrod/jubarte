@@ -756,6 +756,41 @@ esac
         r2 = self.run_fn(f'{self.env}; check_signing; echo "fails=$FAILS"')
         self.assertIn("fails=0", r2.stdout, r2.stdout)
 
+    def test_a_failed_signing_reviewer_read_stops_setup_signing_before_the_put(self) -> None:
+        # Kilo review comment 5000192220: the mirror guard — any reviewer
+        # read failure but a 404 stops instead of putting the maintainer
+        # over reviewers it never saw — was exercised only for the
+        # github-release read. A 503 on the signing read must stop before
+        # the signing environment's PUT and its secret.
+        key = self.tmp / "secure" / "release.key"
+        write_exe(
+            self.bin / "zipsign",
+            """echo "zipsign $*" >> "$CALLS"
+[ "$1" = gen-key ] || exit 9
+printf 'PRIVATE' > "$2"
+printf '\\001\\002\\003\\004\\005\\006\\007\\010\\011\\012\\013\\014\\015\\016\\017\\020\\021\\022\\023\\024\\025\\026\\027\\030\\031\\032\\033\\034\\035\\036\\037\\040' > "$3"
+""",
+        )
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo "HTTP 503: Service Unavailable"; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn(f'{self.env}; JUBARTE_SIGNING_KEY="{key}" setup_signing 0.21.0')
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("signing", r.stderr)
+        log = "\n".join(self.calls())
+        self.assertNotIn("gh api -X PUT repos/jandira-tech/jubarte/environments/signing", log)
+        self.assertNotIn("gh secret set", log)
+
 
 class ReleaseCall(Base):
     def setUp(self) -> None:
