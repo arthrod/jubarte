@@ -2758,11 +2758,19 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
     printf '%s' "${DEPLOYMENTS:-[]}" | jq -rc "$q" ;;
   "api repos/jandira-tech/jubarte/deployments/"*"/statuses")
     # The deployment's statuses, as $DEPLOY_STATUSES — again raw and in no
-    # order worth trusting; the gate picks the newest status by id.
+    # order worth trusting; the gate picks the newest status by id. From
+    # the second read on, $DEPLOY_STATUSES_2 answers instead (the gate is
+    # meant to be read twice; $STATUS_READS counts the reads).
+    # $DEPLOY_FAIL=1 makes the read fail, as a transient gh error would.
     [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
     q=""
     while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
-    printf '%s' "${DEPLOY_STATUSES:-[]}" | jq -rc "$q" ;;
+    reads=0
+    [ ! -f "${STATUS_READS:-}" ] || reads=$(cat "$STATUS_READS")
+    printf '%s\n' "$((reads + 1))" > "${STATUS_READS:-/dev/null}"
+    payload=${DEPLOY_STATUSES:-[]}
+    if [ -n "${DEPLOY_STATUSES_2:-}" ] && [ "$reads" -ge 1 ]; then payload=$DEPLOY_STATUSES_2; fi
+    printf '%s' "$payload" | jq -rc "$q" ;;
   "release create")
     printf '%s\n' "$@" > "${CREATE_OUT:-/dev/null}"
     while [ $# -gt 0 ]; do
@@ -3023,6 +3031,25 @@ class FallbackReviewerGate(unittest.TestCase):
         r, created = self.run_fallback()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(created.exists())
+
+    def test_the_gate_is_read_again_right_before_the_release(self) -> None:
+        # Kilo review comment 5000192202: the gate ran once, minutes before
+        # gh release create; a reviewer's answer that changes while the
+        # artifacts download must still stop the release.
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-gate-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        r = run_fallback(
+            tmp,
+            DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success"}]',
+            DEPLOY_STATUSES_2='[{"id":8,"state":"failure","description":"Deployment was rejected"}]',
+            STATUS_READS=str(tmp / "status-reads"),
+        )
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rejected", r.stderr)
+        self.assertFalse((tmp / "created.txt").exists(), "gh release create ran")
+        # the second read is what stopped it: the gate ran twice
+        self.assertEqual((tmp / "status-reads").read_text().strip(), "2")
 
     def test_a_failed_deployment_read_stops_the_fallback(self) -> None:
         # A failed gh must stop the run, not pass as "no deployment".

@@ -1825,9 +1825,12 @@ github_release_gate() {
 # binary fails its release job is skipped (v0.10.1: the Windows runner could
 # not check out long fixture paths), and the wheels exist only as workflow
 # artifacts: the release is then created here from that run's artifacts,
-# with a note naming the binaries it lacks. The gate above keeps the
-# reviewer's answer: a rejected or undecided github-release deployment of
-# the tag is not released from here.
+# with a note naming the binaries it lacks. The gate keeps the reviewer's
+# answer, and is read twice: before the download (so an obviously rejected
+# run stops before minutes of fetching) and again right before the release
+# itself — an answer can change while the artifacts come over. A rejected
+# or undecided github-release deployment of the tag is not released from
+# here.
 release_from_artifacts() {
   local run_id=$1 a missing=""
   github_release_gate "$run_id"
@@ -1877,6 +1880,9 @@ release_from_artifacts() {
       '\n**Full Changelog**: https://github.com/jandira-tech/jubarte/compare/%s...%s\n' \
       "$PREV_TAG" "$TAG"
   } > dist/release-notes.md
+  # The answer the early gate read is minutes old by now; read it once
+  # more with nothing between it and the release itself.
+  github_release_gate "$run_id"
   gh release create "$TAG" --title "jubarte $TAG" --notes-file dist/release-notes.md -R jandira-tech/jubarte dist/release/*
   step "GitHub release $TAG created from run $run_id${missing:+ — missing:$missing}"
 }
