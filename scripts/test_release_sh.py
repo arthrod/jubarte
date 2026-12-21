@@ -3572,7 +3572,10 @@ class Step0GithubReads(unittest.TestCase):
     def test_a_read_that_matches_passes(self) -> None:
         r = self.run_read('["required_reviewers"]\n')
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("MATCH", r.stdout)
+        # The whole line, not a substring: "MATCH" is inside "NOMATCH", and
+        # a regression that answers nonmatch for everything must fail here
+        # (CodeRabbit review comment 5002533256).
+        self.assertEqual(r.stdout.splitlines(), ["MATCH"])
 
     def test_the_v_tag_policy_answer_matches_as_a_whole_line(self) -> None:
         d = Path(tempfile.mkdtemp(prefix="step0read-"))
@@ -3595,7 +3598,7 @@ class Step0GithubReads(unittest.TestCase):
                                         FIXTURE=str(d / "answer"), RC="0"),
                                capture_output=True, text=True, timeout=30)
             self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertIn(want, r.stdout, answer)
+            self.assertEqual(r.stdout.splitlines(), [want], answer)
 
     def test_step_0_reads_the_github_release_and_signing_settings_through_it(self) -> None:
         s0 = step(0)
