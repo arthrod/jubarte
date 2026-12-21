@@ -1793,8 +1793,13 @@ github_release_gate() {
   local sha id state
   sha=$(git rev-parse "$TAG^{commit}") \
     || die "cannot resolve $TAG to a commit (git rev-parse) — no GitHub release was created; fix the checkout and rerun this script"
+  # ?sha= matches the commit, and two v* tags can share one (this script
+  # re-creates a misshapen tag on the same commit and reruns), so the
+  # deployment's ref must name this tag: another tag's reviewer decision
+  # does not answer for it. The newest of the rest decides (ids are
+  # monotonic); none left means the release job never started.
   id=$(gh api "repos/jandira-tech/jubarte/deployments?sha=$sha&environment=github-release" \
-    --jq 'max_by(.id).id // empty' </dev/null 2>/dev/null) \
+    --jq "[.[] | select(.ref == \"refs/tags/$TAG\")] | max_by(.id).id // empty" </dev/null 2>/dev/null) \
     || die "cannot read the github-release deployments of $TAG's commit (gh api deployments?sha=$sha) — no GitHub release was created; a rejected reviewer approval must not pass as none"
   [[ -n "$id" ]] || return 0
   state=$(gh api "repos/jandira-tech/jubarte/deployments/$id/statuses" \

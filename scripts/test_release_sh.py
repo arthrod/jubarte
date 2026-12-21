@@ -2935,7 +2935,7 @@ class FallbackReviewerGate(unittest.TestCase):
         # id instead of reading [0]. Here the newest status (a rejection on
         # a rerun) sorts last.
         r, created = self.run_fallback(
-            DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"success"},{"state":"failure"}]'
+            DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]', DEPLOY_STATUSES='[{"id":1,"state":"success"},{"id":2,"state":"failure"}]'
         )
         self.assertNotEqual(r.returncode, 0, r.stderr)
         self.assertIn("rejected", r.stderr)
@@ -2946,26 +2946,48 @@ class FallbackReviewerGate(unittest.TestCase):
         # deployment beside the newer one; the decision that counts is the
         # newest deployment's, not the first in the payload.
         r, created = self.run_fallback(
-            DEPLOYMENTS='[{"id":7},{"id":9}]', DEPLOY_STATUSES='[{"state":"failure"},{"state":"success"}]'
+            DEPLOYMENTS='[{"id":7,"ref":"refs/tags/v9.9.9"},{"id":9,"ref":"refs/tags/v9.9.9"}]', DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success"}]'
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_another_tags_deployment_on_the_same_commit_does_not_decide(self) -> None:
+        # Kilo review comment 5000192139: the gate's ?sha= filter matches
+        # the commit, and two v* tags can share one commit — the script's
+        # own flows re-create a misshapen tag on the same commit and rerun.
+        # An old tag's deployment must not answer for this one, so the gate
+        # reads each deployment's ref and takes this tag's alone; anything
+        # else falls through to the no-deployment release.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.8"}]',
+            DEPLOY_STATUSES='[{"state":"failure","description":"Deployment was rejected"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_this_tags_deployment_on_the_same_commit_decides(self) -> None:
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":7,"ref":"refs/tags/v9.9.8"},{"id":9,"ref":"refs/tags/v9.9.9"}]',
+            DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success"}]',
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(created.exists())
 
     def test_a_rejected_deployment_is_never_released_from_here(self) -> None:
-        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"failure"}]')
+        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]', DEPLOY_STATUSES='[{"state":"failure","description":"Deployment was rejected"}]')
         self.assertNotEqual(r.returncode, 0, r.stderr)
         self.assertIn("rejected", r.stderr)
         self.assertIn("no GitHub release was created", r.stderr)
         self.assertFalse(created.exists(), "gh release create ran")
 
     def test_an_undecided_deployment_is_never_released_from_here(self) -> None:
-        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"pending"}]')
+        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]', DEPLOY_STATUSES='[{"state":"pending"}]')
         self.assertNotEqual(r.returncode, 0, r.stderr)
         self.assertIn("not approved yet", r.stderr)
         self.assertFalse(created.exists(), "gh release create ran")
 
     def test_an_approved_deployment_releases(self) -> None:
-        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"success"}]')
+        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]', DEPLOY_STATUSES='[{"state":"success"}]')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(created.exists())
 
