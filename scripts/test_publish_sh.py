@@ -298,6 +298,7 @@ class GithubSettings(Base):
         github_env: str = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}',
         envs: str = '{"environments":[{"name":"release"},{"name":"github-release"}]}',
         github_env_rc: str = "0",
+        envs_rc: str = "0",
     ) -> None:
         """Stubs the environments list and the release, github-release and
         signing environments (the raw payloads, which each -q/--jq
@@ -313,11 +314,18 @@ case "$*" in
   "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{signing_policies}' | jq -rc "${{@: -1}}" ;;
   "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
   "api repos/jandira-tech/jubarte/environments/github-release --jq"*)
-    if [ '{github_env_rc}' = 0 ]; then printf '%s' '{github_env}' | jq -rc "${{@: -1}}"
-    else echo 'gh: service unavailable (HTTP 503)' >&2; exit 1; fi ;;
+    case '{github_env_rc}' in
+      0) printf '%s' '{github_env}' | jq -rc "${{@: -1}}" ;;
+      # real gh on a missing environment: the JSON body on stdout, its
+      # own miss on stderr, exit 1 (env_reviewers answers 2 for it)
+      404) echo '{{"message":"Not Found","status":"404"}}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
+      *) echo 'gh: service unavailable (HTTP 503)' >&2; exit 1 ;;
+    esac ;;
   "api repos/jandira-tech/jubarte/environments/release --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
   "api repos/jandira-tech/jubarte/environments/signing --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
-  "api repos/jandira-tech/jubarte/environments"*) printf '%s' '{envs}' | jq -rc "${{@: -1}}" ;;
+  "api repos/jandira-tech/jubarte/environments"*)
+    if [ '{envs_rc}' = 0 ]; then printf '%s' '{envs}' | jq -rc "${{@: -1}}"
+    else echo 'gh: service unavailable (HTTP 503)' >&2; exit 1; fi ;;
   "api user --jq .id") echo 42 ;;
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo '{rulesets}' ;;
   "api repos/jandira-tech/jubarte/rulesets"*) [ -z '{rulesets}' ] || echo 11 ;;
@@ -377,6 +385,30 @@ esac
         self.assertIn("cannot read the reviewers of environment 'github-release'", r.stdout)
         self.assertNotIn("has no required reviewer", r.stdout)
         self.assertNotIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_an_environment_that_vanished_between_the_reads_is_the_missing_one(self) -> None:
+        # Kilo review 5005148267: env_reviewers answers 2 for gh's own 404,
+        # and that arm named the missing environment with its setup remedy —
+        # unpinned until now, every 404 stub driving setup_github instead.
+        self.gh(self.SET, github_env_rc="404")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("has no 'github-release' environment", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertNotIn("cannot read", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
+    def test_an_unreadable_environments_list_is_not_a_missing_environment(self) -> None:
+        # CodeRabbit review 5005118192: the list read hid its status, so a
+        # 503 read as "no such environment" with a --setup-github remedy.
+        # Unknown is unknown: one FAIL saying so, no setup advice, and none
+        # of the three existence verdicts on a list this run never read.
+        self.gh(self.SET, envs_rc="1")
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("cannot read the environments of jandira-tech/jubarte", r.stdout)
+        self.assertNotIn("--setup-github", r.stdout)
+        self.assertNotIn("has no '", r.stdout)
+        self.assertNotIn("environment 'release' exists", r.stdout)
         self.assertIn("fails=1", r.stdout)
 
     def test_github_release_from_any_ref_fails(self) -> None:

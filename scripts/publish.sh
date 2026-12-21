@@ -329,14 +329,24 @@ check_pypi() {
 }
 
 check_github_settings() {
-  local envs reviewers vars v missing="" status=0
-  envs=$(gh api "repos/$UPSTREAM/environments" -q '.environments[].name' 2>/dev/null || true)
-  if printf '%s\n' "$envs" | grep -x release >/dev/null; then
+  local envs reviewers vars v missing="" status=0 envs_read=0 answer
+  # The list is read with its status: a failed read is not "no such
+  # environment", whose remedies recreate and reconfigure what this run
+  # never read. Unknown is said once, and the three existence verdicts
+  # wait for a list that came back.
+  envs=$(gh api "repos/$UPSTREAM/environments" -q '.environments[].name' 2>/dev/null) || {
+    envs=""
+    envs_read=1
+    fail github "cannot read the environments of $UPSTREAM (gh api repos/$UPSTREAM/environments) — which exist is unknown; check gh and rerun --check"
+  }
+  if [[ "$envs_read" = 1 ]]; then :
+  elif printf '%s\n' "$envs" | grep -x release >/dev/null; then
     ok github "environment 'release' exists (the trusted publishers name it)"
   else
     fail github "$UPSTREAM has no 'release' environment → create it (Settings → Environments)"
   fi
-  if printf '%s\n' "$envs" | grep -x github-release >/dev/null; then
+  if [[ "$envs_read" = 1 ]]; then :
+  elif printf '%s\n' "$envs" | grep -x github-release >/dev/null; then
     # env_reviewers' three answers stay three: a read that failed is not
     # "no required reviewer" (whose remedy, --setup-github, rewrites the
     # reviewers over a setting this run never saw), and a confirmed miss is
@@ -354,7 +364,7 @@ check_github_settings() {
   else
     fail github "$UPSTREAM has no 'github-release' environment → scripts/publish.sh --setup-github"
   fi
-  if ls "$SIGNING_KEYS"/*.pub >/dev/null 2>&1 && ! printf '%s\n' "$envs" | grep -x signing >/dev/null; then
+  if [[ "$envs_read" = 0 ]] && ls "$SIGNING_KEYS"/*.pub >/dev/null 2>&1 && ! printf '%s\n' "$envs" | grep -x signing >/dev/null; then
     fail signing "keys/ holds a public key but $UPSTREAM has no 'signing' environment → docs/SELF_UPDATE.md, Signed releases"
   fi
   # #332: only a maintainer may push a v* tag, and only a v* tag may deploy
@@ -616,7 +626,7 @@ kept_reviewers() {
 # the current maintainer as reviewer when it has none; every other existing
 # reviewer is preserved. Rerunning changes nothing.
 setup_github() {
-  local v reviewers me="" type name id has_v_tag
+  local v reviewers me="" type name id has_v_tag policies
   if v_tag_ruleset >/dev/null; then
     step "an active tag ruleset already covers refs/tags/v*"
   else
