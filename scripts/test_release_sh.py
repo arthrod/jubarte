@@ -39,9 +39,18 @@ SUMMARIES = [
 
 # The first lines of every gh stub: an engine call names its repository
 # (#1747), so a stray GH_REPO in the releaser's shell cannot redirect it.
-GH_BOUND = """case " $* " in
-  *" -R jandira-tech/jubarte "*) ;;
-  *) echo "gh not bound to jandira-tech/jubarte: $*" >&2; exit 8 ;;
+# `gh api` has no -R (gh 2.106 refuses it): its endpoint path binds it.
+GH_BOUND = """case "$1" in
+  api)
+    case " $2 " in
+      *" repos/jandira-tech/jubarte/"*|*" repos/jandira-tech/jubarte "*) ;;
+      *) echo "gh api not bound to jandira-tech/jubarte: $*" >&2; exit 8 ;;
+    esac ;;
+  *)
+    case " $* " in
+      *" -R jandira-tech/jubarte "*) ;;
+      *) echo "gh not bound to jandira-tech/jubarte: $*" >&2; exit 8 ;;
+    esac ;;
 esac
 """
 
@@ -2917,6 +2926,19 @@ class FallbackReviewerGate(unittest.TestCase):
                                     CREATE_OUT=str(created), **env),
                            capture_output=True, text=True, timeout=60)
         return r, created
+
+    def test_gh_api_is_never_given_a_flag_it_does_not_have(self) -> None:
+        # gh api takes an endpoint and --jq/--input/...; it has no -R/--repo
+        # (gh 2.106: "unknown shorthand flag: 'R'"). The stub above reads the
+        # endpoint alone, so it would answer a call real gh refuses — and the
+        # gate would stop every run on "cannot read". Every gh api call in
+        # both scripts, with its continued lines joined, must stay flag-safe.
+        for name in ("release.sh", "publish.sh"):
+            src = (HERE / name).read_text().replace("\\\n", " ")
+            for m in re.finditer(r"gh api (?:(?!\n)[^|;])*", src):
+                call = m.group(0)
+                self.assertNotRegex(call, r"(?:^|\s)-R(?:\s|$)", f"{name}: gh api has no -R: {call.strip()[:90]}")
+                self.assertNotIn("--repo", call, f"{name}: gh api has no --repo: {call.strip()[:90]}")
 
     def test_a_rejected_deployment_is_never_released_from_here(self) -> None:
         r, created = self.run_fallback(DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"failure"}]')

@@ -1794,11 +1794,11 @@ github_release_gate() {
   sha=$(git rev-parse "$TAG^{commit}") \
     || die "cannot resolve $TAG to a commit (git rev-parse) — no GitHub release was created; fix the checkout and rerun this script"
   id=$(gh api "repos/jandira-tech/jubarte/deployments?sha=$sha&environment=github-release" \
-    --jq '.[0].id // empty' -R jandira-tech/jubarte </dev/null 2>/dev/null) \
+    --jq '.[0].id // empty' </dev/null 2>/dev/null) \
     || die "cannot read the github-release deployments of $TAG's commit (gh api deployments?sha=$sha) — no GitHub release was created; a rejected reviewer approval must not pass as none"
   [[ -n "$id" ]] || return 0
   state=$(gh api "repos/jandira-tech/jubarte/deployments/$id/statuses" \
-    --jq '.[0].state' -R jandira-tech/jubarte </dev/null 2>/dev/null) \
+    --jq '.[0].state' </dev/null 2>/dev/null) \
     || die "cannot read the github-release deployment $id's statuses (gh api deployments/$id/statuses) — no GitHub release was created; a rejected reviewer approval must not pass as undecided"
   case "$state" in
     success) ;;
