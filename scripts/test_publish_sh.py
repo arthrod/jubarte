@@ -830,7 +830,13 @@ esac
         # read failure but a 404 stops instead of putting the maintainer
         # over reviewers it never saw — was exercised only for the
         # github-release read. A 503 on the signing read must stop before
-        # the signing environment's PUT and its secret.
+        # the signing environment's PUT and its secret. CodeRabbit comments
+        # 5002480463/5002533247: setup_signing calls setup_github first,
+        # whose own kept_reviewers read would die on a stub that fails
+        # every signing read — so only the read setup_signing's guard makes
+        # fails here: the first signing read (setup_github's) answers an
+        # empty reviewer list through the real jq filter, the second (the
+        # guard's own) is the 503.
         key = self.tmp / "secure" / "release.key"
         write_exe(
             self.bin / "zipsign",
@@ -846,7 +852,12 @@ printf '\\001\\002\\003\\004\\005\\006\\007\\010\\011\\012\\013\\014\\015\\016\\
 case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
-  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo "HTTP 503: Service Unavailable"; exit 1 ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*)
+    if [ "$(grep -c 'environments/signing --jq' "$CALLS")" -le 1 ]; then
+      printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}"
+    else
+      echo "HTTP 503: Service Unavailable"; exit 1
+    fi ;;
   "api user --jq .id") echo 42 ;;
   *"--jq"*) echo '[]' ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
@@ -855,9 +866,14 @@ esac
         )
         r = self.run_fn(f'{self.env}; JUBARTE_SIGNING_KEY="{key}" setup_signing 0.21.0')
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn("signing", r.stderr)
+        # The die is setup_signing's own guard's (kept_reviewers' rerun).
+        self.assertIn("--setup-signing", r.stderr)
         log = "\n".join(self.calls())
-        self.assertNotIn("gh api -X PUT repos/jandira-tech/jubarte/environments/signing", log)
+        # Both signing reads happened: setup_github's, then the guard's.
+        self.assertEqual(log.count("gh api repos/jandira-tech/jubarte/environments/signing --jq"), 2)
+        # Only setup_github's PUT ran (it writes the signing environment
+        # before setup_signing reaches its guard); the secret never does.
+        self.assertEqual(log.count("gh api -X PUT repos/jandira-tech/jubarte/environments/signing"), 1)
         self.assertNotIn("gh secret set", log)
 
 
