@@ -620,11 +620,24 @@ JSON
     # The PUT leaves the policies the environment already had, and one that
     # is not `tag v*` (a branch, another glob) is what --check and the
     # release's preflight refuse: remove every policy but that rule. The
-    # list is read once and sorted by id, and the rule is posted only when
-    # it is not among them — the API allows a second `tag v*` (the former
-    # unconditional POST left some environments holding two, which the
-    # exact-match checks reject), so every copy but the lowest id goes too.
+    # list is read once — read with its status (kept_reviewers' guard): a
+    # failed read must not look like an empty list and post `tag v*` over
+    # policies it never saw; a 404 is a confirmed empty — and the rule is
+    # posted only when it is not among them — the API allows a second
+    # `tag v*` (the former unconditional POST left some environments
+    # holding two, which the exact-match checks reject), so every copy but
+    # the lowest id goes too.
     has_v_tag=0
+    policies=$(gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
+        --jq '.branch_policies | sort_by(.id // 0)[] | [(.type // ""), (.name // ""), (.id // "")] | @tsv' 2>&1) || {
+      case "$policies" in
+        *"HTTP 404)"*) policies="" ;;
+        *)
+          printf '%s\n' "$policies" >&2
+          die "cannot read the deployment policies of environment '$v' (gh api repos/$UPSTREAM/environments/$v/deployment-branch-policies) — it is left unchanged; check gh and rerun scripts/publish.sh --setup-github"
+          ;;
+      esac
+    }
     while IFS=$'\t' read -r type name id; do
       if [[ "$type $name" = "tag v*" ]]; then
         if [[ "$has_v_tag" = 1 ]]; then
@@ -635,8 +648,7 @@ JSON
       fi
       [[ -n "$id" ]] || continue
       gh api -X DELETE "repos/$UPSTREAM/environments/$v/deployment-branch-policies/$id" >/dev/null 2>&1 || true
-    done < <(gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
-        --jq '.branch_policies | sort_by(.id // 0)[] | [(.type // ""), (.name // ""), (.id // "")] | @tsv' 2>/dev/null || true)
+    done <<<"$policies"
     if [[ "$has_v_tag" = 0 ]]; then
       gh api -X POST "repos/$UPSTREAM/environments/$v/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null 2>&1 || true
     fi

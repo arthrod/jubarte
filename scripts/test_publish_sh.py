@@ -571,6 +571,34 @@ esac
             "gh api -X POST repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies", log
         )
 
+    def test_a_failed_policy_read_stops_the_setup_before_the_post(self) -> None:
+        # CodeRabbit comments 5002480443/5002664769: the policy list was read
+        # in a process substitution whose failure was invisible, so a 503
+        # (an expired token, a jq error) looked like an empty list and the
+        # setup POSTed `tag v*` over policies it never saw. A failed read
+        # must stop with the environment left as it is — no POST, no DELETE.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/"*"deployment-branch-policies"*) echo "HTTP 503: Service Unavailable"; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cannot read", r.stderr)
+        self.assertIn("environment 'release'", r.stderr)
+        self.assertIn("deployment-branch-policies", r.stderr)
+        log = "\n".join(self.calls())
+        self.assertNotIn("POST repos/jandira-tech/jubarte/environments/release/deployment-branch-policies", log)
+        self.assertNotIn("-X DELETE", log)
+
     def test_setup_github_posts_the_v_tag_policy_when_it_is_missing(self) -> None:
         write_exe(
             self.bin / "gh",
