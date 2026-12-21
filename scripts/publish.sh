@@ -338,7 +338,7 @@ check_github_settings() {
   fi
   if printf '%s\n' "$envs" | grep -x github-release >/dev/null; then
     reviewers=$(env_reviewers github-release) || reviewers='[]'
-    if [ "$reviewers" != "[]" ]; then
+    if [[ "$reviewers" != "[]" ]]; then
       ok github "environment 'github-release' has a required reviewer"
     else
       fail github "environment 'github-release' has no required reviewer → scripts/publish.sh --setup-github"
@@ -598,8 +598,8 @@ JSON
       2) reviewers='[]' ;;
       *) die "cannot read the reviewers of environment '$v' (gh's error above) — it is left unchanged; check gh and rerun scripts/publish.sh --setup-github" ;;
     esac
-    if [ "$v" = github-release ] && [ "$reviewers" = "[]" ]; then
-      [ -n "$me" ] || me=$(gh api user --jq .id)
+    if [[ "$v" = github-release && "$reviewers" = "[]" ]]; then
+      [[ -n "$me" ]] || me=$(gh api user --jq .id)
       reviewers="[{\"type\":\"User\",\"id\":$me}]"
     fi
     gh api -X PUT "repos/$UPSTREAM/environments/$v" --input - >/dev/null <<JSON
@@ -613,7 +613,7 @@ JSON
       gh api -X DELETE "repos/$UPSTREAM/environments/$v/deployment-branch-policies/$id" >/dev/null 2>&1 || true
     done
     gh api -X POST "repos/$UPSTREAM/environments/$v/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null 2>&1 || true
-    if [ "$v" = github-release ]; then
+    if [[ "$v" = github-release ]]; then
       step "environment '$v': required reviewer, v* tags only"
     else
       step "environment '$v': v* tags only"
