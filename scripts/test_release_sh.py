@@ -3093,6 +3093,24 @@ class FallbackReviewerGate(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(created.exists())
 
+    def test_a_success_path_leaves_no_cp_error_in_the_stderr_the_assertions_read(self) -> None:
+        # Kilo review comment 5000192230: this harness passed CREATE_OUT but
+        # no NOTES_OUT, so the stub's `release create` ran `cp "$2" ""` and
+        # printed an error into the stderr that the failure assertions read
+        # as context. NOTES_OUT now rides in with the shared harness; the
+        # notes land in it, and nothing is printed.
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-gate-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        r = run_fallback(
+            tmp,
+            DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("cp:", r.stderr)
+        self.assertNotIn("cannot create", r.stderr)
+        self.assertIn("the summary", (tmp / "notes.md").read_text())
+
     def test_the_gate_is_read_again_right_before_the_release(self) -> None:
         # Kilo review comment 5000192202: the gate ran once, minutes before
         # gh release create; a reviewer's answer that changes while the
