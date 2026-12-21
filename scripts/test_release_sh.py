@@ -2787,6 +2787,38 @@ sys.exit(int(os.environ.get("SKILL_GATE", "0")))
 """
 
 
+def run_fallback(tmp: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """The harness the fallback test classes share (Kilo review comment
+    5000178988): a throwaway checkout with the gh stub first on PATH, the
+    artifact and skill-gate checkers beside it, a CHANGELOG, and the
+    annotated tag v9.9.9 whose commit github_release_gate resolves — then
+    `release_from_artifacts 42` with `env` in the run's environment.
+    $NOTES_OUT, $CREATE_OUT and $SKILL_SEEN point into `tmp`, so a test
+    reads from there what the stubs wrote."""
+    (tmp / "bin").mkdir()
+    (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
+    (tmp / "bin" / "gh").chmod(0o755)
+    (tmp / "scripts").mkdir()
+    shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
+    (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
+    (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
+    # the tag's commit is what the github_release_gate resolves
+    git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
+    subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
+    script = (
+        "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
+        'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
+        f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
+    )
+    return subprocess.run(["bash", "-c", script], cwd=tmp,
+                          env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
+                                   NOTES_OUT=str(tmp / "notes.md"), CREATE_OUT=str(tmp / "created.txt"),
+                                   SKILL_SEEN=str(tmp / "seen.txt"), **env),
+                          capture_output=True, text=True, timeout=60)
+
+
 class FallbackSkillGate(unittest.TestCase):
     """Review of #294 (CodeRabbit): a release made from run artifacts passes
     the skill gate the release job's `needs` applies, before it is public,
@@ -2795,29 +2827,8 @@ class FallbackSkillGate(unittest.TestCase):
     def run_fallback(self, gate: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
         tmp = Path(tempfile.mkdtemp(prefix="fallback-skill-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "bin").mkdir()
-        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
-        (tmp / "bin" / "gh").chmod(0o755)
-        (tmp / "scripts").mkdir()
-        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
-        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
-        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
-        # the tag's commit is what the github-release gate resolves
-        git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
-        subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
-        notes, seen = tmp / "notes.md", tmp / "seen.txt"
-        script = (
-            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
-            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
-        )
-        r = subprocess.run(["bash", "-c", script], cwd=tmp,
-                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
-                                    NOTES_OUT=str(notes), SKILL_SEEN=str(seen), SKILL_GATE=gate),
-                           capture_output=True, text=True, timeout=60)
-        return r, notes, seen
+        r = run_fallback(tmp, SKILL_GATE=gate)
+        return r, tmp / "notes.md", tmp / "seen.txt"
 
     def test_a_refused_skill_set_never_becomes_a_public_release(self) -> None:
         r, notes, _ = self.run_fallback("1")
@@ -2844,29 +2855,8 @@ class FallbackSignedArchives(unittest.TestCase):
     def run_fallback(self, **env: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
         tmp = Path(tempfile.mkdtemp(prefix="fallback-signed-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "bin").mkdir()
-        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
-        (tmp / "bin" / "gh").chmod(0o755)
-        (tmp / "scripts").mkdir()
-        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
-        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
-        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
-        # the tag's commit is what the github-release gate resolves
-        git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
-        subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
-        notes, created = tmp / "notes.md", tmp / "created.txt"
-        script = (
-            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
-            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
-        )
-        r = subprocess.run(["bash", "-c", script], cwd=tmp,
-                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
-                                    NOTES_OUT=str(notes), CREATE_OUT=str(created), **env),
-                           capture_output=True, text=True, timeout=60)
-        return r, tmp, created
+        r = run_fallback(tmp, **env)
+        return r, tmp, tmp / "created.txt"
 
     def test_the_fallback_ships_the_signed_archives_and_not_the_signing_tool(self) -> None:
         r, tmp, created = self.run_fallback()
@@ -2894,30 +2884,9 @@ class FallbackProvenance(unittest.TestCase):
     def test_the_fallback_notes_disclose_no_attestation(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="fallback-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "bin").mkdir()
-        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
-        (tmp / "bin" / "gh").chmod(0o755)
-        (tmp / "scripts").mkdir()
-        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
-        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
-        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
-        # the tag's commit is what the github-release gate resolves
-        git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
-        subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
-        notes = tmp / "notes.md"
-        script = (
-            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
-            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
-        )
-        r = subprocess.run(["bash", "-c", script], cwd=tmp,
-                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
-                                    NOTES_OUT=str(notes)),
-                           capture_output=True, text=True, timeout=60)
+        r = run_fallback(tmp)
         self.assertEqual(r.returncode, 0, r.stderr)
-        text = notes.read_text()
+        text = (tmp / "notes.md").read_text()
         self.assertTrue(text.startswith("the summary"), text)
         # #1768: the release job may have attested these bytes before it
         # died, so the note says only what is known
@@ -2944,28 +2913,8 @@ class FallbackReviewerGate(unittest.TestCase):
     def run_fallback(self, **env: str) -> tuple[subprocess.CompletedProcess, Path]:
         tmp = Path(tempfile.mkdtemp(prefix="fallback-gate-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "bin").mkdir()
-        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
-        (tmp / "bin" / "gh").chmod(0o755)
-        (tmp / "scripts").mkdir()
-        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
-        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
-        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
-        git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
-        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
-        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
-        subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
-        created = tmp / "created.txt"
-        script = (
-            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
-            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
-        )
-        r = subprocess.run(["bash", "-c", script], cwd=tmp,
-                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
-                                    CREATE_OUT=str(created), **env),
-                           capture_output=True, text=True, timeout=60)
-        return r, created
+        r = run_fallback(tmp, **env)
+        return r, tmp / "created.txt"
 
     def test_gh_api_is_never_given_a_flag_it_does_not_have(self) -> None:
         # gh api takes an endpoint and --jq/--input/...; it has no -R/--repo
