@@ -557,15 +557,16 @@ v_tag_ruleset() {
 }
 
 # The required reviewers of environment $1 as [{type, id}]. A read that
-# confirms the environment is missing (404 — gh prints its error body on
-# stdout) fails with 2; any other failure fails with 1 and shows gh's error,
-# so a caller about to PUT reviewers can stop instead of writing defaults
-# over ones it never saw.
+# confirms the environment is missing fails with 2 — gh's own miss, the
+# `Not Found (HTTP 404)` it prints on stderr (its JSON body rides on
+# stdout, and "404" alone proves nothing); any other failure fails with 1
+# and shows gh's error, so a caller about to PUT reviewers can stop instead
+# of writing defaults over ones it never saw.
 env_reviewers() {
   local body
   body=$(gh api "repos/$UPSTREAM/environments/$1" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]' 2>&1) || {
     printf '%s\n' "$body" >&2
-    case "$body" in *404*|*"Not Found"*) return 2 ;; *) return 1 ;; esac
+    case "$body" in *"HTTP 404)"*) return 2 ;; *) return 1 ;; esac
   }
   printf '%s\n' "$body"
 }

@@ -413,7 +413,7 @@ esac
             """echo "gh $*" >> "$CALLS"
 case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo "" ;;
-  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
+  "api repos/jandira-tech/jubarte/environments/signing --jq"*) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[]}' | jq -rc "${@: -1}" ;;
   "api user --jq .id") echo 42 ;;
   *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
@@ -514,6 +514,33 @@ esac
         self.assertIn("gh api -X PUT repos/jandira-tech/jubarte/environments/release --input -", log)
         self.assertNotIn("gh api -X PUT repos/jandira-tech/jubarte/environments/github-release", log)
 
+    def test_a_failure_quoting_404_is_not_read_as_a_missing_environment(self) -> None:
+        # Kilo review comment 5000178954: the miss was read out of any error
+        # text holding "404" or "Not Found", so a 503 whose body quotes a
+        # 404 URL read as a confirmed-missing environment and the setup put
+        # [] over reviewers it never saw. Only gh's own
+        # `Not Found (HTTP 404)` marks the environment as missing.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo 'gh: service unavailable — see https://docs.github.com/rest/404-not-found (HTTP 503)'; exit 1 ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) echo '[]' ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn('if env_reviewers github-release; then echo "status=0"; else echo "status=$?"; fi')
+        self.assertIn("status=1", r.stdout)
+        r = self.run_fn("setup_github")
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn(
+            "gh api -X PUT repos/jandira-tech/jubarte/environments/github-release", "\n".join(self.calls())
+        )
+
     def test_a_missing_github_release_environment_still_gets_a_reviewer(self) -> None:
         # A 404 is a confirmed absence: nothing to preserve, so the current
         # user still becomes the required reviewer (the behavior before the
@@ -524,7 +551,7 @@ esac
 case "$*" in
   "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
-  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '{"message":"Not Found","status":"404"}'; exit 1 ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) echo '{"message":"Not Found","status":"404"}'; echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;
   "api user --jq .id") echo 42 ;;
   *"--jq"*) echo '[]' ;;
   *) cat >> "$CALLS" 2>/dev/null || true ;;
