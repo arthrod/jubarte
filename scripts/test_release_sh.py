@@ -2774,9 +2774,10 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
     # the second read on, $DEPLOY_STATUSES_2 answers instead (the gate is
     # meant to be read twice; $STATUS_READS counts the reads).
     # $DEPLOY_FAIL=1 makes the read fail, as a transient gh error would.
-    # The id in the path must be the newest one in $DEPLOYMENTS — the
-    # deployment the gate says it judged.
-    want=$(printf '%s' "${DEPLOYMENTS:-[]}" | jq -r 'max_by(.id).id // empty')
+    # The id in the path must be the newest of this tag's deployments in
+    # $DEPLOYMENTS — the ref filter the gate itself applies (CodeRabbit
+    # review comment 5002664786), not the newest of the payload.
+    want=$(printf '%s' "${DEPLOYMENTS:-[]}" | jq -r '[.[] | select(.ref == "v9.9.9" or .ref == "refs/tags/v9.9.9")] | max_by(.id).id // empty')
     got=${2%/statuses}; got=${got##*/}
     [ "$got" = "$want" ] || { echo "unexpected gh $*" >&2; exit 9; }
     [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
@@ -2792,9 +2793,9 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
     # The deployment object itself: the gate reads where GitHub says the
     # deployment came from (a job-created deployment's
     # performed_via_github_app.slug is github-actions). The id in the path
-    # must be the newest one in $DEPLOYMENTS — the deployment the gate
-    # says it judged.
-    want=$(printf '%s' "${DEPLOYMENTS:-[]}" | jq -r 'max_by(.id).id // empty')
+    # must be the newest of this tag's deployments in $DEPLOYMENTS — the
+    # same ref filter, the same judged deployment.
+    want=$(printf '%s' "${DEPLOYMENTS:-[]}" | jq -r '[.[] | select(.ref == "v9.9.9" or .ref == "refs/tags/v9.9.9")] | max_by(.id).id // empty')
     got=${2##*/}
     [ "$got" = "$want" ] || { echo "unexpected gh $*" >&2; exit 9; }
     printf '%s' "${DEPLOYMENTS:-[]}" | jq -r --arg id "$got" '[.[] | select(.id == ($id | tonumber))][0].performed_via_github_app.slug // ""' ;;
@@ -3065,6 +3066,21 @@ class FallbackReviewerGate(unittest.TestCase):
     def test_this_tags_deployment_on_the_same_commit_decides(self) -> None:
         r, created = self.run_fallback(
             DEPLOYMENTS='[{"id":7,"ref":"v9.9.8"},{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_another_tags_higher_id_does_not_become_the_judged_deployment(self) -> None:
+        # CodeRabbit review comment 5002664786: the stub's expected id took
+        # the newest across all of $DEPLOYMENTS while the gate judges the
+        # newest of this tag's ref-filtered deployments — a fixture with
+        # the higher id on another tag, the natural companion to the test
+        # above, made the stub exit 9 on "unexpected gh" instead of testing
+        # the scenario. The stub's want applies the gate's ref filter, and
+        # the gate asks for deployment 7, not the payload's 9.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.8"},{"id":7,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
             DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
         )
         self.assertEqual(r.returncode, 0, r.stderr)
