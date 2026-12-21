@@ -1782,13 +1782,41 @@ say "11. PyPI"
 # =============================================================================
 check_now 11
 
+# The fallback runs on the operator's own gh session, past the reviewer gate
+# release.yml's release job answers in the github-release environment: before
+# it creates anything, the tag's commit must have no github-release
+# deployment (the release job never started — the case this fallback exists
+# for) or one whose reviewer approval succeeded. A failed read stops the run;
+# a rejection passing as "no deployment" would publish what a reviewer
+# declined.
+github_release_gate() {
+  local sha id state
+  sha=$(git rev-parse "$TAG^{commit}") \
+    || die "cannot resolve $TAG to a commit (git rev-parse) — no GitHub release was created; fix the checkout and rerun this script"
+  id=$(gh api "repos/jandira-tech/jubarte/deployments?sha=$sha&environment=github-release" \
+    --jq '.[0].id // empty' -R jandira-tech/jubarte </dev/null 2>/dev/null) \
+    || die "cannot read the github-release deployments of $TAG's commit (gh api deployments?sha=$sha) — no GitHub release was created; a rejected reviewer approval must not pass as none"
+  [[ -n "$id" ]] || return 0
+  state=$(gh api "repos/jandira-tech/jubarte/deployments/$id/statuses" \
+    --jq '.[0].state' -R jandira-tech/jubarte </dev/null 2>/dev/null) \
+    || die "cannot read the github-release deployment $id's statuses (gh api deployments/$id/statuses) — no GitHub release was created; a rejected reviewer approval must not pass as undecided"
+  case "$state" in
+    success) ;;
+    failure) die "the reviewer rejected the github-release deployment of $TAG and release.yml created no release — no GitHub release was created; approve or rerun the release job on $TAG, then rerun this script" ;;
+    *) die "the github-release deployment of $TAG is not approved yet (its newest status is ${state:-unknown}) — no GitHub release was created; approve the release job on $TAG, then rerun this script" ;;
+  esac
+}
+
 # release.yml attaches the wheels to the GitHub release it creates. When any
 # binary fails its release job is skipped (v0.10.1: the Windows runner could
 # not check out long fixture paths), and the wheels exist only as workflow
 # artifacts: the release is then created here from that run's artifacts,
-# with a note naming the binaries it lacks.
+# with a note naming the binaries it lacks. The gate above keeps the
+# reviewer's answer: a rejected or undecided github-release deployment of
+# the tag is not released from here.
 release_from_artifacts() {
   local run_id=$1 a missing=""
+  github_release_gate
   rm -rf dist/release dist/release-art
   mkdir -p dist/release
   # Only the artifacts the release job ships, each in its own folder: the

@@ -2700,6 +2700,20 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
       echo checked > "$dir/skill-checked/jubarte-skill-9.9.9-linux-x86_64.zip"
       echo '{}' > "$dir/skill-checked/marketplace.json"
     fi ;;
+  "api repos/jandira-tech/jubarte/deployments?"*)
+    # The github-release deployments of the tag's commit, newest first, as
+    # the raw payload $DEPLOYMENTS (none when unset); $DEPLOY_FAIL=1 makes
+    # the read fail, as a transient gh error would.
+    [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
+    q=""
+    while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
+    printf '%s' "${DEPLOYMENTS:-[]}" | jq -rc "$q" ;;
+  "api repos/jandira-tech/jubarte/deployments/"*"/statuses")
+    # The deployment's statuses, newest first, as $DEPLOY_STATUSES.
+    [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
+    q=""
+    while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
+    printf '%s' "${DEPLOY_STATUSES:-[]}" | jq -rc "$q" ;;
   "release create")
     printf '%s\n' "$@" > "${CREATE_OUT:-/dev/null}"
     while [ $# -gt 0 ]; do
@@ -2739,11 +2753,16 @@ class FallbackSkillGate(unittest.TestCase):
         shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
         (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
         (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
+        # the tag's commit is what the github-release gate resolves
+        git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
+        subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
         notes, seen = tmp / "notes.md", tmp / "seen.txt"
         script = (
             "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
             'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts")}\nrelease_from_artifacts 42\n'
+            f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
         )
         r = subprocess.run(["bash", "-c", script], cwd=tmp,
                            env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
@@ -2783,11 +2802,16 @@ class FallbackSignedArchives(unittest.TestCase):
         shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
         (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
         (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
+        # the tag's commit is what the github-release gate resolves
+        git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
+        subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
         notes, created = tmp / "notes.md", tmp / "created.txt"
         script = (
             "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
             'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts")}\nrelease_from_artifacts 42\n'
+            f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
         )
         r = subprocess.run(["bash", "-c", script], cwd=tmp,
                            env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
@@ -2828,11 +2852,16 @@ class FallbackProvenance(unittest.TestCase):
         shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
         (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
         (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
+        # the tag's commit is what the github-release gate resolves
+        git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
+        subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
         notes = tmp / "notes.md"
         script = (
             "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
             'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts")}\nrelease_from_artifacts 42\n'
+            f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
         )
         r = subprocess.run(["bash", "-c", script], cwd=tmp,
                            env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
@@ -2852,6 +2881,74 @@ class FallbackProvenance(unittest.TestCase):
         text = (HERE.parent / "CHANGELOG.md").read_text()
         claim = next(line for line in text.splitlines() if line.startswith("- **Build provenance"))
         self.assertIn("release job", claim)
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class FallbackReviewerGate(unittest.TestCase):
+    """CodeRabbit review (outside diff) at scripts/release.sh:1773: the
+    fallback runs on the operator's own gh session, past the reviewer gate
+    release.yml's release job answers in the github-release environment. A
+    rejected (or not yet approved) deployment of the tag's commit never
+    becomes a release from here; a run whose release job never started has
+    no deployment, and that is what the fallback exists for."""
+
+    def run_fallback(self, **env: str) -> tuple[subprocess.CompletedProcess, Path]:
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-gate-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        (tmp / "bin").mkdir()
+        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
+        (tmp / "bin" / "gh").chmod(0o755)
+        (tmp / "scripts").mkdir()
+        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
+        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
+        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
+        git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
+        subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+        subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
+        subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
+        created = tmp / "created.txt"
+        script = (
+            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
+            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
+            f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
+        )
+        r = subprocess.run(["bash", "-c", script], cwd=tmp,
+                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
+                                    CREATE_OUT=str(created), **env),
+                           capture_output=True, text=True, timeout=60)
+        return r, created
+
+    def test_a_rejected_deployment_is_never_released_from_here(self) -> None:
+        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"failure"}]')
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rejected", r.stderr)
+        self.assertIn("no GitHub release was created", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_an_undecided_deployment_is_never_released_from_here(self) -> None:
+        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"pending"}]')
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not approved yet", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_an_approved_deployment_releases(self) -> None:
+        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"success"}]')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_a_run_without_a_deployment_releases(self) -> None:
+        # The release job never started (an upstream job failed): the case
+        # the fallback exists for.
+        r, created = self.run_fallback()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_a_failed_deployment_read_stops_the_fallback(self) -> None:
+        # A failed gh must stop the run, not pass as "no deployment".
+        r, created = self.run_fallback(DEPLOY_FAIL="1")
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("cannot read", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
 
 
 # stub gh api for the security gate: each endpoint answers the JSON fixture
