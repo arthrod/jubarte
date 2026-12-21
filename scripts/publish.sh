@@ -620,16 +620,23 @@ JSON
     # The PUT leaves the policies the environment already had, and one that
     # is not `tag v*` (a branch, another glob) is what --check and the
     # release's preflight refuse: remove every policy but that rule. The
-    # list is read once, and the rule is posted only when it is not among
-    # them — the API allows a second `tag v*`, and a rerun would then leave
-    # exactly the duplicate those checks reject, with no way back.
+    # list is read once and sorted by id, and the rule is posted only when
+    # it is not among them — the API allows a second `tag v*` (the former
+    # unconditional POST left some environments holding two, which the
+    # exact-match checks reject), so every copy but the lowest id goes too.
     has_v_tag=0
     while IFS=$'\t' read -r type name id; do
-      if [[ "$type $name" = "tag v*" ]]; then has_v_tag=1; continue; fi
+      if [[ "$type $name" = "tag v*" ]]; then
+        if [[ "$has_v_tag" = 1 ]]; then
+          gh api -X DELETE "repos/$UPSTREAM/environments/$v/deployment-branch-policies/$id" >/dev/null 2>&1 || true
+        fi
+        has_v_tag=1
+        continue
+      fi
       [[ -n "$id" ]] || continue
       gh api -X DELETE "repos/$UPSTREAM/environments/$v/deployment-branch-policies/$id" >/dev/null 2>&1 || true
     done < <(gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
-        --jq '.branch_policies[] | [(.type // ""), (.name // ""), (.id // "")] | @tsv' 2>/dev/null || true)
+        --jq '.branch_policies | sort_by(.id // 0)[] | [(.type // ""), (.name // ""), (.id // "")] | @tsv' 2>/dev/null || true)
     if [[ "$has_v_tag" = 0 ]]; then
       gh api -X POST "repos/$UPSTREAM/environments/$v/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null 2>&1 || true
     fi

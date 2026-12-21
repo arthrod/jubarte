@@ -530,6 +530,47 @@ esac
             "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/3", log
         )
 
+    def test_setup_github_deletes_a_duplicated_v_tag_policy(self) -> None:
+        # CodeRabbit review comment 5002480430: keeping every `tag v*` row
+        # left an environment the former unconditional POST had duplicated
+        # at `tag v*,tag v*`, which the exact-match checks reject and no
+        # rerun could clear. The setup keeps the lowest id and deletes the
+        # later copy with the policies outside `tag v*`.
+        write_exe(
+            self.bin / "gh",
+            """echo "gh $*" >> "$CALLS"
+case "$*" in
+  "api repos/jandira-tech/jubarte/rulesets"*"--jq"*) echo 11 ;;
+  "api repos/jandira-tech/jubarte/rulesets/11"*) echo 'refs/tags/v*' ;;
+  "api repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[{"type":"tag","name":"v*","id":9},{"type":"tag","name":"v*","id":5},{"type":"branch","name":"main","id":7}]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/release/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api repos/jandira-tech/jubarte/environments/signing/deployment-branch-policies"*) printf '%s' '{"branch_policies":[]}' | jq -rc "${@: -1}" ;;
+  "api -X DELETE repos/jandira-tech/jubarte/environments/"*"/deployment-branch-policies/"*) ;;
+  "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}' | jq -rc "${@: -1}" ;;
+  "api user --jq .id") echo 42 ;;
+  *"--jq"*) printf '%s' '{"branch_policies":[],"protection_rules":[]}' | jq -rc "${@: -1}" ;;
+  *) cat >> "$CALLS" 2>/dev/null || true ;;
+esac
+""",
+        )
+        r = self.run_fn("setup_github")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        log = "\n".join(self.calls())
+        # The later copy (9) and the branch policy (7) go; the kept rule is
+        # the lowest id (5), though the payload listed 9 first.
+        self.assertIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/9", log
+        )
+        self.assertIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/7", log
+        )
+        self.assertNotIn(
+            "gh api -X DELETE repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies/5", log
+        )
+        self.assertNotIn(
+            "gh api -X POST repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies", log
+        )
+
     def test_setup_github_posts_the_v_tag_policy_when_it_is_missing(self) -> None:
         write_exe(
             self.bin / "gh",
