@@ -270,6 +270,17 @@ class GithubSettings(Base):
     def run_fn(self, body: str, **env: str) -> subprocess.CompletedProcess[str]:
         return super().run_fn(f'SIGNING_KEYS="{self.keys}"; {body}', **env)
 
+    def test_a_missing_github_release_environment_fails_and_names_the_setup(self) -> None:
+        # Kilo review comment 5000192207: the environments list in the stub
+        # was hardcoded, so check_github_settings' "no 'github-release'
+        # environment" branch had no test — a regression deleting it would
+        # not have failed anything.
+        self.gh(self.SET, envs='{"environments":[{"name":"release"}]}')
+        r = self.run_fn('check_github_settings; echo "fails=$FAILS"')
+        self.assertIn("no 'github-release' environment", r.stdout)
+        self.assertIn("--setup-github", r.stdout)
+        self.assertIn("fails=1", r.stdout)
+
     def test_a_public_key_without_a_signing_environment_fails(self) -> None:
         (self.keys / "release-signing.pub").write_bytes(bytes(32))
         self.gh(self.SET)
@@ -285,12 +296,13 @@ class GithubSettings(Base):
         github_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
         signing_policies: str = '{"branch_policies":[{"type":"tag","name":"v*","id":3}]}',
         github_env: str = '{"protection_rules":[{"type":"required_reviewers","reviewers":[{"type":"User","reviewer":{"id":7}}]}]}',
+        envs: str = '{"environments":[{"name":"release"},{"name":"github-release"}]}',
     ) -> None:
-        """Stubs protected registry and GitHub release environments, one
-        active tag ruleset, their deployment policies and the github-release
-        environment (the raw payloads, which each --jq expression runs
-        against through the real jq, as gh would), plus repository
-        variables. Calls go to $CALLS."""
+        """Stubs the environments list and the release, github-release and
+        signing environments (the raw payloads, which each -q/--jq
+        expression runs against through the real jq, as gh would), one
+        active tag ruleset, the environments' deployment policies, plus
+        repository variables. Calls go to $CALLS."""
         write_exe(
             self.bin / "gh",
             f"""echo "gh $*" >> "$CALLS"
@@ -302,7 +314,7 @@ case "$*" in
   "api repos/jandira-tech/jubarte/environments/github-release --jq"*) printf '%s' '{github_env}' | jq -rc "${{@: -1}}" ;;
   "api repos/jandira-tech/jubarte/environments/release --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
   "api repos/jandira-tech/jubarte/environments/signing --jq"*) printf '%s' '{{"protection_rules":[]}}' | jq -rc "${{@: -1}}" ;;
-  "api repos/jandira-tech/jubarte/environments"*) printf 'release\ngithub-release\n' ;;
+  "api repos/jandira-tech/jubarte/environments"*) printf '%s' '{envs}' | jq -rc "${{@: -1}}" ;;
   "api user --jq .id") echo 42 ;;
   "api repos/jandira-tech/jubarte/rulesets/11"*) echo '{rulesets}' ;;
   "api repos/jandira-tech/jubarte/rulesets"*) [ -z '{rulesets}' ] || echo 11 ;;
