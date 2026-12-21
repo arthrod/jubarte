@@ -2909,6 +2909,27 @@ class FallbackProvenance(unittest.TestCase):
         self.assertIn("release job", claim)
 
 
+class GhApiFlagSafety(unittest.TestCase):
+    """Kilo review comment 5000192226: this guard sat in the jq-gated
+    FallbackReviewerGate though it runs no jq — on a jq-less machine the
+    -R/--repo tripwire vanished from the run with no signal. It reads the
+    two scripts alone, so it stands on its own."""
+
+    def test_gh_api_is_never_given_a_flag_it_does_not_have(self) -> None:
+        # gh api takes an endpoint and --jq/--input/...; it has no -R/--repo
+        # (gh 2.106: "unknown shorthand flag: 'R'"). The stubs read the
+        # endpoint alone, so they would answer a call real gh refuses — and
+        # the gate would stop every run on "cannot read". Every gh api call
+        # in both scripts, with its continued lines joined, must stay
+        # flag-safe.
+        for name in ("release.sh", "publish.sh"):
+            src = (HERE / name).read_text().replace("\\\n", " ")
+            for m in re.finditer(r"gh api (?:(?!\n)[^|;])*", src):
+                call = m.group(0)
+                self.assertNotRegex(call, r"(?:^|\s)-R(?:\s|$)", f"{name}: gh api has no -R: {call.strip()[:90]}")
+                self.assertNotIn("--repo", call, f"{name}: gh api has no --repo: {call.strip()[:90]}")
+
+
 @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
 class FallbackReviewerGate(unittest.TestCase):
     """CodeRabbit review (outside diff) at scripts/release.sh:1773: the
@@ -2923,19 +2944,6 @@ class FallbackReviewerGate(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
         r = run_fallback(tmp, **env)
         return r, tmp / "created.txt"
-
-    def test_gh_api_is_never_given_a_flag_it_does_not_have(self) -> None:
-        # gh api takes an endpoint and --jq/--input/...; it has no -R/--repo
-        # (gh 2.106: "unknown shorthand flag: 'R'"). The stub above reads the
-        # endpoint alone, so it would answer a call real gh refuses — and the
-        # gate would stop every run on "cannot read". Every gh api call in
-        # both scripts, with its continued lines joined, must stay flag-safe.
-        for name in ("release.sh", "publish.sh"):
-            src = (HERE / name).read_text().replace("\\\n", " ")
-            for m in re.finditer(r"gh api (?:(?!\n)[^|;])*", src):
-                call = m.group(0)
-                self.assertNotRegex(call, r"(?:^|\s)-R(?:\s|$)", f"{name}: gh api has no -R: {call.strip()[:90]}")
-                self.assertNotIn("--repo", call, f"{name}: gh api has no --repo: {call.strip()[:90]}")
 
     def test_the_newest_status_decides_even_when_it_is_not_first(self) -> None:
         # Kilo review comments 5000178971/5000192167: the list endpoints do
