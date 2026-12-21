@@ -2909,6 +2909,47 @@ class FallbackProvenance(unittest.TestCase):
         self.assertIn("release job", claim)
 
 
+def gh_api_calls(src: str) -> list[str]:
+    """Every `gh api` call in `src`, whole: the arguments may hold quoted
+    --jq programs full of `|` and `;` (publish.sh's ruleset and reviewer
+    filters, the branch-policy checks in both scripts), so the scan walks
+    the command tracking single- and double-quoted spans and $(…) nesting,
+    and stops only where the shell would end it — an unquoted `|`, `;`,
+    `&`, `)` or newline."""
+    calls = []
+    for m in re.finditer(r"gh api ", src):
+        i, n, spans = m.end(), len(src), []
+        while i < n:
+            c = src[i]
+            if spans and spans[-1] == "'":
+                # inside single quotes everything is literal but the quote
+                if c == "'":
+                    spans.pop()
+            elif spans and spans[-1] == '"':
+                if c == "\\":
+                    i += 1
+                elif c == '"':
+                    spans.pop()
+                elif src[i:i + 2] == "$(":
+                    spans.append("(")
+            elif c == "'":
+                spans.append("'")
+            elif c == '"':
+                spans.append('"')
+            elif src[i:i + 2] == "$(":
+                spans.append("(")
+            elif c == ")":
+                if "(" in spans:
+                    spans.pop()
+                else:
+                    break
+            elif c in "|;&" or c == "\n":
+                break
+            i += 1
+        calls.append(src[m.start():i].strip())
+    return calls
+
+
 class GhApiFlagSafety(unittest.TestCase):
     """Kilo review comment 5000192226: this guard sat in the jq-gated
     FallbackReviewerGate though it runs no jq — on a jq-less machine the
@@ -2924,10 +2965,22 @@ class GhApiFlagSafety(unittest.TestCase):
         # flag-safe.
         for name in ("release.sh", "publish.sh"):
             src = (HERE / name).read_text().replace("\\\n", " ")
-            for m in re.finditer(r"gh api (?:(?!\n)[^|;])*", src):
-                call = m.group(0)
-                self.assertNotRegex(call, r"(?:^|\s)-R(?:\s|$)", f"{name}: gh api has no -R: {call.strip()[:90]}")
-                self.assertNotIn("--repo", call, f"{name}: gh api has no --repo: {call.strip()[:90]}")
+            for call in gh_api_calls(src):
+                self.assertNotRegex(call, r"(?:^|\s)-R(?:\s|$)", f"{name}: gh api has no -R: {call[:90]}")
+                self.assertNotIn("--repo", call, f"{name}: gh api has no --repo: {call[:90]}")
+
+    def test_the_scanner_captures_a_dash_r_after_a_quoted_filter_and_stops_at_a_real_pipe(self) -> None:
+        # Kilo review comment 5000192151: the old extraction stopped at the
+        # first `|` or `;` even inside a single-quoted --jq program, so a
+        # -R appended after such a filter — flags trail the expression —
+        # was never scanned and the tripwire false-passed.
+        (call,) = gh_api_calls("""gh api repos/o/r --jq '.a[] | select(.x == "y")' -R foo""")
+        self.assertTrue(call.endswith("-R foo"), call)
+        self.assertRegex(call, r"(?:^|\s)-R(?:\s|$)")
+        # a real pipe still ends the command
+        self.assertEqual(gh_api_calls("gh api repos/o/r | jq ."), ["gh api repos/o/r"])
+        # and so does the closing parenthesis of a command substitution
+        self.assertEqual(gh_api_calls("x=$(gh api repos/o/r --jq 'a|b') | wc -l"), ["gh api repos/o/r --jq 'a|b'"])
 
 
 @unittest.skipUnless(shutil.which("jq"), "jq is not installed")
