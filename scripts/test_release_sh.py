@@ -39,13 +39,18 @@ SUMMARIES = [
 
 # The first lines of every gh stub: an engine call names its repository
 # (#1747), so a stray GH_REPO in the releaser's shell cannot redirect it.
-# `gh api` has no -R (gh 2.106 refuses it): its endpoint path binds it.
+# `gh api` has no -R (gh 2.106 refuses it): its endpoint path binds it,
+# wherever in the argument list the endpoint sits — a flags-first call
+# (`gh api -X DELETE repos/…`) puts a flag in $2.
 GH_BOUND = """case "$1" in
   api)
-    case " $2 " in
-      *" repos/jandira-tech/jubarte/"*|*" repos/jandira-tech/jubarte "*) ;;
-      *) echo "gh api not bound to jandira-tech/jubarte: $*" >&2; exit 8 ;;
-    esac ;;
+    bound=""
+    for arg in "$@"; do
+      case "$arg" in
+        repos/jandira-tech/jubarte|repos/jandira-tech/jubarte/*) bound=1; break ;;
+      esac
+    done
+    [ -n "$bound" ] || { echo "gh api not bound to jandira-tech/jubarte: $*" >&2; exit 8; } ;;
   *)
     case " $* " in
       *" -R jandira-tech/jubarte "*) ;;
@@ -53,6 +58,39 @@ GH_BOUND = """case "$1" in
     esac ;;
 esac
 """
+
+
+class GhBound(unittest.TestCase):
+    """The binding guard every gh stub in this file starts with: gh api is
+    bound by its endpoint path alone (it has no -R), and every other gh
+    command must carry -R jandira-tech/jubarte itself."""
+
+    def run_gh(self, *args: str) -> subprocess.CompletedProcess[str]:
+        d = Path(tempfile.mkdtemp(prefix="gh_bound_"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        exe = d / "gh"
+        exe.write_text("#!/bin/bash\n" + GH_BOUND + "exit 0\n")
+        exe.chmod(0o755)
+        return subprocess.run([str(exe), *args], capture_output=True, text=True)
+
+    def test_an_endpoint_first_api_call_passes(self) -> None:
+        self.assertEqual(self.run_gh("api", "repos/jandira-tech/jubarte/environments").returncode, 0)
+
+    def test_a_flag_first_api_call_still_finds_the_endpoint(self) -> None:
+        # Kilo review comment 5000178984: the guard read $2 alone, so a call
+        # written flags-first failed with "not bound" — a message about repo
+        # binding where the real problem would be argument order.
+        r = self.run_gh("api", "-X", "DELETE", "repos/jandira-tech/jubarte/environments/x/deployment-branch-policies/9")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_endpoint_under_another_owner_is_refused(self) -> None:
+        r = self.run_gh("api", "repos/someone-else/jubarte/environments")
+        self.assertEqual(r.returncode, 8)
+        self.assertIn("gh api not bound", r.stderr)
+
+    def test_a_non_api_command_without_r_is_refused(self) -> None:
+        r = self.run_gh("run", "list")
+        self.assertEqual(r.returncode, 8)
 
 
 class ReleaseArgs(unittest.TestCase):
