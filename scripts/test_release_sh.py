@@ -2761,9 +2761,13 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
       "api repos/jandira-tech/jubarte/deployments?sha=$sha&environment=github-release"*) ;;
       *) echo "unexpected gh $*" >&2; exit 9 ;;
     esac
+    printf '%s\n' "$*" >> "${DEPLOY_CALLS:-/dev/null}"
     q=""
     while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
-    printf '%s' "${DEPLOYMENTS:-[]}" | jq -rc "$q" ;;
+    # gh --paginate runs the jq once per page and prints one line per page;
+    # $DEPLOY_PAGES stands in for those lines, $DEPLOYMENTS answers as the
+    # single page it always was.
+    if [ -n "${DEPLOY_PAGES:-}" ]; then printf '%s\n' "$DEPLOY_PAGES"; else printf '%s' "${DEPLOYMENTS:-[]}" | jq -rc "$q"; fi ;;
   "api repos/jandira-tech/jubarte/deployments/"*"/statuses")
     # The deployment's statuses, as $DEPLOY_STATUSES — again raw and in no
     # order worth trusting; the gate picks the newest status by id. From
@@ -3113,6 +3117,25 @@ class FallbackReviewerGate(unittest.TestCase):
         r, created = self.run_fallback()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue(created.exists())
+
+    def test_the_paginated_lookup_reduces_the_id_lines_to_the_largest(self) -> None:
+        # CodeRabbit review comment 5002533219: gh api answers one page of
+        # 30 deployments, so a deployment beyond page 1 passed as "no
+        # deployment" and the fallback released over it. The gate paginates,
+        # and --jq prints one line per page: the largest id across the
+        # lines is this tag's newest deployment.
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-gate-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        r = run_fallback(
+            tmp,
+            DEPLOYMENTS='[{"id":5,"ref":"v9.9.9"},{"id":30,"ref":"v9.9.9"}]',
+            DEPLOY_PAGES="30\n5",
+            DEPLOY_CALLS=str(tmp / "deploy-calls"),
+            DEPLOY_STATUSES='[{"id":8,"state":"success"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((tmp / "created.txt").exists(), "gh release create did not run")
+        self.assertIn("--paginate", (tmp / "deploy-calls").read_text())
 
     def test_a_success_path_leaves_no_cp_error_in_the_stderr_the_assertions_read(self) -> None:
         # Kilo review comment 5000192230: this harness passed CREATE_OUT but

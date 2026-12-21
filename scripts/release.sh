@@ -1818,9 +1818,12 @@ github_release_gate() {
   # bare tag name (jandira-tech/jubarte's deployments: ref=v0.21.0), so
   # that is what is matched; the full refs/tags/ form is taken too. The
   # newest of the rest decides (ids are monotonic); none left means the
-  # release job never started.
+  # release job never started. --paginate reads past gh's 30-per-page
+  # default (a deployment beyond page 1 must not pass as none), and --jq
+  # then answers once per page, so the largest id across the lines wins.
   id=$(gh api "repos/jandira-tech/jubarte/deployments?sha=$sha&environment=github-release" \
-    --jq "[.[] | select(.ref == \"$TAG\" or .ref == \"refs/tags/$TAG\")] | max_by(.id).id // empty" </dev/null 2>/dev/null) \
+    --paginate --jq "[.[] | select(.ref == \"$TAG\" or .ref == \"refs/tags/$TAG\")] | max_by(.id).id // empty" </dev/null 2>/dev/null \
+    | sort -n | tail -n 1) \
     || die "cannot read the github-release deployments of $TAG's commit (gh api deployments?sha=$sha) — no GitHub release was created; a rejected reviewer approval must not pass as none"
   [[ -n "$id" ]] || return 0
   statuses=$(gh api "repos/jandira-tech/jubarte/deployments/$id/statuses" \
