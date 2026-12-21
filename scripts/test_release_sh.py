@@ -2710,15 +2710,17 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
       echo '{}' > "$dir/skill-checked/marketplace.json"
     fi ;;
   "api repos/jandira-tech/jubarte/deployments?"*)
-    # The github-release deployments of the tag's commit, newest first, as
-    # the raw payload $DEPLOYMENTS (none when unset); $DEPLOY_FAIL=1 makes
-    # the read fail, as a transient gh error would.
+    # The github-release deployments of the tag's commit, as the raw
+    # payload $DEPLOYMENTS in whatever order the test gives (none when
+    # unset) — the gate picks the newest by id and trusts no list order.
+    # $DEPLOY_FAIL=1 makes the read fail, as a transient gh error would.
     [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
     q=""
     while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
     printf '%s' "${DEPLOYMENTS:-[]}" | jq -rc "$q" ;;
   "api repos/jandira-tech/jubarte/deployments/"*"/statuses")
-    # The deployment's statuses, newest first, as $DEPLOY_STATUSES.
+    # The deployment's statuses, as $DEPLOY_STATUSES — again raw and in no
+    # order worth trusting; the gate picks the newest status by id.
     [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
     q=""
     while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
@@ -2939,6 +2941,28 @@ class FallbackReviewerGate(unittest.TestCase):
                 call = m.group(0)
                 self.assertNotRegex(call, r"(?:^|\s)-R(?:\s|$)", f"{name}: gh api has no -R: {call.strip()[:90]}")
                 self.assertNotIn("--repo", call, f"{name}: gh api has no --repo: {call.strip()[:90]}")
+
+    def test_the_newest_status_decides_even_when_it_is_not_first(self) -> None:
+        # Kilo review comments 5000178971/5000192167: the list endpoints do
+        # not promise newest-first, so the gate picks the newest status by
+        # id instead of reading [0]. Here the newest status (a rejection on
+        # a rerun) sorts last.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"success"},{"state":"failure"}]'
+        )
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rejected", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_the_newest_deployment_is_read_even_when_it_is_not_first(self) -> None:
+        # A rerun of the release job on the same tag leaves an older
+        # deployment beside the newer one; the decision that counts is the
+        # newest deployment's, not the first in the payload.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":7},{"id":9}]', DEPLOY_STATUSES='[{"state":"failure"},{"state":"success"}]'
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
 
     def test_a_rejected_deployment_is_never_released_from_here(self) -> None:
         r, created = self.run_fallback(DEPLOYMENTS='[{"id":9}]', DEPLOY_STATUSES='[{"state":"failure"}]')
