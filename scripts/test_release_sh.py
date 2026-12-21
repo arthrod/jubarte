@@ -2752,7 +2752,15 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
     # payload $DEPLOYMENTS in whatever order the test gives (none when
     # unset) — the gate picks the newest by id and trusts no list order.
     # $DEPLOY_FAIL=1 makes the read fail, as a transient gh error would.
+    # The gate must ask for exactly the annotated tag's commit in the
+    # github-release environment (Kilo review comment 5000192235): a wrong
+    # query fails the test loudly instead of being answered.
     [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
+    sha=$(git rev-parse "v9.9.9^{commit}") || exit 1
+    case "$*" in
+      "api repos/jandira-tech/jubarte/deployments?sha=$sha&environment=github-release"*) ;;
+      *) echo "unexpected gh $*" >&2; exit 9 ;;
+    esac
     q=""
     while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
     printf '%s' "${DEPLOYMENTS:-[]}" | jq -rc "$q" ;;
@@ -2762,6 +2770,11 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
     # the second read on, $DEPLOY_STATUSES_2 answers instead (the gate is
     # meant to be read twice; $STATUS_READS counts the reads).
     # $DEPLOY_FAIL=1 makes the read fail, as a transient gh error would.
+    # The id in the path must be the newest one in $DEPLOYMENTS — the
+    # deployment the gate says it judged.
+    want=$(printf '%s' "${DEPLOYMENTS:-[]}" | jq -r 'max_by(.id).id // empty')
+    got=${2%/statuses}; got=${got##*/}
+    [ "$got" = "$want" ] || { echo "unexpected gh $*" >&2; exit 9; }
     [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
     q=""
     while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
