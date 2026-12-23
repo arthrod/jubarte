@@ -41615,9 +41615,11 @@ fn omml_nary_paints_sum_and_scripts() {
        </m:oMath></w:p><w:sectPr/>";
     let pdf = docx_to_pdf(&minimal_docx_body(body)).expect("convert omml nary");
     let hay = String::from_utf8_lossy(&pdf);
-    // The limits sit at the font's script percent of the base size. The
-    // math face is Cambria Math, whose MATH table scales the script down
-    // by 73 percent: 11 x 0.73 = 8.03 pt.
+    // The limits sit at the painting face's script percent of the base
+    // size. Word sets equations in Cambria Math, whose MATH table scales
+    // the script to 73 percent: 11 x 0.73 = 8.03 pt. A machine without a
+    // usable Cambria Math paints in the embedded Jubarte Math (#387), whose
+    // own MATH table gives the percent there.
     let tokens: Vec<&str> = hay.split_whitespace().collect();
     let sizes: Vec<f64> = tokens
         .windows(2)
@@ -41628,9 +41630,25 @@ fn omml_nary_paints_sum_and_scripts() {
         sizes.contains(&11.0),
         "the n-ary body is 11pt; sizes {sizes:?}"
     );
+    let script_percent = if hay.contains("/JubarteMath-Regular") {
+        let face = ttf_parser::Face::parse(
+            include_bytes!("../crates/jubarte-render/assets/fonts/JubarteMath-Regular.ttf"),
+            0,
+        )
+        .expect("Jubarte Math parses");
+        let constants = face
+            .tables()
+            .math
+            .and_then(|math| math.constants)
+            .expect("Jubarte Math has MATH constants");
+        f64::from(constants.script_percent_scale_down()) / 100.0
+    } else {
+        0.73
+    };
+    let script = 11.0 * script_percent;
     assert!(
-        sizes.iter().any(|size| (size - 11.0 * 0.73).abs() < 0.05),
-        "nary sub/sup are at the script percent of 11pt (8.03pt); sizes {sizes:?} tail {}",
+        sizes.iter().any(|size| (size - script).abs() < 0.05),
+        "nary sub/sup are at the painting face's script percent of 11pt ({script:.2}pt); sizes {sizes:?} tail {}",
         &hay[hay.len().saturating_sub(400)..]
     );
     let text = pdf_winansi_text(&pdf);
@@ -54273,21 +54291,10 @@ fn an_installed_family_wins_over_the_documents_embedded_copy() {
     // survives every other change; only line=240 moves it, to 16.08).
     // Word takes an installed font over the document's embedded copy.
     // Here Carlito's bytes pose as the embedded Times (1.2207 em: 17.09
-    // at 14pt); the installed Times keeps the pitch at 16.09. The
-    // catalogue reads system faces from the macOS folders only, so a
-    // machine without Times New Roman there paints the embedded copy.
-    let installed = [
-        "/System/Library/Fonts/Supplemental",
-        "/Library/Fonts",
-        "/Applications/Microsoft Word.app/Contents/Resources/DFonts",
-        "/Library/Fonts/Microsoft",
-    ]
-    .iter()
-    .any(|dir| {
-        std::path::Path::new(dir)
-            .join("Times New Roman.ttf")
-            .is_file()
-    });
+    // at 14pt). An installed Times keeps the pitch at 16.09, and since
+    // #403 a machine without one measures the embedded copy of a
+    // catalogue family on the slot's line (Liberation Serif, the same
+    // 1.149 em), so the pitch is 16.09 either way.
     let carlito = include_bytes!("../crates/jubarte-render/assets/fonts/Carlito-Regular.ttf");
     let para = |text: &str| {
         format!(
@@ -54302,11 +54309,10 @@ fn an_installed_family_wins_over_the_documents_embedded_copy() {
     let alpha = pdf_glyph_text_xy(&pdf, "Alpha").expect("Alpha paints");
     let beta = pdf_glyph_text_xy(&pdf, "Beta").expect("Beta paints");
     let pitch = alpha.1 - beta.1;
-    let want = if installed { 16.09 } else { 17.09 };
     assert!(
-        (pitch - want).abs() < 0.15,
-        "Times 14 single-spaced steps 16.09 in the installed face and 17.09 in the embedded Carlito; \
-         installed: {installed}, got {pitch}"
+        (pitch - 16.09).abs() < 0.15,
+        "Times 14 single-spaced steps 16.09, the installed face's line or the slot's, \
+         never the embedded Carlito's 17.09; got {pitch}"
     );
 }
 
@@ -55204,6 +55210,7 @@ fn p413_styles() -> &'static str {
 const P413_SECT: &str = "<w:sectPr><w:pgSz w:w=\"11907\" w:h=\"16839\" w:code=\"9\"/><w:pgMar w:top=\"1417\" w:right=\"1417\" w:bottom=\"1417\" w:left=\"1417\" w:header=\"709\" w:footer=\"709\" w:gutter=\"0\"/><w:cols w:space=\"708\"/><w:docGrid w:linePitch=\"360\"/></w:sectPr>";
 
 /// The run properties of the real document's deleted Heading2 runs.
+#[cfg(feature = "embedded-fonts")]
 const P413_RUN: &str = "<w:rPr><w:rFonts w:ascii=\"Arial Narrow\" w:hAnsi=\"Arial Narrow\"/><w:bCs/><w:sz w:val=\"21\"/><w:szCs w:val=\"21\"/></w:rPr>";
 
 /// #413: a page break at the start of a paragraph keeps that paragraph's
