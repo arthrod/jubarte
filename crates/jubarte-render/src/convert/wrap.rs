@@ -318,7 +318,7 @@ fn hanging_punct_width(fonts: &Fonts, unit: &[WrapPiece<'_>]) -> f32 {
     })
 }
 
-/// [`hanging_punct_width`] of the unit that ends in `(run, tok, w)`, with
+/// `hanging_punct_width` (a test helper) of the unit that ends in `(run, tok, w)`, with
 /// the faces `run_faces` the run's text paints in, measured once per run
 /// (#441 review: a paragraph of marks measured its run once per mark).
 fn hanging_piece_width(

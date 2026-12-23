@@ -1061,7 +1061,7 @@ pub(super) fn keep_lines_need_pt(
 /// The kept lines of a followed paragraph, the height of each, and the
 /// tallest inline picture or text box on its first line: the one
 /// measurement both [`keep_next_follow_pt`] and
-/// [`keep_next_follow_box_pt`] read.
+/// [`keep_next_follow_fit_and_box_pt`] read.
 struct KeptLines {
     lines: usize,
     line: f32,
