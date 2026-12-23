@@ -59,5 +59,34 @@ class ToUnicode(unittest.TestCase):
         self.assertEqual([got.get(c) for c in (0x44, 0x45, 0x46)], ["a", "b", "c"])
 
 
+class CidWidths(unittest.TestCase):
+    """A Type0 font's /W array, read token by token: integers and decimals, signed or not, a range
+    form (`first last width`) and a list form (`first [w w ...]`)."""
+
+    class Doc:
+        def __init__(self, w: str) -> None:
+            self.keys = {
+                (1, "DescendantFonts"): ("array", "[2 0 R]"),
+                (2, "DW"): ("int", "1000"),
+                (2, "W"): ("array", w),
+                (1, "ToUnicode"): ("xref", "3 0 R"),
+            }
+
+        def xref_get_key(self, xref: int, key: str) -> tuple[str, str]:
+            return self.keys[(xref, key)]
+
+        def xref_stream(self, _xref: int) -> bytes:
+            return b"1 beginbfrange\n<0003> <0006> <0061>\nendbfrange\n"
+
+    def test_the_descendant_is_the_first_indirect_reference(self) -> None:
+        doc = self.Doc("[3 [500]]")
+        doc.keys[(1, "DescendantFonts")] = ("array", "[ 2 0 R ]")
+        self.assertEqual(collect.cid_widths(doc, 1), {"a": 500, "b": 1000, "c": 1000, "d": 1000})
+
+    def test_list_and_range_forms_with_decimals(self) -> None:
+        got = collect.cid_widths(self.Doc("[3 [500 612.5] 5 6 -250.]"), 1)
+        self.assertEqual(got, {"a": 500, "b": 612, "c": -250, "d": -250})
+
+
 if __name__ == "__main__":
     unittest.main()

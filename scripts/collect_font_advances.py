@@ -102,7 +102,8 @@ def cid_widths(d: fitz.Document, xref: int) -> dict[str, int]:
         kind, desc = d.xref_get_key(xref, "DescendantFonts")
         if kind != "array":
             return {}
-        inner = int(re.findall(r"(\d+) 0 R", desc)[0])
+        # The first indirect reference ("[12 0 R]"): its object number.
+        inner = int(desc.strip("[] ").split()[0])
         default = d.xref_get_key(inner, "DW")
         default_w = float(default[1]) if default[0] == "int" else 1000.0
         tokens = re.findall(r"\[|\]|-?\d+\.?\d*", d.xref_get_key(inner, "W")[1])

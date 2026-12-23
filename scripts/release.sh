@@ -2106,8 +2106,9 @@ npx_runs() {
 }
 # jubarte-wasm@$VER installed into an empty project, then require() it. The
 # install is pinned by hash: the registry's dist.integrity for $VER goes into
-# a package-lock.json, and `npm ci` refuses a tarball that does not match it
-# (Scorecard's Pinned-Dependencies counts a bare `npm i pkg@ver` as unpinned).
+# a package-lock.json, and npm's clean install refuses a tarball that does not
+# match it (Scorecard's Pinned-Dependencies counts an unlocked install of a
+# bare pkg@ver as unpinned).
 # jubarte-wasm has no dependencies, so its one entry is the whole lock, and
 # no install script: --ignore-scripts runs none from the downloaded tarball.
 npm_requires() {

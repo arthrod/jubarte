@@ -110,7 +110,7 @@ PY
 ensure_font_pack() {
   local missing
   missing=$(font_pack_missing)
-  if [ -z "$missing" ]; then
+  if [[ -z "$missing" ]]; then
     return 0
   fi
   echo "jubarte-fonts: building the font files the manifest names and the pack lacks:"
@@ -131,7 +131,7 @@ ensure_font_pack() {
   fi
   local still
   still=$(font_pack_missing)
-  if [ -n "$still" ]; then
+  if [[ -n "$still" ]]; then
     echo "ERROR: the font pack was built, but these files are still missing:" >&2
     echo "$still" | sed 's/^/  /' >&2
     exit 1
