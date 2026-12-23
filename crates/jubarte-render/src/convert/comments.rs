@@ -232,6 +232,7 @@ pub(super) fn collect_blocks(
         authors: RefCell::new(AuthorColors::default()),
         comments,
         open_comments: RefCell::new(Vec::new()),
+        compat_mode: std::cell::OnceCell::new(),
     };
     let mut endnotes = EndnoteBag::load(pkg, main);
     walk_container(&ctx, dom, body, &mut numbering, &mut blocks, &mut endnotes);
@@ -250,6 +251,21 @@ pub(super) struct WalkCtx<'a> {
     /// Comment ranges open between the blocks: a `w:commentRangeStart` at
     /// body level opens one for the paragraphs that follow.
     pub(super) open_comments: RefCell<Vec<String>>,
+    /// Word's compatibility mode from the settings part, read once: the
+    /// walk asks it for every paragraph a break splits, and parsing the
+    /// settings each time cost 16M instructions on the canonical redline
+    /// (callgrind, jubarte PR #2597).
+    pub(super) compat_mode: std::cell::OnceCell<u8>,
+}
+
+impl WalkCtx<'_> {
+    /// [`super::settings::settings_compat_mode`] of the package, read on
+    /// first use.
+    pub(super) fn compat_mode(&self) -> u8 {
+        *self
+            .compat_mode
+            .get_or_init(|| super::settings::settings_compat_mode(self.pkg))
+    }
 }
 
 #[derive(Clone)]

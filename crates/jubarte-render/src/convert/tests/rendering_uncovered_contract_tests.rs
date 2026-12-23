@@ -359,6 +359,7 @@ fn endnotes_keep_contentful_tables_in_source_order_and_number_their_own_marks() 
         authors: RefCell::new(AuthorColors::default()),
         comments: HashMap::new(),
         open_comments: RefCell::new(Vec::new()),
+        compat_mode: std::cell::OnceCell::new(),
     };
     let mut blocks = Vec::new();
     push_endnote_blocks(
@@ -1996,6 +1997,7 @@ fn walk_memory(content: &str) -> (Vec<Block>, PageSetup) {
         authors: RefCell::new(AuthorColors::default()),
         comments: HashMap::new(),
         open_comments: RefCell::new(Vec::new()),
+        compat_mode: std::cell::OnceCell::new(),
     };
     let mut blocks = Vec::new();
     walk_container(
@@ -4170,6 +4172,7 @@ fn an_empty_paragraphs_strut_takes_a_bold_or_italic_only_mark() {
             authors: RefCell::new(AuthorColors::default()),
             comments: HashMap::new(),
             open_comments: RefCell::new(Vec::new()),
+            compat_mode: std::cell::OnceCell::new(),
         };
         let block = paragraph_block(
             &ctx,
@@ -4216,6 +4219,7 @@ fn direct_num_id_zero_removes_only_the_inherited_list_geometry() {
             authors: RefCell::new(AuthorColors::default()),
             comments: HashMap::new(),
             open_comments: RefCell::new(Vec::new()),
+            compat_mode: std::cell::OnceCell::new(),
         };
         let block = paragraph_block(
             &ctx,
@@ -4982,6 +4986,7 @@ fn endnote_bag_observes_reference_order_once_and_flushes_only_authored_section_e
                 authors: RefCell::new(AuthorColors::default()),
                 comments: HashMap::new(),
                 open_comments: RefCell::new(Vec::new()),
+                compat_mode: std::cell::OnceCell::new(),
             };
             let (dom, root) = xml(&format!(
                 "<w:p><w:r><w:endnoteReference w:id='8'/><w:endnoteReference w:id='7'/><w:endnoteReference w:id='8'/><w:endnoteReference/><w:endnoteReference w:id='99'/></w:r></w:p><w:sectPr><w:endnotePr><w:pos w:val='{}'/></w:endnotePr></w:sectPr>",

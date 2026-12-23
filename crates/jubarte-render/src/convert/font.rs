@@ -1496,11 +1496,21 @@ pub(crate) struct Face<'a> {
     plans: Mutex<HashMap<PlanKey, Arc<rustybuzz::ShapePlan>>>,
     /// Shaped text in font units by (text, kern); see `shaped_units`.
     shaped: Mutex<BoundedCache<(String, bool), ShapedUnits>>,
+    /// The x advances of `shaped` in the family's own widths, by the same
+    /// key; see `shape_kern`. A face with `family_advances` measured every
+    /// run's glyphs against its table again on every call: on the
+    /// canonical redline `shape_kern` grew from 27M to 128M instructions
+    /// (callgrind, jubarte PR #2597).
+    family_shaped: Mutex<BoundedCache<(String, bool), FamilyUnits>>,
 }
 
 /// Glyph ids and x advances in font units.
 /// (glyph id, x advance in font units, cluster = byte offset of its text).
 type ShapedUnits = Arc<[(u16, i32, u32)]>;
+
+/// The x advances of a [`ShapedUnits`] in the family's own widths (#362),
+/// in font units.
+type FamilyUnits = Arc<[i32]>;
 
 type PlanKey = (
     rustybuzz::Direction,
@@ -1640,6 +1650,10 @@ impl<'a> Face<'a> {
                 MAX_SHAPED_CACHE_BYTES,
                 shaped_payload_bytes,
             )),
+            family_shaped: Mutex::new(BoundedCache::new(
+                MAX_SHAPED_CACHE_BYTES,
+                family_payload_bytes,
+            )),
         }
     }
 
@@ -1778,6 +1792,10 @@ impl<'a> Face<'a> {
             shaped: Mutex::new(BoundedCache::new(
                 MAX_SHAPED_CACHE_BYTES,
                 shaped_payload_bytes,
+            )),
+            family_shaped: Mutex::new(BoundedCache::new(
+                MAX_SHAPED_CACHE_BYTES,
+                family_payload_bytes,
             )),
             pdf_name,
             upem,
@@ -1922,20 +1940,55 @@ impl<'a> Face<'a> {
                 .collect();
         };
         let units = self.shaped_units(face, text, kern);
-        let family = self.family_units(text, &units, |gid| {
-            i32::from(
-                face.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(gid))
-                    .unwrap_or(0),
-            )
-        });
+        let family = self.family_units_memo(face, text, kern, &units);
         units
             .iter()
-            .zip(family)
+            .zip(family.iter().copied())
             .map(|(&(gid, _, _), x_advance)| {
                 let adv = x_advance as f32 / self.upem * size + word_device_track(size);
                 (gid, adv)
             })
             .collect()
+    }
+
+    /// [`Self::family_units`] of `text` shaped with `kern`, remembered
+    /// by the same key as [`Self::shaped_units`]. A face without a table
+    /// keeps the program's advances, which need no memo.
+    fn family_units_memo(
+        &self,
+        face: &rustybuzz::Face,
+        text: &str,
+        kern: bool,
+        units: &ShapedUnits,
+    ) -> FamilyUnits {
+        if self.family_advances.is_none() {
+            return units.iter().map(|unit| unit.1).collect();
+        }
+        let memo = (text.to_string(), kern);
+        if let Some(hit) = self
+            .family_shaped
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&memo).cloned())
+        {
+            return hit;
+        }
+        let family: FamilyUnits = self
+            .family_units(text, units, |gid| {
+                i32::from(
+                    face.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(gid))
+                        .unwrap_or(0),
+                )
+            })
+            .into();
+        if let Ok(mut cache) = self.family_shaped.lock() {
+            // The same bounds as `shaped` (see `shaped_units`).
+            if cache.len() > 50_000 {
+                cache.clear();
+            }
+            cache.insert(memo, Arc::clone(&family));
+        }
+        family
     }
 
     /// `units` with the family's own advances where the table has them
@@ -1995,6 +2048,10 @@ impl<'a> Face<'a> {
         advances: Option<&'static [super::font_widths::Advance]>,
     ) {
         self.family_advances = advances;
+        // The remembered advances were measured against the old table.
+        if let Ok(mut cache) = self.family_shaped.lock() {
+            cache.clear();
+        }
     }
 
     /// The text behind each glyph `shape_kern(text, _, kern)` returns: its
@@ -4706,6 +4763,10 @@ fn shaped_payload_bytes(units: &ShapedUnits) -> usize {
         .saturating_mul(std::mem::size_of::<(u16, i32, u32)>())
 }
 
+fn family_payload_bytes(units: &FamilyUnits) -> usize {
+    units.len().saturating_mul(std::mem::size_of::<i32>())
+}
+
 fn face_cache() -> &'static Mutex<BoundedCache<String, SharedFaces>> {
     static CACHE: Mutex<BoundedCache<String, SharedFaces>> =
         Mutex::new(BoundedCache::new(MAX_FACE_CACHE_BYTES, shared_payload));
@@ -5685,6 +5746,47 @@ mod tests {
             face.shape_kern("a\u{2011}b", 11.0, false)[1].1,
             face.shape_kern("a-b", 11.0, false)[1].1
         );
+    }
+
+    #[test]
+    fn remembered_family_advances_follow_the_table_the_face_measures_with() {
+        // jubarte PR #2597: shape_kern remembers a text's advances in the
+        // family's own widths. A table set after a text was measured must
+        // not answer with the old table's widths, and a table taken away
+        // must give the program's widths back.
+        let mut face = Face::bundled(FaceId::SansRegular);
+        let program = face.shape_kern("a-b", 11.0, false);
+        face.measure_family_advances(super::super::font_widths::advances("Aptos", false, false));
+        let aptos = face.shape_kern("a-b", 11.0, false);
+        assert_ne!(
+            aptos, program,
+            "Aptos's own widths differ from the program's"
+        );
+        assert_eq!(
+            face.shape_kern("a-b", 11.0, false),
+            aptos,
+            "a repeat answers the same"
+        );
+        face.measure_family_advances(None);
+        assert_eq!(face.shape_kern("a-b", 11.0, false), program);
+        face.measure_family_advances(super::super::font_widths::advances("Aptos", false, false));
+        assert_eq!(face.shape_kern("a-b", 11.0, false), aptos);
+        // Another family's table straight after: its own widths, not the
+        // ones remembered under Aptos's.
+        face.measure_family_advances(super::super::font_widths::advances(
+            "Arial Black",
+            false,
+            false,
+        ));
+        let black = face.shape_kern("a-b", 11.0, false);
+        assert_ne!(black, aptos, "Arial Black's widths are not Aptos's");
+        let mut fresh = Face::bundled(FaceId::SansRegular);
+        fresh.measure_family_advances(super::super::font_widths::advances(
+            "Arial Black",
+            false,
+            false,
+        ));
+        assert_eq!(black, fresh.shape_kern("a-b", 11.0, false));
     }
 
     #[test]

@@ -85,6 +85,7 @@ fn walk(content: &str) -> Vec<Block> {
         authors: RefCell::new(AuthorColors::default()),
         comments: HashMap::new(),
         open_comments: RefCell::new(Vec::new()),
+        compat_mode: std::cell::OnceCell::new(),
     };
     let mut blocks = Vec::new();
     walk_container(
@@ -7309,6 +7310,7 @@ mod coverage_frame_and_chrome_boundary_tests {
                 authors: RefCell::new(AuthorColors::default()),
                 comments: HashMap::new(),
                 open_comments: RefCell::new(Vec::new()),
+                compat_mode: std::cell::OnceCell::new(),
             };
             let p = first_named(&dom, root, "p").unwrap();
             let box_ = frame_box(&ctx, &dom, &[p], &mut Numbering::default()).unwrap();
@@ -7367,6 +7369,7 @@ mod coverage_frame_and_chrome_boundary_tests {
                     authors: RefCell::new(AuthorColors::default()),
                     comments: HashMap::new(),
                     open_comments: RefCell::new(Vec::new()),
+                    compat_mode: std::cell::OnceCell::new(),
                 };
                 let p = first_named(&dom, root, "p").unwrap();
                 let box_ = frame_box(&ctx, &dom, &[p], &mut Numbering::default()).unwrap();
@@ -7409,6 +7412,7 @@ mod coverage_frame_and_chrome_boundary_tests {
                 authors: RefCell::new(AuthorColors::default()),
                 comments: HashMap::new(),
                 open_comments: RefCell::new(Vec::new()),
+                compat_mode: std::cell::OnceCell::new(),
             };
             assert!(
                 frame_box(

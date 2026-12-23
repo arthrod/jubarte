@@ -283,6 +283,7 @@ pub(super) fn load_footnote_parts(pkg: &PartFs, main: &str, sheet: &StyleSheet) 
         authors: RefCell::new(AuthorColors::default()),
         comments,
         open_comments: RefCell::new(Vec::new()),
+        compat_mode: std::cell::OnceCell::new(),
     };
     let mut numbering = load_numbering(pkg);
     let mut out = HashMap::new();

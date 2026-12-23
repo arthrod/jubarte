@@ -148,7 +148,7 @@ pub(super) fn walk_container(
             let mut opens_page = false;
             // The restoration is the mode-12 probe's (#413); mode 15 keeps
             // its continuation without the space before.
-            let restore_before = settings_compat_mode(ctx.pkg) < 15;
+            let restore_before = ctx.compat_mode() < 15;
             for (i, (mut part, column)) in parts.into_iter().zip(seps).enumerate() {
                 // Nothing before a paragraph's opening column or page break
                 // is no line: live Word ends the column at the paragraph
@@ -271,7 +271,7 @@ pub(super) fn walk_container(
                 });
             } else if (column_br || (page_br && sect_here.is_none()))
                 && let (Some(run_style), Block::Paragraph { style, .. }) = (break_run, &block)
-                && settings_compat_mode(ctx.pkg) >= 15
+                && ctx.compat_mode() >= 15
             {
                 // From compatibility mode 15 a paragraph holding only a
                 // column break leaves the column one line of the break's
