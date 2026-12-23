@@ -234,8 +234,30 @@ impl<T> Drop for RestoreOnDrop<'_, T> {
     }
 }
 
+thread_local! {
+    /// Which installed table [`ACTIVE_FONT_TABLE`] holds: a number no
+    /// other installation in the process shares, so `Fonts::resolve` can
+    /// remember an answer for one table without giving it for another.
+    static ACTIVE_FONT_TABLE_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The next [`ACTIVE_FONT_TABLE_EPOCH`] a [`with_font_table`] hands out.
+static NEXT_FONT_TABLE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Puts the previous table epoch back when dropped, as [`RestoreOnDrop`]
+/// puts the table back.
+struct RestoreEpoch(u64);
+
+impl Drop for RestoreEpoch {
+    fn drop(&mut self) {
+        ACTIVE_FONT_TABLE_EPOCH.with(|epoch| epoch.set(self.0));
+    }
+}
+
 /// Install `table` for the duration of `f` so `Fonts::resolve` honours altName.
 pub(crate) fn with_font_table<T>(table: super::font_table::FontTable, f: impl FnOnce() -> T) -> T {
+    let epoch = NEXT_FONT_TABLE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _epoch = RestoreEpoch(ACTIVE_FONT_TABLE_EPOCH.with(|slot| slot.replace(epoch)));
     ACTIVE_FONT_TABLE.with(|slot| {
         let _restore = RestoreOnDrop {
             slot,
@@ -2712,7 +2734,18 @@ pub(crate) struct Fonts<'a> {
     /// The faces in `extra` a caller registered at runtime (#436): their
     /// program says so, and the report names them as the source.
     registered: HashSet<u16>,
+    /// What [`Self::resolve`] answered, by the active table's epoch, the
+    /// font registry's generation, and the family and style asked for.
+    /// Table cells measured each run's face again on every pass: on a
+    /// comment-heavy redline the walk through the table grew from 0 to
+    /// 89M instructions (callgrind, jubarte PR #2597). A change to the
+    /// faces clears it.
+    resolved: Mutex<HashMap<ResolveKey, (FaceRef, FontReportEntry)>>,
 }
+
+/// [`Fonts::resolved`]'s key: table epoch, registry generation, family,
+/// bold, italic.
+type ResolveKey = (u64, u64, String, bool, bool);
 
 impl<'a> Fonts<'a> {
     pub(crate) fn new() -> Self {
@@ -2722,6 +2755,7 @@ impl<'a> Fonts<'a> {
             catalogue_slots: Mutex::new(HashMap::new()),
             stand_ins: HashMap::new(),
             registered: HashSet::new(),
+            resolved: Mutex::new(HashMap::new()),
         }
     }
 
@@ -2761,6 +2795,7 @@ impl<'a> Fonts<'a> {
         bytes: &'a [u8],
         registered: Option<&(String, bool, bool)>,
     ) {
+        self.forget_resolved();
         // PDF FontFile2 carries TrueType outlines only: a CFF face (an .otf
         // or a CFF .odttf) would reach the writer unembeddable. Such a family
         // resolves as if the face were absent.
@@ -2897,6 +2932,7 @@ impl<'a> Fonts<'a> {
         widths_family: &str,
         table: &super::font_table::FontTable,
     ) {
+        self.forget_resolved();
         let key = family_token(family).to_ascii_lowercase();
         for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
             let mut visited = HashSet::new();
@@ -3146,10 +3182,36 @@ impl<'a> Fonts<'a> {
     }
 
     pub(crate) fn resolve(&self, family: &str, bold: bool, italic: bool) -> FaceRef {
-        let (face, entry) =
-            ACTIVE_FONT_TABLE.with(|slot| self.classify_in(family, bold, italic, &slot.borrow()));
+        let key: ResolveKey = (
+            ACTIVE_FONT_TABLE_EPOCH.with(Cell::get),
+            crate::registered::generation(),
+            family.to_string(),
+            bold,
+            italic,
+        );
+        let remembered = self
+            .resolved
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).cloned());
+        let (face, entry) = remembered.unwrap_or_else(|| {
+            let answer = ACTIVE_FONT_TABLE
+                .with(|slot| self.classify_in(family, bold, italic, &slot.borrow()));
+            if let Ok(mut map) = self.resolved.lock() {
+                map.insert(key, answer.clone());
+            }
+            answer
+        });
         record_font_resolution(entry);
         face
+    }
+
+    /// Drop what [`Self::resolve`] remembered: the faces it chose among
+    /// changed.
+    fn forget_resolved(&mut self) {
+        if let Ok(map) = self.resolved.get_mut() {
+            map.clear();
+        }
     }
 
     /// Resolve `family` and classify the step without recording a report row.
@@ -7744,6 +7806,36 @@ mod tests {
             FaceId::CambriaRegular,
             "leaving all conversion scopes must restore the default table"
         );
+    }
+
+    #[test]
+    fn a_remembered_resolution_follows_the_table_and_the_faces() {
+        // jubarte PR #2597: `resolve` remembers its answers. One scope's
+        // table must not answer in a later scope with another table, and
+        // a face the document adds must win over a remembered slot.
+        let table = |alt: &str| {
+            super::super::font_table::parse_font_table_xml(&format!(
+                r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                     <w:font w:name="SomeRare"><w:altName w:val="{alt}"/></w:font>
+                   </w:fonts>"#
+            ))
+        };
+        let mut fonts = Fonts::new();
+        with_font_table(table("Arial"), || {
+            assert_eq!(fonts.resolve("SomeRare", false, false), FaceId::SansRegular);
+        });
+        with_font_table(table("Consolas"), || {
+            assert_eq!(
+                fonts.resolve("SomeRare", false, false),
+                FaceId::ConsolasRegular
+            );
+        });
+        let before = fonts.resolve("SomeRare", false, false);
+        let bytes = FaceId::SerifRegular.bytes();
+        fonts.insert_embedded("SomeRare", false, false, bytes);
+        let after = fonts.resolve("SomeRare", false, false);
+        assert_ne!(after, before, "the embedded face answers once it is there");
+        assert!(matches!(after, FaceRef::Embedded(_)), "{after:?}");
     }
 
     /// The offset of a table in an sfnt face, through its directory.
