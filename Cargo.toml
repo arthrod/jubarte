@@ -164,6 +164,11 @@ union_must_use_removed = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage, coverage_nightly)'] }
 unsafe_code = "deny" # the library and CLI forbid it outright; the allocation-counting examples and tests need it
 
+[workspace.lints.rustdoc]
+# rustdoc 1.101 calls the target of [`x`](crate::m::x) in a module's docs
+# redundant; 1.100 does not resolve the link without it.
+redundant_explicit_links = "allow"
+
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }
 suspicious = { level = "warn", priority = -1 }

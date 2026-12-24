@@ -572,13 +572,13 @@ mod job_tests {
     fn mcp_confinement_job_gate_one_running_four_waiting_fifth_busy() {
         let gate = JobGate::default();
         let token = CancellationToken::new();
-        let active = ready(poll(Box::pin(gate.acquire(&token)).as_mut()));
+        let active = ready(poll(std::pin::pin!(gate.acquire(&token))));
         let mut waiting: Vec<_> = (0..4).map(|_| Box::pin(gate.acquire(&token))).collect();
         for future in &mut waiting {
             assert!(poll(future.as_mut()).is_pending());
         }
         assert!(matches!(
-            poll(Box::pin(gate.acquire(&token)).as_mut()),
+            poll(std::pin::pin!(gate.acquire(&token))),
             Poll::Ready(Err(Error::Busy))
         ));
         drop(active);
@@ -595,7 +595,7 @@ mod job_tests {
     fn mcp_confinement_cancelled_running_worker_reports_stalled_until_exit() {
         let gate = JobGate::default();
         let running_token = CancellationToken::new();
-        let active = ready(poll(Box::pin(gate.acquire(&running_token)).as_mut()));
+        let active = ready(poll(std::pin::pin!(gate.acquire(&running_token))));
         let token = CancellationToken::new();
         let mut waiting: Vec<_> = (0..4).map(|_| Box::pin(gate.acquire(&token))).collect();
         for future in &mut waiting {
@@ -609,20 +609,20 @@ mod job_tests {
             );
         }
         assert!(matches!(
-            poll(Box::pin(gate.acquire(&token)).as_mut()),
+            poll(std::pin::pin!(gate.acquire(&token))),
             Poll::Ready(Err(ref error)) if error.to_string().starts_with("STALLED:")
         ));
         drop(active);
-        drop(ready(poll(Box::pin(gate.acquire(&token)).as_mut())));
+        drop(ready(poll(std::pin::pin!(gate.acquire(&token)))));
     }
 
     #[test]
     fn mcp_confinement_waiter_admitted_after_cancelled_worker_exits() {
         let gate = JobGate::default();
         let running_token = CancellationToken::new();
-        let active = ready(poll(Box::pin(gate.acquire(&running_token)).as_mut()));
+        let active = ready(poll(std::pin::pin!(gate.acquire(&running_token))));
         let token = CancellationToken::new();
-        let mut waiter = Box::pin(gate.acquire(&token));
+        let mut waiter = std::pin::pin!(gate.acquire(&token));
         assert!(poll(waiter.as_mut()).is_pending());
 
         running_token.cancel();
@@ -640,9 +640,9 @@ mod job_tests {
     fn mcp_confinement_job_gate_cancel_and_drop_release_queue_capacity() {
         let gate = JobGate::default();
         let token = CancellationToken::new();
-        let active = ready(poll(Box::pin(gate.acquire(&token)).as_mut()));
+        let active = ready(poll(std::pin::pin!(gate.acquire(&token))));
         let cancelled = CancellationToken::new();
-        let mut waiter = Box::pin(gate.acquire(&cancelled));
+        let mut waiter = std::pin::pin!(gate.acquire(&cancelled));
         assert!(poll(waiter.as_mut()).is_pending());
         cancelled.cancel();
         assert!(matches!(
@@ -650,7 +650,7 @@ mod job_tests {
             Poll::Ready(Err(Error::Cancelled))
         ));
         assert!(matches!(
-            poll(Box::pin(gate.acquire(&cancelled)).as_mut()),
+            poll(std::pin::pin!(gate.acquire(&cancelled))),
             Poll::Ready(Err(Error::Cancelled))
         ));
         let mut abandoned = Box::pin(gate.acquire(&token));
@@ -664,7 +664,7 @@ mod job_tests {
         for future in &mut waiting {
             drop(ready(poll(future.as_mut())));
         }
-        drop(ready(poll(Box::pin(gate.acquire(&token)).as_mut())));
+        drop(ready(poll(std::pin::pin!(gate.acquire(&token)))));
     }
 }
 
@@ -697,24 +697,22 @@ mod wake_tests {
         let token = CancellationToken::new();
         let waker = Waker::from(Arc::new(CancelOnWake(token.clone())));
         let mut status = gate.active.subscribe();
-        let mut changed = Box::pin(status.changed());
+        let mut changed = std::pin::pin!(status.changed());
         assert!(
             changed
                 .as_mut()
                 .poll(&mut Context::from_waker(&waker))
                 .is_pending()
         );
-        let result = Box::pin(gate.acquire(&token))
-            .as_mut()
-            .poll(&mut Context::from_waker(Waker::noop()));
+        let result =
+            std::pin::pin!(gate.acquire(&token)).poll(&mut Context::from_waker(Waker::noop()));
         assert!(
             token.is_cancelled(),
             "status wake must cancel during this poll"
         );
         assert!(matches!(result, Poll::Ready(Err(Error::Cancelled))));
         assert!(matches!(
-            Box::pin(gate.acquire(&CancellationToken::new()))
-                .as_mut()
+            std::pin::pin!(gate.acquire(&CancellationToken::new()))
                 .poll(&mut Context::from_waker(Waker::noop())),
             Poll::Ready(Ok(_))
         ));
@@ -725,13 +723,13 @@ mod wake_tests {
         let gate = JobGate::default();
         let token = CancellationToken::new();
         let mut cx = Context::from_waker(Waker::noop());
-        let Poll::Ready(Ok(active)) = Box::pin(gate.acquire(&token)).as_mut().poll(&mut cx) else {
+        let Poll::Ready(Ok(active)) = std::pin::pin!(gate.acquire(&token)).poll(&mut cx) else {
             panic!("first job not admitted")
         };
         let counter = Arc::new(WakeCount::default());
         let waker = Waker::from(counter.clone());
         let mut cx = Context::from_waker(&waker);
-        let mut waiting = Box::pin(gate.acquire(&token));
+        let mut waiting = std::pin::pin!(gate.acquire(&token));
         assert!(waiting.as_mut().poll(&mut cx).is_pending());
         drop(active);
         assert!(
@@ -745,7 +743,7 @@ mod wake_tests {
         ));
         let token = CancellationToken::new();
         assert!(matches!(
-            Box::pin(gate.acquire(&token)).as_mut().poll(&mut cx),
+            std::pin::pin!(gate.acquire(&token)).poll(&mut cx),
             Poll::Ready(Ok(_))
         ));
     }
