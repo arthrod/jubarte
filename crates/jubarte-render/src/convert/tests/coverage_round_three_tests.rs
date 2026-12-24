@@ -5297,7 +5297,7 @@ mod coverage_deep_layout_tests {
         img.kind = ImageKind::Rgb {
             width: 1,
             height: 1,
-            bytes: vec![255, 0, 0],
+            bytes: vec![255, 0, 0].into(),
             alpha: None,
         };
         let mut run = TextRun::new(INLINE_PIC, Defaults::word().run);
@@ -5443,7 +5443,7 @@ mod coverage_deep_layout_tests {
                 image.kind = ImageKind::Jpeg {
                     width: 1,
                     height: 1,
-                    bytes: vec![],
+                    bytes: vec![].into(),
                     components: 3,
                 };
             }
@@ -6725,8 +6725,8 @@ mod coverage_deep_layout_tests {
         img.kind = ImageKind::Rgb {
             width: 1,
             height: 1,
-            bytes: vec![10, 20, 30],
-            alpha: Some(vec![128]),
+            bytes: vec![10, 20, 30].into(),
+            alpha: Some(vec![128].into()),
         };
         img.inset = [1.0, 2.0, 3.0, 4.0];
         img.crop = Some([0.1, 0.2, 0.3, 0.1]);
@@ -6752,8 +6752,8 @@ mod coverage_deep_layout_tests {
         };
         assert_eq!((*x, *y, *dw, *dh), (11.0, 24.0, 96.0, 74.0));
         assert_eq!((*width, *height), (1, 1));
-        assert_eq!(bytes, &[10, 20, 30]);
-        assert_eq!(alpha.as_deref(), Some([128].as_slice()));
+        assert_eq!(&bytes[..], &[10, 20, 30]);
+        assert_eq!(alpha.as_deref().map(Vec::as_slice), Some([128].as_slice()));
         assert_eq!(*crop, img.crop);
         assert_eq!(*rotate_deg, 45.0);
         assert!(*oval);
@@ -6811,7 +6811,7 @@ mod coverage_deep_layout_tests {
         }
         assert_eq!(img.inset, [1.0, 2.0, 3.0, 4.0]);
         assert!(
-            matches!(&img.kind, ImageKind::Rgb { bytes, alpha: Some(alpha), .. } if bytes == &[10, 20, 30] && alpha == &[128])
+            matches!(&img.kind, ImageKind::Rgb { bytes, alpha: Some(alpha), .. } if bytes[..] == [10, 20, 30] && alpha[..] == [128])
         );
     }
 
@@ -6823,7 +6823,7 @@ mod coverage_deep_layout_tests {
         img.kind = ImageKind::Rgb {
             width: 1,
             height: 1,
-            bytes: vec![10, 20, 30],
+            bytes: vec![10, 20, 30].into(),
             alpha: None,
         };
         img
@@ -6896,7 +6896,7 @@ mod coverage_deep_layout_tests {
                             bytes,
                             ..
                         } => {
-                            assert_eq!(bytes, &[10, 20, 30]);
+                            assert_eq!(&bytes[..], &[10, 20, 30]);
                             Some((*x, *y, *dw, *dh))
                         }
                         _ => None,
