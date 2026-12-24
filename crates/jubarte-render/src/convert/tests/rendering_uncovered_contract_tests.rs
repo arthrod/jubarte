@@ -359,6 +359,7 @@ fn endnotes_keep_contentful_tables_in_source_order_and_number_their_own_marks() 
         authors: RefCell::new(AuthorColors::default()),
         comments: HashMap::new(),
         open_comments: RefCell::new(Vec::new()),
+        compat_mode: std::cell::OnceCell::new(),
     };
     let mut blocks = Vec::new();
     push_endnote_blocks(
@@ -658,13 +659,17 @@ fn source_metafile_picture_effects_preserve_every_pixel_and_owned_text_record() 
             panic!("{name}: WMF raster layer")
         };
         assert_eq!((*width, *height), (4, 4));
-        assert_eq!(bytes, &expected.repeat(16), "{name}");
+        assert_eq!(&bytes[..], &expected.repeat(16)[..], "{name}");
         let expected_alpha = soft.then(|| {
             vec![
                 128, 128, 128, 128, 128, 255, 255, 128, 128, 255, 255, 128, 128, 128, 128, 128,
             ]
         });
-        assert_eq!(alpha, &expected_alpha, "{name}");
+        assert_eq!(
+            alpha.as_deref().map(Vec::as_slice),
+            expected_alpha.as_deref(),
+            "{name}"
+        );
         let mut layout = Layout::new(&fonts, compact_page(), HfChrome::default(), 15);
         layout.emit_image_in(img, &Defaults::word().para);
         assert_eq!(layout.pages.len(), 1);
@@ -862,7 +867,7 @@ fn hide_mark_retains_authored_terminal_media_and_nested_table_carriers() {
                             let ImageKind::Rgb { bytes, .. } = raster.as_ref() else {
                                 panic!("WMF raster")
                             };
-                            assert_eq!(bytes, &vec![0_u8; 48]);
+                            assert_eq!(&bytes[..], &[0_u8; 48][..]);
                         }
                         if kind == "textbox" {
                             let box_ = &tail.boxes[0];
@@ -1008,7 +1013,7 @@ fn hide_mark_retains_authored_terminal_media_and_nested_table_carriers() {
                         raster_ops.first()
                     {
                         assert_eq!((*x, *dw, *dh, *w, *h), (24.0, 40.0, 20.0, 4, 4));
-                        assert_eq!(*bytes, &vec![0_u8; 48]);
+                        assert_eq!(&bytes[..], &[0_u8; 48][..]);
                         assert_eq!(**alpha, None);
                         assert_eq!(*crop, None);
                         assert_eq!(*rot, 0.0);
@@ -1641,8 +1646,8 @@ fn duotone_resolves_system_preset_and_desaturated_colors_and_keeps_alpha() {
     let source = ImageKind::Rgb {
         width: 3,
         height: 1,
-        bytes: vec![255, 0, 0, 0, 255, 0, 0, 0, 255],
-        alpha: Some(vec![0, 128, 255]),
+        bytes: vec![255, 0, 0, 0, 255, 0, 0, 0, 255].into(),
+        alpha: Some(vec![0, 128, 255].into()),
     };
     let ImageKind::Rgb {
         width,
@@ -1654,8 +1659,11 @@ fn duotone_resolves_system_preset_and_desaturated_colors_and_keeps_alpha() {
         panic!("RGB retained")
     };
     assert_eq!((width, height), (3, 1));
-    assert_eq!(bytes, [54, 54, 54, 182, 182, 182, 18, 18, 18]);
-    assert_eq!(alpha, Some(vec![0, 128, 255]));
+    assert_eq!(&bytes[..], &[54, 54, 54, 182, 182, 182, 18, 18, 18][..]);
+    assert_eq!(
+        alpha.as_deref().map(Vec::as_slice),
+        Some(&[0, 128, 255][..])
+    );
 }
 
 #[test]
@@ -1996,6 +2004,7 @@ fn walk_memory(content: &str) -> (Vec<Block>, PageSetup) {
         authors: RefCell::new(AuthorColors::default()),
         comments: HashMap::new(),
         open_comments: RefCell::new(Vec::new()),
+        compat_mode: std::cell::OnceCell::new(),
     };
     let mut blocks = Vec::new();
     walk_container(
@@ -2333,7 +2342,7 @@ fn nested_tall_row_cut_respects_exact_height_and_cant_split_ownership() {
 }
 
 #[test]
-fn vertical_merge_from_xml_blocks_row_cut_without_losing_restart_text() {
+fn vertical_merge_from_xml_cuts_the_restart_row_without_losing_restart_text() {
     let fonts = embedded_fonts();
     let source = format!(
         r#"<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:vMerge w:val="restart"/></w:tcPr>{}{}</w:tc></w:tr><w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr><w:p/></w:tc></w:tr></w:tbl>"#,
@@ -2346,7 +2355,14 @@ fn vertical_merge_from_xml_blocks_row_cut_without_losing_restart_text() {
     assert_eq!(rows[0][0].rowspan, 2);
     assert_eq!(cell_text(&rows[0][0]), "FirstSecond");
     let lay = Layout::new(&fonts, compact_page(), HfChrome::default(), 15);
-    assert!(lay.split_row_cells(&rows[0], 20.0, &cols).is_none());
+    // A row that starts a vertical merge is cut like any other row
+    // (#366): the head keeps the text that fits and the tail carries
+    // the rest, so the merge's text is not lost.
+    let (head, tail, _) = lay
+        .split_row_cells(&rows[0], 30.0, &cols)
+        .expect("the row that starts the merge is cut");
+    assert_eq!(cell_text(&head[0]), "First");
+    assert_eq!(cell_text(&tail[0]), "Second");
     assert!(rows[1].is_empty());
 }
 
@@ -2783,13 +2799,16 @@ fn opc_image_routing_retains_literal_pixels_crop_rotation_and_effect_extent() {
             panic!("decoded memory PNG")
         };
         assert_eq!((*width, *height), (2, 2));
-        assert_eq!(bytes, &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]);
         assert_eq!(
-            alpha,
-            &Some(if soft {
-                vec![128, 64, 32, 0]
+            &bytes[..],
+            &[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]
+        );
+        assert_eq!(
+            alpha.as_deref().map(Vec::as_slice),
+            Some(if soft {
+                &[128, 64, 32, 0][..]
             } else {
-                vec![255, 128, 64, 0]
+                &[255, 128, 64, 0][..]
             })
         );
         let mut lay = Layout::new(&fonts, compact_page(), HfChrome::default(), 15);
@@ -3422,7 +3441,7 @@ fn missing_thaana_face_routes_owned_text_to_style_specific_bundled_fallback() {
             style.family = "Arial".into();
             style.bold = bold;
             assert!(fonts.thaana_glyph_fallback(bold).is_none());
-            assert!(script_glyph_fallback(&fonts, &style, text).is_none());
+            assert!(script_glyph_fallback(&fonts, &style, text).is_empty());
             let actual = ink_face(&fonts, &style, text);
             let expected = if thaana {
                 if bold {
@@ -4141,6 +4160,50 @@ fn old_fixed_table_layout_uses_only_its_own_row_or_cell_history_in_word_mode() {
     }
 }
 #[test]
+fn an_empty_paragraphs_strut_takes_a_bold_or_italic_only_mark() {
+    // PR #350 review: the strut of an empty paragraph took the mark's rPr
+    // only when it named a size, a font or a style, so a mark that is only
+    // bold or italic lost it; the strut is the mark's effective run
+    // properties (#345).
+    let sheet = matrix_styles("");
+    let pkg = package();
+    for (mark, bold, italic) in [
+        ("<w:b/>", true, false),
+        ("<w:i/>", false, true),
+        ("<w:b/><w:i/><w:sz w:val='28'/>", true, true),
+        ("", false, false),
+    ] {
+        let (dom, root) = xml(&format!("<w:p><w:pPr><w:rPr>{mark}</w:rPr></w:pPr></w:p>"));
+        let ctx = WalkCtx {
+            pkg: &pkg,
+            main: "word/document.xml",
+            sheet: &sheet,
+            sects: &[],
+            authors: RefCell::new(AuthorColors::default()),
+            comments: HashMap::new(),
+            open_comments: RefCell::new(Vec::new()),
+            compat_mode: std::cell::OnceCell::new(),
+        };
+        let block = paragraph_block(
+            &ctx,
+            &dom,
+            dom.element(root, &W::p()).unwrap(),
+            false,
+            &mut linked_matrix_numbering(false),
+        );
+        let Block::Paragraph { ref runs, .. } = block else {
+            panic!("empty paragraph")
+        };
+        assert_eq!(run_text(runs), " ", "{mark}: the strut");
+        assert_eq!(
+            (runs[0].style.bold, runs[0].style.italic),
+            (bold, italic),
+            "{mark}: the strut's style"
+        );
+    }
+}
+
+#[test]
 fn direct_num_id_zero_removes_only_the_inherited_list_geometry() {
     let sheet = matrix_styles(
         "<w:style w:type='paragraph' w:styleId='List'><w:pPr><w:numPr><w:numId w:val='4'/></w:numPr><w:ind w:left='720' w:hanging='360'/></w:pPr></w:style>",
@@ -4166,6 +4229,7 @@ fn direct_num_id_zero_removes_only_the_inherited_list_geometry() {
             authors: RefCell::new(AuthorColors::default()),
             comments: HashMap::new(),
             open_comments: RefCell::new(Vec::new()),
+            compat_mode: std::cell::OnceCell::new(),
         };
         let block = paragraph_block(
             &ctx,
@@ -4593,7 +4657,8 @@ fn footnote_part_routes_structural_types_and_preserves_authored_separator_and_sp
                 },
                 content.into_bytes(),
             );
-            let (notes, separator) = load_footnotes(&pkg, "word/document.xml", &sheet());
+            let parts = load_footnote_parts(&pkg, "word/document.xml", &sheet());
+            let (notes, separator) = (parts.notes, parts.separator);
             assert_eq!(notes.len(), 1);
             let p = &notes["7"][0];
             assert_eq!(run_text(&p.runs), "Owned");
@@ -4629,7 +4694,8 @@ fn footnote_part_routes_structural_types_and_preserves_authored_separator_and_sp
             }
         }
     }
-    let (notes, separator) = load_footnotes(&package(), "word/document.xml", &sheet());
+    let parts = load_footnote_parts(&package(), "word/document.xml", &sheet());
+    let (notes, separator) = (parts.notes, parts.separator);
     assert!(notes.is_empty() && separator.is_empty());
 }
 
@@ -4667,12 +4733,16 @@ fn footnote_reservation_claims_once_and_note_paint_preserves_line_and_indent_geo
                 fonts.get(FaceId::CarlitoRegular).single_line_pt(11.0)
             };
             assert!((lay.added_footnote_h(&[reference.clone()]) - 25.0 - sep).abs() < 0.001);
-            lay.claim_line_footnotes(&[reference.clone(), reference.clone()]);
-            assert_eq!(lay.page_fn_ids, ["7"]);
+            let floor = lay.body_floor;
+            lay.place_line_notes(&[reference.clone(), reference.clone()], floor + 500.0);
+            assert_eq!(lay.page_notes, vec![NotePart::whole("7", 1)]);
             assert!((lay.body_floor - before - 25.0 - sep).abs() < 0.001);
             assert_eq!(lay.added_footnote_h(&[reference]), 0.0);
-            assert_eq!(lay.paint_one_footnote("missing", 200.0, 252.0), 200.0);
-            let end = lay.paint_one_footnote("7", 200.0, 252.0);
+            assert_eq!(
+                lay.paint_note_part(&NotePart::whole("missing", 0), 200.0, 252.0),
+                200.0
+            );
+            let end = lay.paint_note_part(&NotePart::whole("7", 1), 200.0, 252.0);
             assert!((end - 175.0).abs() < 0.001);
             let ink = lay.pages[0]
                 .ops
@@ -4926,6 +4996,7 @@ fn endnote_bag_observes_reference_order_once_and_flushes_only_authored_section_e
                 authors: RefCell::new(AuthorColors::default()),
                 comments: HashMap::new(),
                 open_comments: RefCell::new(Vec::new()),
+                compat_mode: std::cell::OnceCell::new(),
             };
             let (dom, root) = xml(&format!(
                 "<w:p><w:r><w:endnoteReference w:id='8'/><w:endnoteReference w:id='7'/><w:endnoteReference w:id='8'/><w:endnoteReference/><w:endnoteReference w:id='99'/></w:r></w:p><w:sectPr><w:endnotePr><w:pos w:val='{}'/></w:endnotePr></w:sectPr>",
@@ -5470,10 +5541,10 @@ fn chrome_image_rows_retain_each_pixel_owner_and_authored_edge_spacing() {
                             };
                             assert_eq!((*width, *height), (2, 2));
                             assert_eq!(
-                                bytes.as_slice(),
+                                &bytes[..],
                                 [255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]
                             );
-                            assert_eq!(alpha.as_ref().unwrap().as_slice(), [255, 128, 64, 0]);
+                            assert_eq!(&alpha.as_ref().unwrap()[..], [255, 128, 64, 0]);
                         }
                         assert_eq!(dom.serialize_element(root), source);
                     }

@@ -884,7 +884,28 @@ fn border_el(dom: &Dom, borders: NodeId, local: &str) -> Option<NodeId> {
     })
 }
 
-pub(super) fn parse_border_edge(dom: &Dom, el: NodeId) -> Option<([f32; 3], f32)> {
+/// A border edge with the line style it names (#431): a dotted rule
+/// paints marks, a double one keeps its three strokes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BorderEdge {
+    pub(super) color: [f32; 3],
+    pub(super) width: f32,
+    pub(super) line: BorderLine,
+}
+
+/// The line style a `w:val` names. A dotted rule paints marks of its
+/// width on a pitch of twice that width (Word's own squares are 0.48pt
+/// on a 0.96pt pitch for sz=4, #431); a double one keeps its three
+/// strokes; every other style paints as one bar, as it always did.
+fn border_line_of(val: &str) -> BorderLine {
+    match val {
+        "double" => BorderLine::Double,
+        "dotted" => BorderLine::Dotted,
+        _ => BorderLine::Single,
+    }
+}
+
+pub(super) fn parse_border_edge_full(dom: &Dom, el: NodeId) -> Option<BorderEdge> {
     let val = attr_any(dom, el, "val").unwrap_or("single");
     if val == "nil" || val == "none" {
         return None;
@@ -905,8 +926,19 @@ pub(super) fn parse_border_edge(dom: &Dom, el: NodeId) -> Option<([f32; 3], f32)
     // single 0.72, a sz=24 single 2.88; a double insideH stacks 2.25 into
     // the next row's pitch). 4910ce2060's double-rimmed rows sat 1.5
     // high. The painter fills the room as one band.
-    let strokes = if val == "double" { 3.0 } else { 1.0 };
-    Some((color, (sz / 8.0 * strokes).max(0.24)))
+    let line = border_line_of(val);
+    let strokes = if line == BorderLine::Double { 3.0 } else { 1.0 };
+    Some(BorderEdge {
+        color,
+        width: (sz / 8.0 * strokes).max(0.24),
+        line,
+    })
+}
+
+/// The edge without its line style: the unit test's view of one.
+#[cfg(test)]
+pub(super) fn parse_border_edge(dom: &Dom, el: NodeId) -> Option<([f32; 3], f32)> {
+    parse_border_edge_full(dom, el).map(|e| (e.color, e.width))
 }
 
 pub(super) fn parse_tbl_borders(dom: &Dom, parent: NodeId) -> Option<TblBorders> {
@@ -919,34 +951,44 @@ pub(super) fn parse_tbl_borders(dom: &Dom, parent: NodeId) -> Option<TblBorders>
         inside_h: false,
         inside_v: false,
         color: [0.0, 0.0, 0.0],
-        width: 0.5,
-        outer_width: 0.5,
+        widths: TblBorderWidths::default(),
+        lines: TblBorderLines::default(),
     };
+    // Every edge keeps the width it names (#430): a table whose top rule
+    // is 1pt and whose bottom rule is 0.5pt draws both at their own.
     let (mut outer, mut inner) = (None, None);
-    for (local, flag) in [
-        ("top", &mut out.top),
-        ("bottom", &mut out.bottom),
-        ("left", &mut out.left),
-        ("right", &mut out.right),
-        ("insideH", &mut out.inside_h),
-        ("insideV", &mut out.inside_v),
-    ] {
+    for local in ["top", "bottom", "left", "right", "insideH", "insideV"] {
         let Some(el) = border_el(dom, borders, local) else {
             continue;
         };
-        let Some((color, width)) = parse_border_edge(dom, el) else {
+        let Some(edge) = parse_border_edge_full(dom, el) else {
             continue;
         };
-        *flag = true;
-        out.color = color;
+        out.set_edge(local, true, edge.width);
+        // Each edge keeps the line style it names (#431): a dotted inside
+        // rule paints marks, the rim around it keeps its bar.
+        out.set_line(local, edge.line);
+        out.color = edge.color;
         if local.starts_with("inside") {
-            inner = Some(width);
+            inner = Some(edge.width);
         } else {
-            outer = Some(width);
+            outer = Some(edge.width);
         }
     }
-    out.width = inner.or(outer).unwrap_or(0.5);
-    out.outer_width = outer.or(inner).unwrap_or(0.5);
+    // An edge that names no width keeps the width of its class: the rim
+    // takes the inside rules' width and the inside rules the rim's.
+    let rim = outer.or(inner).unwrap_or(0.5);
+    let inside = inner.or(outer).unwrap_or(0.5);
+    for local in ["top", "bottom", "left", "right"] {
+        if !out.edge(local).0 {
+            out.set_edge(local, false, rim);
+        }
+    }
+    for local in ["insideH", "insideV"] {
+        if !out.edge(local).0 {
+            out.set_edge(local, false, inside);
+        }
+    }
     // Present `w:tblBorders` is a real override, including all-none
     // (file_22 / sd_2517). Returning None here used to inherit TableGrid.
     Some(out)
@@ -961,25 +1003,45 @@ pub(super) fn row_exception_cell_borders(
     first_col: bool,
     last_col: bool,
 ) -> CellBorders {
-    let edge =
-        |rim: bool, on: bool| on.then_some((b.color, if rim { b.outer_width } else { b.width }));
+    // Each edge keeps the width it names (#430): a row's exception may
+    // name a 1pt top rule and a 0.5pt bottom one.
+    let edge = |local: &str, on: bool| on.then_some((b.color, b.edge(local).1));
     CellBorders {
-        top: edge(first_row, if first_row { b.top } else { b.inside_h }),
-        bottom: edge(last_row, if last_row { b.bottom } else { b.inside_h }),
-        left: edge(first_col, if first_col { b.left } else { b.inside_v }),
-        right: edge(last_col, if last_col { b.right } else { b.inside_v }),
+        top: edge(
+            if first_row { "top" } else { "insideH" },
+            if first_row { b.top } else { b.inside_h },
+        ),
+        bottom: edge(
+            if last_row { "bottom" } else { "insideH" },
+            if last_row { b.bottom } else { b.inside_h },
+        ),
+        left: edge(
+            if first_col { "left" } else { "insideV" },
+            if first_col { b.left } else { b.inside_v },
+        ),
+        right: edge(
+            if last_col { "right" } else { "insideV" },
+            if last_col { b.right } else { b.inside_v },
+        ),
+        // The line style of the edge each side stands for (#431).
+        lines: CellBorderLines {
+            top: b.line(if first_row { "top" } else { "insideH" }),
+            bottom: b.line(if last_row { "bottom" } else { "insideH" }),
+            left: b.line(if first_col { "left" } else { "insideV" }),
+            right: b.line(if last_col { "right" } else { "insideV" }),
+        },
     }
 }
 
 /// A cell's `w:tcBorders` edge by edge (top, bottom, left, right): the
 /// outer `None` is an edge the cell does not name, `Some(None)` one it
 /// names as none.
-type TcEdge = Option<Option<([f32; 3], f32)>>;
+type TcEdge = Option<Option<BorderEdge>>;
 
 pub(super) fn parse_tc_border_spec(dom: &Dom, cell: NodeId) -> Option<[TcEdge; 4]> {
     let pr = cell_pr(dom, cell)?;
     let borders = direct_named(dom, pr, "tcBorders")?;
-    let edge = |name: &str| border_el(dom, borders, name).map(|el| parse_border_edge(dom, el));
+    let edge = |name: &str| border_el(dom, borders, name).map(|el| parse_border_edge_full(dom, el));
     Some([edge("top"), edge("bottom"), edge("left"), edge("right")])
 }
 
@@ -990,11 +1052,21 @@ fn parse_style_pr_tc_borders(dom: &Dom, pr: NodeId) -> Option<CellBorders> {
 
 fn parse_tc_borders_el(dom: &Dom, pr: NodeId) -> Option<CellBorders> {
     let borders = direct_named(dom, pr, "tcBorders")?;
+    let edge =
+        |name: &str| border_el(dom, borders, name).and_then(|el| parse_border_edge_full(dom, el));
+    let (top, bottom, left, right) = (edge("top"), edge("bottom"), edge("left"), edge("right"));
     Some(CellBorders {
-        top: border_el(dom, borders, "top").and_then(|el| parse_border_edge(dom, el)),
-        bottom: border_el(dom, borders, "bottom").and_then(|el| parse_border_edge(dom, el)),
-        left: border_el(dom, borders, "left").and_then(|el| parse_border_edge(dom, el)),
-        right: border_el(dom, borders, "right").and_then(|el| parse_border_edge(dom, el)),
+        top: top.map(|e| (e.color, e.width)),
+        bottom: bottom.map(|e| (e.color, e.width)),
+        left: left.map(|e| (e.color, e.width)),
+        right: right.map(|e| (e.color, e.width)),
+        // Each edge keeps the line style it names (#431).
+        lines: CellBorderLines {
+            top: top.map_or(BorderLine::Single, |e| e.line),
+            bottom: bottom.map_or(BorderLine::Single, |e| e.line),
+            left: left.map_or(BorderLine::Single, |e| e.line),
+            right: right.map_or(BorderLine::Single, |e| e.line),
+        },
     })
 }
 
@@ -1368,29 +1440,73 @@ pub(super) fn is_thaana(c: char) -> bool {
     ('\u{0780}'..='\u{07BF}').contains(&c)
 }
 
-/// The face Word paints `text` in when its own face lacks the glyphs:
-/// Word's Thaana or CJK face for those scripts, else none (Arial).
-pub(super) fn script_glyph_fallback(
-    fonts: &Fonts,
-    style: &RunStyle,
-    text: &str,
-) -> Option<FaceRef> {
+/// The faces Word paints `text` in when its own face lacks the
+/// glyphs: Word's Thaana or CJK face for those scripts, else none
+/// (Arial). For East Asian text the CJK face is the first of Word's
+/// fallback cascade, and the faces below it follow (#382).
+pub(super) fn script_glyph_fallback(fonts: &Fonts, style: &RunStyle, text: &str) -> Vec<FaceRef> {
     let bold = style.bold;
     if text.chars().any(is_thaana) {
-        return fonts.thaana_glyph_fallback(bold);
+        return fonts.thaana_glyph_fallback(bold).into_iter().collect();
     }
     if text.chars().any(is_hangul) {
-        return fonts.hangul_glyph_fallback(bold);
+        return fonts.hangul_glyph_fallback(bold).into_iter().collect();
     }
     if text.chars().any(is_thai) {
-        return fonts.script_fallback(font::THAI_FALLBACK, bold);
+        return fonts
+            .script_fallback(font::THAI_FALLBACK, bold)
+            .into_iter()
+            .collect();
     }
     if text.chars().any(is_devanagari) {
-        return fonts.script_fallback(font::DEVANAGARI_FALLBACK, bold);
+        return fonts
+            .script_fallback(font::DEVANAGARI_FALLBACK, bold)
+            .into_iter()
+            .collect();
     }
-    fonts
-        .cjk_glyph_fallback(bold, style.family_ea.as_deref())
-        .filter(|_| text.chars().any(|c| is_cjk(c) || is_enclosed_alnum(c)))
+    if !text.chars().any(|c| is_cjk(c) || is_enclosed_alnum(c)) {
+        return Vec::new();
+    }
+    fonts.cjk_fallback_cascade(bold, style.family_ea.as_deref())
+}
+
+/// The pieces of `text` in a fallback cascade: each character takes the
+/// first face whose cmap has it (#382). A character no face has stays in
+/// the first face, which paints it as .notdef, and a space stays with
+/// the text around it.
+pub(super) fn cascade_pieces<'t>(
+    fonts: &Fonts,
+    cascade: &[FaceRef],
+    text: &'t str,
+) -> Vec<(FaceRef, &'t str)> {
+    let Some(&first) = cascade.first() else {
+        return Vec::new();
+    };
+    let mut out: Vec<(FaceRef, &'t str)> = Vec::new();
+    let mut start = 0usize;
+    let mut current = first;
+    for (at, c) in text.char_indices() {
+        let face = if c.is_whitespace() {
+            current
+        } else {
+            cascade
+                .iter()
+                .copied()
+                .find(|face| fonts.get(*face).glyph(c) != 0)
+                .unwrap_or(first)
+        };
+        if face != current {
+            if at > start {
+                out.push((current, &text[start..at]));
+            }
+            start = at;
+            current = face;
+        }
+    }
+    if start < text.len() {
+        out.push((current, &text[start..]));
+    }
+    out
 }
 
 /// ① to ⓿ and ⒇: a Latin face rarely has them, and Word paints them from
@@ -1418,6 +1534,12 @@ pub(super) fn is_devanagari(c: char) -> bool {
 /// A character a script fallback paints when its face has none.
 pub(super) fn takes_script_fallback(c: char) -> bool {
     is_rtl_char(c) || takes_cjk_fallback(c) || is_thai(c) || is_devanagari(c)
+}
+
+/// The zero-width format characters: they join, break or hide a word
+/// without painting a mark of their own (#391).
+pub(super) fn is_zero_width_char(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200D}' | '\u{2060}' | '\u{FEFF}')
 }
 
 /// Hebrew, Arabic, Syriac, Thaana, NKo and their presentation forms.

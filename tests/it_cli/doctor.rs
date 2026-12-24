@@ -8,7 +8,7 @@
 //!
 //! Each test runs the binary with the machine's fonts out of reach
 //! (`JUBARTE_SYSTEM_FONTS=off`) and a font folder of its own, and asks
-//! `doctor --json` whether the build embeds the 16 programs: the same
+//! `doctor --json` whether the build embeds the 17 programs: the same
 //! test states what a default build and a slim one (`--no-default-features
 //! --features cli`) must each do, on any machine.
 
@@ -40,7 +40,8 @@ fn hermetic(fonts: &Path) -> Command {
     command
 }
 
-/// The 16 programs of the repository, staged as a machine's fonts.
+/// The 17 programs of the repository, staged as a machine's fonts: the
+/// four substitute families in four styles each, and Jubarte Math (#387).
 fn staged_fonts(fonts: &Path) -> Vec<PathBuf> {
     let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/jubarte-render/assets/fonts");
     std::fs::create_dir_all(fonts).unwrap();
@@ -237,11 +238,11 @@ fn a_slim_build_draws_with_the_faces_of_jubartes_own_font_folder() {
     let dir = tempfile::tempdir().unwrap();
     let fonts = dir.path().join("fonts");
     let staged = staged_fonts(&fonts);
-    assert_eq!(staged.len(), 16, "the repository's 16 programs");
+    assert_eq!(staged.len(), 17, "the repository's 17 programs");
     let report = doctor(&fonts);
     assert_eq!(report["missing"], json!([]), "{report}");
     for family in report["families"].as_array().unwrap() {
-        // The folder's 16 faces are found, embedded or not.
+        // The folder's 16 substitute faces are found, embedded or not.
         assert_eq!(styles(family, "host"), STYLES, "{family}");
         assert!(styles(family, "missing").is_empty(), "{family}");
     }

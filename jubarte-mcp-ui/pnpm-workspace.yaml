@@ -13,3 +13,6 @@ overrides:
   # (Dependabot #10, < 7.1.1): cross-spawn, through @modelcontextprotocol/client;
   # nothing of it reaches the built card (a browser bundle with no child_process).
   cross-spawn: 7.1.2
+  # Dependabot #11 and #12 (>= 7.0.0, < 8.1.1): parse5, which jsdom 26 asks for
+  # as ^7; only the tests run jsdom, and nothing of parse5 reaches the built card.
+  parse5: 8.1.1

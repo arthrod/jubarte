@@ -237,12 +237,17 @@ pub(super) fn collect_hf_tables(
                     attr_any(dom, n, "relativeTo") == Some("margin")
                         && matches!(attr_any(dom, n, "alignment"), Some("right" | "center"))
                 });
-            let frame_align = dom
+            let frame_pr = dom
                 .element(*p, &W::p_pr())
-                .and_then(|ppr| first_named(dom, ppr, "framePr"))
+                .and_then(|ppr| first_named(dom, ppr, "framePr"));
+            let frame_align = frame_pr
                 .and_then(|fp| attr_any(dom, fp, "xAlign"))
                 .filter(|_| !spans_margins);
             if matches!(frame_align, Some("right" | "center")) {
+                return false;
+            }
+            // A left frame floats too: it is no text of its own (#380).
+            if hf_para_is_left_frame(dom, *p) {
                 return false;
             }
             let (_, base) = para_base(dom, *p, sheet, None);
@@ -271,6 +276,9 @@ pub(super) fn collect_hf_tables(
             .descendants(root, Some(&W::p()))
             .into_iter()
             .filter(|p| p.0 > prev && p.0 < tbl.0 && hf_node_is_top_level(dom, root, *p))
+            // A left frame floats: it adds no line above the table (PR
+            // #383 review).
+            .filter(|p| !hf_para_is_left_frame(dom, *p))
             .map(|p| {
                 let (pstyle, mut mark) = para_base(dom, p, sheet, None);
                 if let Some(rpr) = dom
@@ -308,7 +316,7 @@ pub(super) fn collect_hf_tables(
             w: hf_table_width_pt(dom, tbl),
             h: 0.0,
             color: borders.map_or([0.0; 3], |b| b.color),
-            width: borders.map_or(0.0, |b| b.width),
+            width: borders.map_or(0.0, |b| b.widths.inside_h),
             top: false,
             bottom: false,
             left: false,
@@ -489,6 +497,7 @@ pub(super) fn chrome_part_xml(
         authors: RefCell::new(AuthorColors::default()),
         comments: HashMap::new(),
         open_comments: RefCell::new(Vec::new()),
+        compat_mode: std::cell::OnceCell::new(),
     };
     let mut frame: Option<(String, Vec<NodeId>)> = None;
     for para in part_dom.descendants(root, Some(&W::p())) {
@@ -816,6 +825,7 @@ pub(super) fn chrome_part_xml(
                             dist_t: 0.0,
                             dist_b: 0.0,
                             effect_b: 0.0,
+                            effect_r: 0.0,
                             h_rel: RelFrame::Page,
                             v_rel: RelFrame::Page,
                             v_off: None,
@@ -1194,7 +1204,6 @@ fn first_para_align(dom: &Dom, root: NodeId) -> Align {
         chap_num: None,
         fill: None,
         list_jc_right: false,
-        empty_toc_field: false,
     };
     apply_ppr(dom, ppr, &mut style);
     style.align

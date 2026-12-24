@@ -39,11 +39,58 @@ SUMMARIES = [
 
 # The first lines of every gh stub: an engine call names its repository
 # (#1747), so a stray GH_REPO in the releaser's shell cannot redirect it.
-GH_BOUND = """case " $* " in
-  *" -R jandira-tech/jubarte "*) ;;
-  *) echo "gh not bound to jandira-tech/jubarte: $*" >&2; exit 8 ;;
+# `gh api` has no -R (gh 2.106 refuses it): its endpoint path binds it,
+# wherever in the argument list the endpoint sits — a flags-first call
+# (`gh api -X DELETE repos/…`) puts a flag in $2.
+GH_BOUND = """case "$1" in
+  api)
+    bound=""
+    for arg in "$@"; do
+      case "$arg" in
+        repos/jandira-tech/jubarte|repos/jandira-tech/jubarte/*) bound=1; break ;;
+      esac
+    done
+    [ -n "$bound" ] || { echo "gh api not bound to jandira-tech/jubarte: $*" >&2; exit 8; } ;;
+  *)
+    case " $* " in
+      *" -R jandira-tech/jubarte "*) ;;
+      *) echo "gh not bound to jandira-tech/jubarte: $*" >&2; exit 8 ;;
+    esac ;;
 esac
 """
+
+
+class GhBound(unittest.TestCase):
+    """The binding guard every gh stub in this file starts with: gh api is
+    bound by its endpoint path alone (it has no -R), and every other gh
+    command must carry -R jandira-tech/jubarte itself."""
+
+    def run_gh(self, *args: str) -> subprocess.CompletedProcess[str]:
+        d = Path(tempfile.mkdtemp(prefix="gh_bound_"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        exe = d / "gh"
+        exe.write_text("#!/bin/bash\n" + GH_BOUND + "exit 0\n")
+        exe.chmod(0o755)
+        return subprocess.run([str(exe), *args], capture_output=True, text=True)
+
+    def test_an_endpoint_first_api_call_passes(self) -> None:
+        self.assertEqual(self.run_gh("api", "repos/jandira-tech/jubarte/environments").returncode, 0)
+
+    def test_a_flag_first_api_call_still_finds_the_endpoint(self) -> None:
+        # Kilo review comment 5000178984: the guard read $2 alone, so a call
+        # written flags-first failed with "not bound" — a message about repo
+        # binding where the real problem would be argument order.
+        r = self.run_gh("api", "-X", "DELETE", "repos/jandira-tech/jubarte/environments/x/deployment-branch-policies/9")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_an_endpoint_under_another_owner_is_refused(self) -> None:
+        r = self.run_gh("api", "repos/someone-else/jubarte/environments")
+        self.assertEqual(r.returncode, 8)
+        self.assertIn("gh api not bound", r.stderr)
+
+    def test_a_non_api_command_without_r_is_refused(self) -> None:
+        r = self.run_gh("run", "list")
+        self.assertEqual(r.returncode, 8)
 
 
 class ReleaseArgs(unittest.TestCase):
@@ -2700,6 +2747,58 @@ GH_FALLBACK_STUB = "#!/bin/bash\n" + GH_BOUND + r"""case "$1 $2" in
       echo checked > "$dir/skill-checked/jubarte-skill-9.9.9-linux-x86_64.zip"
       echo '{}' > "$dir/skill-checked/marketplace.json"
     fi ;;
+  "api repos/jandira-tech/jubarte/deployments?"*)
+    # The github-release deployments of the tag's commit, as the raw
+    # payload $DEPLOYMENTS in whatever order the test gives (none when
+    # unset) — the gate picks the newest by id and trusts no list order.
+    # $DEPLOY_FAIL=1 makes the read fail, as a transient gh error would.
+    # The gate must ask for exactly the annotated tag's commit in the
+    # github-release environment (Kilo review comment 5000192235): a wrong
+    # query fails the test loudly instead of being answered.
+    [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
+    sha=$(git rev-parse "v9.9.9^{commit}") || exit 1
+    case "$*" in
+      "api repos/jandira-tech/jubarte/deployments?sha=$sha&environment=github-release"*) ;;
+      *) echo "unexpected gh $*" >&2; exit 9 ;;
+    esac
+    printf '%s\n' "$*" >> "${DEPLOY_CALLS:-/dev/null}"
+    q=""
+    while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
+    # gh --paginate runs the jq once per page and prints one line per page;
+    # $DEPLOY_PAGES stands in for those lines, $DEPLOYMENTS answers as the
+    # single page it always was.
+    if [ -n "${DEPLOY_PAGES:-}" ]; then printf '%s\n' "$DEPLOY_PAGES"; else printf '%s' "${DEPLOYMENTS:-[]}" | jq -rc "$q"; fi ;;
+  "api repos/jandira-tech/jubarte/deployments/"*"/statuses")
+    # The deployment's statuses, as $DEPLOY_STATUSES — again raw and in no
+    # order worth trusting; the gate picks the newest status by id. From
+    # the second read on, $DEPLOY_STATUSES_2 answers instead (the gate is
+    # meant to be read twice; $STATUS_READS counts the reads).
+    # $DEPLOY_FAIL=1 makes the read fail, as a transient gh error would.
+    # The id in the path must be the newest of this tag's deployments in
+    # $DEPLOYMENTS — the ref filter the gate itself applies (CodeRabbit
+    # review comment 5002664786), not the newest of the payload.
+    want=$(printf '%s' "${DEPLOYMENTS:-[]}" | jq -r '[.[] | select(.ref == "v9.9.9" or .ref == "refs/tags/v9.9.9")] | max_by(.id).id // empty')
+    got=${2%/statuses}; got=${got##*/}
+    [ "$got" = "$want" ] || { echo "unexpected gh $*" >&2; exit 9; }
+    [ "${DEPLOY_FAIL:-}" != 1 ] || { echo "HTTP 503: Service Unavailable" >&2; exit 1; }
+    q=""
+    while [ $# -gt 0 ]; do [ "$1" = --jq ] && q=$2; shift; done
+    reads=0
+    [ ! -f "${STATUS_READS:-}" ] || reads=$(cat "$STATUS_READS")
+    printf '%s\n' "$((reads + 1))" > "${STATUS_READS:-/dev/null}"
+    payload=${DEPLOY_STATUSES:-[]}
+    if [ -n "${DEPLOY_STATUSES_2:-}" ] && [ "$reads" -ge 1 ]; then payload=$DEPLOY_STATUSES_2; fi
+    printf '%s' "$payload" | jq -rc "$q" ;;
+  "api repos/jandira-tech/jubarte/deployments/"*)
+    # The deployment object itself: the gate reads where GitHub says the
+    # deployment came from (a job-created deployment's
+    # performed_via_github_app.slug is github-actions). The id in the path
+    # must be the newest of this tag's deployments in $DEPLOYMENTS — the
+    # same ref filter, the same judged deployment.
+    want=$(printf '%s' "${DEPLOYMENTS:-[]}" | jq -r '[.[] | select(.ref == "v9.9.9" or .ref == "refs/tags/v9.9.9")] | max_by(.id).id // empty')
+    got=${2##*/}
+    [ "$got" = "$want" ] || { echo "unexpected gh $*" >&2; exit 9; }
+    printf '%s' "${DEPLOYMENTS:-[]}" | jq -r --arg id "$got" '[.[] | select(.id == ($id | tonumber))][0].performed_via_github_app.slug // ""' ;;
   "release create")
     printf '%s\n' "$@" > "${CREATE_OUT:-/dev/null}"
     while [ $# -gt 0 ]; do
@@ -2724,6 +2823,38 @@ sys.exit(int(os.environ.get("SKILL_GATE", "0")))
 """
 
 
+def run_fallback(tmp: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    """The harness the fallback test classes share (Kilo review comment
+    5000178988): a throwaway checkout with the gh stub first on PATH, the
+    artifact and skill-gate checkers beside it, a CHANGELOG, and the
+    annotated tag v9.9.9 whose commit github_release_gate resolves — then
+    `release_from_artifacts 42` with `env` in the run's environment.
+    $NOTES_OUT, $CREATE_OUT and $SKILL_SEEN point into `tmp`, so a test
+    reads from there what the stubs wrote."""
+    (tmp / "bin").mkdir()
+    (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
+    (tmp / "bin" / "gh").chmod(0o755)
+    (tmp / "scripts").mkdir()
+    shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
+    (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
+    (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
+    # the tag's commit is what the github_release_gate resolves
+    git = ["git", "-C", str(tmp), "-c", "user.name=t", "-c", "user.email=t@t"]
+    subprocess.run([*git, "init", "-q", "-b", "main"], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "release"], check=True)
+    subprocess.run([*git, "tag", "-a", "-m", "v9.9.9", "v9.9.9"], check=True)
+    script = (
+        "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
+        'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
+        f'{shell_functions("release_from_artifacts", "github_release_gate")}\nrelease_from_artifacts 42\n'
+    )
+    return subprocess.run(["bash", "-c", script], cwd=tmp,
+                          env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
+                                   NOTES_OUT=str(tmp / "notes.md"), CREATE_OUT=str(tmp / "created.txt"),
+                                   SKILL_SEEN=str(tmp / "seen.txt"), **env),
+                          capture_output=True, text=True, timeout=60)
+
+
 class FallbackSkillGate(unittest.TestCase):
     """Review of #294 (CodeRabbit): a release made from run artifacts passes
     the skill gate the release job's `needs` applies, before it is public,
@@ -2732,24 +2863,8 @@ class FallbackSkillGate(unittest.TestCase):
     def run_fallback(self, gate: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
         tmp = Path(tempfile.mkdtemp(prefix="fallback-skill-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "bin").mkdir()
-        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
-        (tmp / "bin" / "gh").chmod(0o755)
-        (tmp / "scripts").mkdir()
-        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
-        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
-        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
-        notes, seen = tmp / "notes.md", tmp / "seen.txt"
-        script = (
-            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
-            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts")}\nrelease_from_artifacts 42\n'
-        )
-        r = subprocess.run(["bash", "-c", script], cwd=tmp,
-                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
-                                    NOTES_OUT=str(notes), SKILL_SEEN=str(seen), SKILL_GATE=gate),
-                           capture_output=True, text=True, timeout=60)
-        return r, notes, seen
+        r = run_fallback(tmp, SKILL_GATE=gate)
+        return r, tmp / "notes.md", tmp / "seen.txt"
 
     def test_a_refused_skill_set_never_becomes_a_public_release(self) -> None:
         r, notes, _ = self.run_fallback("1")
@@ -2776,24 +2891,8 @@ class FallbackSignedArchives(unittest.TestCase):
     def run_fallback(self, **env: str) -> tuple[subprocess.CompletedProcess, Path, Path]:
         tmp = Path(tempfile.mkdtemp(prefix="fallback-signed-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "bin").mkdir()
-        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
-        (tmp / "bin" / "gh").chmod(0o755)
-        (tmp / "scripts").mkdir()
-        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
-        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
-        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
-        notes, created = tmp / "notes.md", tmp / "created.txt"
-        script = (
-            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
-            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts")}\nrelease_from_artifacts 42\n'
-        )
-        r = subprocess.run(["bash", "-c", script], cwd=tmp,
-                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
-                                    NOTES_OUT=str(notes), CREATE_OUT=str(created), **env),
-                           capture_output=True, text=True, timeout=60)
-        return r, tmp, created
+        r = run_fallback(tmp, **env)
+        return r, tmp, tmp / "created.txt"
 
     def test_the_fallback_ships_the_signed_archives_and_not_the_signing_tool(self) -> None:
         r, tmp, created = self.run_fallback()
@@ -2821,25 +2920,9 @@ class FallbackProvenance(unittest.TestCase):
     def test_the_fallback_notes_disclose_no_attestation(self) -> None:
         tmp = Path(tempfile.mkdtemp(prefix="fallback-"))
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        (tmp / "bin").mkdir()
-        (tmp / "bin" / "gh").write_text(GH_FALLBACK_STUB)
-        (tmp / "bin" / "gh").chmod(0o755)
-        (tmp / "scripts").mkdir()
-        shutil.copy(HERE / "check_release_artifacts.py", tmp / "scripts")
-        (tmp / "scripts" / "check_skill_release.py").write_text(SKILL_GATE_STUB)
-        (tmp / "CHANGELOG.md").write_text("## [9.9.9] - 2026-10-25\n\n- a fix\n")
-        notes = tmp / "notes.md"
-        script = (
-            "set -euo pipefail\nTAG=v9.9.9; VER=9.9.9; PREV_TAG=v9.9.8; GITHUB_SUMMARY='the summary'\n"
-            'step() { echo "  - $*"; }\ndie() { echo "ERROR: $*" >&2; exit 1; }\n'
-            f'{shell_functions("release_from_artifacts")}\nrelease_from_artifacts 42\n'
-        )
-        r = subprocess.run(["bash", "-c", script], cwd=tmp,
-                           env=dict(os.environ, PATH=f"{tmp / 'bin'}:{os.environ['PATH']}",
-                                    NOTES_OUT=str(notes)),
-                           capture_output=True, text=True, timeout=60)
+        r = run_fallback(tmp)
         self.assertEqual(r.returncode, 0, r.stderr)
-        text = notes.read_text()
+        text = (tmp / "notes.md").read_text()
         self.assertTrue(text.startswith("the summary"), text)
         # #1768: the release job may have attested these bytes before it
         # died, so the note says only what is known
@@ -2852,6 +2935,314 @@ class FallbackProvenance(unittest.TestCase):
         text = (HERE.parent / "CHANGELOG.md").read_text()
         claim = next(line for line in text.splitlines() if line.startswith("- **Build provenance"))
         self.assertIn("release job", claim)
+
+
+def gh_api_calls(src: str) -> list[str]:
+    """Every `gh api` call in `src`, whole: the arguments may hold quoted
+    --jq programs full of `|` and `;` (publish.sh's ruleset and reviewer
+    filters, the branch-policy checks in both scripts), so the scan walks
+    the command tracking single- and double-quoted spans and $(…) nesting,
+    and stops only where the shell would end it — an unquoted `|`, `;`,
+    `&`, `)` or newline."""
+    calls = []
+    for m in re.finditer(r"gh api ", src):
+        i, n, spans = m.end(), len(src), []
+        while i < n:
+            c = src[i]
+            if spans and spans[-1] == "'":
+                # inside single quotes everything is literal but the quote
+                if c == "'":
+                    spans.pop()
+            elif spans and spans[-1] == '"':
+                if c == "\\":
+                    i += 1
+                elif c == '"':
+                    spans.pop()
+                elif src[i:i + 2] == "$(":
+                    spans.append("(")
+            elif c == "'":
+                spans.append("'")
+            elif c == '"':
+                spans.append('"')
+            elif src[i:i + 2] == "$(":
+                spans.append("(")
+            elif c == ")":
+                if "(" in spans:
+                    spans.pop()
+                else:
+                    break
+            elif c in "|;&" or c == "\n":
+                break
+            i += 1
+        calls.append(src[m.start():i].strip())
+    return calls
+
+
+class GhApiFlagSafety(unittest.TestCase):
+    """Kilo review comment 5000192226: this guard sat in the jq-gated
+    FallbackReviewerGate though it runs no jq — on a jq-less machine the
+    -R/--repo tripwire vanished from the run with no signal. It reads the
+    two scripts alone, so it stands on its own."""
+
+    def test_gh_api_is_never_given_a_flag_it_does_not_have(self) -> None:
+        # gh api takes an endpoint and --jq/--input/...; it has no -R/--repo
+        # (gh 2.106: "unknown shorthand flag: 'R'"). The stubs read the
+        # endpoint alone, so they would answer a call real gh refuses — and
+        # the gate would stop every run on "cannot read". Every gh api call
+        # in both scripts, with its continued lines joined, must stay
+        # flag-safe.
+        for name in ("release.sh", "publish.sh"):
+            src = (HERE / name).read_text().replace("\\\n", " ")
+            for call in gh_api_calls(src):
+                self.assertNotRegex(call, r"(?:^|\s)-R(?:\s|$)", f"{name}: gh api has no -R: {call[:90]}")
+                self.assertNotIn("--repo", call, f"{name}: gh api has no --repo: {call[:90]}")
+
+    def test_the_scanner_captures_a_dash_r_after_a_quoted_filter_and_stops_at_a_real_pipe(self) -> None:
+        # Kilo review comment 5000192151: the old extraction stopped at the
+        # first `|` or `;` even inside a single-quoted --jq program, so a
+        # -R appended after such a filter — flags trail the expression —
+        # was never scanned and the tripwire false-passed.
+        (call,) = gh_api_calls("""gh api repos/o/r --jq '.a[] | select(.x == "y")' -R foo""")
+        self.assertTrue(call.endswith("-R foo"), call)
+        self.assertRegex(call, r"(?:^|\s)-R(?:\s|$)")
+        # a real pipe still ends the command
+        self.assertEqual(gh_api_calls("gh api repos/o/r | jq ."), ["gh api repos/o/r"])
+        # and so does the closing parenthesis of a command substitution
+        self.assertEqual(gh_api_calls("x=$(gh api repos/o/r --jq 'a|b') | wc -l"), ["gh api repos/o/r --jq 'a|b'"])
+
+
+@unittest.skipUnless(shutil.which("jq"), "jq is not installed")
+class FallbackReviewerGate(unittest.TestCase):
+    """CodeRabbit review (outside diff) at scripts/release.sh:1773: the
+    fallback runs on the operator's own gh session, past the reviewer gate
+    release.yml's release job answers in the github-release environment. A
+    rejected (or not yet approved) deployment of the tag's commit never
+    becomes a release from here; a run whose release job never started has
+    no deployment, and that is what the fallback exists for."""
+
+    def run_fallback(self, **env: str) -> tuple[subprocess.CompletedProcess, Path]:
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-gate-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        r = run_fallback(tmp, **env)
+        return r, tmp / "created.txt"
+
+    def test_the_newest_status_decides_even_when_it_is_not_first(self) -> None:
+        # Kilo review comments 5000178971/5000192167: the list endpoints do
+        # not promise newest-first, so the gate picks the newest status by
+        # id instead of reading [0]. Here the newest status (a rejection on
+        # a rerun) sorts last.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]', DEPLOY_STATUSES='[{"id":1,"state":"success"},{"id":2,"state":"failure","description":"Deployment was rejected"}]'
+        )
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rejected", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_the_newest_deployment_is_read_even_when_it_is_not_first(self) -> None:
+        # A rerun of the release job on the same tag leaves an older
+        # deployment beside the newer one; the decision that counts is the
+        # newest deployment's, not the first in the payload.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":7,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}},{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_another_tags_deployment_on_the_same_commit_does_not_decide(self) -> None:
+        # Kilo review comment 5000192139: the gate's ?sha= filter matches
+        # the commit, and two v* tags can share one commit — the script's
+        # own flows re-create a misshapen tag on the same commit and rerun.
+        # An old tag's deployment must not answer for this one, so the gate
+        # reads each deployment's ref and takes this tag's alone; anything
+        # else falls through to the no-deployment release.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.8"}]',
+            DEPLOY_STATUSES='[{"state":"failure","description":"Deployment was rejected"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_this_tags_deployment_on_the_same_commit_decides(self) -> None:
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":7,"ref":"v9.9.8"},{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_another_tags_higher_id_does_not_become_the_judged_deployment(self) -> None:
+        # CodeRabbit review comment 5002664786: the stub's expected id took
+        # the newest across all of $DEPLOYMENTS while the gate judges the
+        # newest of this tag's ref-filtered deployments — a fixture with
+        # the higher id on another tag, the natural companion to the test
+        # above, made the stub exit 9 on "unexpected gh" instead of testing
+        # the scenario. The stub's want applies the gate's ref filter, and
+        # the gate asks for deployment 7, not the payload's 9.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.8"},{"id":7,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":11,"state":"failure"},{"id":12,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_an_approved_job_that_failed_is_not_read_as_a_rejection(self) -> None:
+        # Kilo review comment 5000192184: a release job the reviewer
+        # approved but that failed before gh release create lands in
+        # `failure` too — GitHub writes what happened into the status
+        # description. The message must send the operator to the failed
+        # run's log, not to chase an approval that already exists.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"failure","description":"Deploy job exited 1"}]',
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("rejected", r.stderr)
+        self.assertIn("approved but", r.stderr)
+        self.assertIn("--log-failed", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_the_rejection_is_read_from_the_status_description(self) -> None:
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"failure","description":"Deployment was rejected by the deployment protection rules"}]',
+        )
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rejected", r.stderr)
+        self.assertIn("no GitHub release was created", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_the_full_tag_ref_is_taken_too(self) -> None:
+        # GitHub records the bare tag name (above); a deployment that
+        # carries the full ref must still be this tag's, not nobody's.
+        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9,"ref":"refs/tags/v9.9.9"}]',
+                                       DEPLOY_STATUSES='[{"id":1,"state":"failure","description":"Deployment was rejected"}]')
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_a_rejected_deployment_is_never_released_from_here(self) -> None:
+        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]', DEPLOY_STATUSES='[{"state":"failure","description":"Deployment was rejected"}]')
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rejected", r.stderr)
+        self.assertIn("no GitHub release was created", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_an_undecided_deployment_is_never_released_from_here(self) -> None:
+        r, created = self.run_fallback(DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]', DEPLOY_STATUSES='[{"state":"pending"}]')
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("not approved yet", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_an_approved_deployment_releases(self) -> None:
+        # The success fixtures carry what GitHub really records on a
+        # job-created deployment: the github-actions app and the status's
+        # log_url into this run — the provenance the gate now requires.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_a_run_without_a_deployment_releases(self) -> None:
+        # The release job never started (an upstream job failed): the case
+        # the fallback exists for.
+        r, created = self.run_fallback()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(created.exists())
+
+    def test_the_paginated_lookup_reduces_the_id_lines_to_the_largest(self) -> None:
+        # CodeRabbit review comment 5002533219: gh api answers one page of
+        # 30 deployments, so a deployment beyond page 1 passed as "no
+        # deployment" and the fallback released over it. The gate paginates,
+        # and --jq prints one line per page: the largest id across the
+        # lines is this tag's newest deployment.
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-gate-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        r = run_fallback(
+            tmp,
+            DEPLOYMENTS='[{"id":5,"ref":"v9.9.9"},{"id":30,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_PAGES="30\n5",
+            DEPLOY_CALLS=str(tmp / "deploy-calls"),
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((tmp / "created.txt").exists(), "gh release create did not run")
+        self.assertIn("--paginate", (tmp / "deploy-calls").read_text())
+
+    def test_a_success_from_something_other_than_the_release_job_is_not_believed(self) -> None:
+        # CodeRabbit review comment 5002533234: the gate trusted any newest
+        # success. A token with Deployments write can create a newer
+        # github-release deployment and post success on it, so GitHub's own
+        # provenance decides: a job-created deployment's
+        # performed_via_github_app.slug is github-actions, and anything
+        # else fails closed.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9"}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not the reviewed release job", r.stderr)
+        self.assertIn("performed_via_github_app", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_a_success_whose_log_url_names_another_run_is_not_believed(self) -> None:
+        # The slug alone is not the whole provenance: the success must be
+        # the one this run's release job recorded, and every status of a
+        # job-created deployment carries the log_url of the job that wrote
+        # it. Another run's success does not answer for run 42.
+        r, created = self.run_fallback(
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"}}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/43/job/77"}]',
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not the reviewed release job", r.stderr)
+        self.assertIn("log_url", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
+
+    def test_a_success_path_leaves_no_cp_error_in_the_stderr_the_assertions_read(self) -> None:
+        # Kilo review comment 5000192230: this harness passed CREATE_OUT but
+        # no NOTES_OUT, so the stub's `release create` ran `cp "$2" ""` and
+        # printed an error into the stderr that the failure assertions read
+        # as context. NOTES_OUT now rides in with the shared harness; the
+        # notes land in it, and nothing is printed.
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-gate-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        r = run_fallback(
+            tmp,
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("cp:", r.stderr)
+        self.assertNotIn("cannot create", r.stderr)
+        self.assertIn("the summary", (tmp / "notes.md").read_text())
+
+    def test_the_gate_is_read_again_right_before_the_release(self) -> None:
+        # Kilo review comment 5000192202: the gate ran once, minutes before
+        # gh release create; a reviewer's answer that changes while the
+        # artifacts download must still stop the release.
+        tmp = Path(tempfile.mkdtemp(prefix="fallback-gate-"))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        r = run_fallback(
+            tmp,
+            DEPLOYMENTS='[{"id":9,"ref":"v9.9.9","performed_via_github_app":{"slug":"github-actions"},"payload":{}}]',
+            DEPLOY_STATUSES='[{"id":8,"state":"success","log_url":"https://github.com/jandira-tech/jubarte/actions/runs/42/job/77"}]',
+            DEPLOY_STATUSES_2='[{"id":8,"state":"failure","description":"Deployment was rejected"}]',
+            STATUS_READS=str(tmp / "status-reads"),
+        )
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("rejected", r.stderr)
+        self.assertFalse((tmp / "created.txt").exists(), "gh release create ran")
+        # the second read is what stopped it: the gate ran twice
+        self.assertEqual((tmp / "status-reads").read_text().strip(), "2")
+
+    def test_a_failed_deployment_read_stops_the_fallback(self) -> None:
+        # A failed gh must stop the run, not pass as "no deployment".
+        r, created = self.run_fallback(DEPLOY_FAIL="1")
+        self.assertNotEqual(r.returncode, 0, r.stderr)
+        self.assertIn("cannot read", r.stderr)
+        self.assertFalse(created.exists(), "gh release create ran")
 
 
 # stub gh api for the security gate: each endpoint answers the JSON fixture
@@ -3109,9 +3500,11 @@ class AutomatedReview(unittest.TestCase):
     def test_step_0_checks_release_yml(self) -> None:
         self.assertIn("scripts/test_release_workflow.py", step(0))
 
-    def test_step_0_checks_the_release_environment_and_the_signing_secret(self) -> None:
+    def test_step_0_checks_the_publication_environments_and_signing_secret(self) -> None:
         s0 = step(0)
         self.assertIn("environments/release", s0)
+        self.assertIn("environments/github-release", s0)
+        self.assertIn("required_reviewers", s0)
         self.assertIn("ZIPSIGN_PRIVATE_KEY", s0)
 
     def test_the_script_tests_run_on_the_python_floor(self) -> None:
@@ -3141,6 +3534,94 @@ class AutomatedReview(unittest.TestCase):
         s6 = step(6)
         self.assertIn('RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items', s6)
         self.assertRegex(s6, r'if \[\[ "\$OPEN_DOCS" = 1 \]\]')
+
+
+class Step0GithubReads(unittest.TestCase):
+    """Kilo review comment 5000192188: the preflight read the github-release
+    and signing environment settings with `gh api … | grep … || die "missing
+    or has no required reviewer"`, so a transient gh failure — a 5xx, an
+    expired token, a timeout — was reported as misconfiguration, with a
+    remedy (--setup-github) that rewrites the environment's settings on a
+    guess. The read and its verdict are separated: a read that came back,
+    404's "no such environment" included, is judged; one that did not stops
+    naming the endpoint."""
+
+    def run_read(self, answer: str, rc: str = "0") -> subprocess.CompletedProcess[str]:
+        d = Path(tempfile.mkdtemp(prefix="step0read-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        (d / "answer").write_text(answer)
+        gh = d / "gh"
+        gh.write_text('#!/bin/bash\ncat "$FIXTURE"; exit "$RC"\n')
+        gh.chmod(0o755)
+        script = (
+            "set -euo pipefail\n"
+            'die() { echo "ERROR: $*" >&2; exit 1; }\n'
+            f'{shell_functions("gh_read_matches")}\n'
+            'if gh_read_matches repos/jandira-tech/jubarte/environments/github-release '
+            "'[.protection_rules[].type]' required_reviewers; then echo MATCH; else echo NOMATCH; fi\n"
+        )
+        return subprocess.run(["bash", "-c", script], cwd=d,
+                              env=dict(os.environ, PATH=f"{d}:{os.environ['PATH']}",
+                                       FIXTURE=str(d / "answer"), RC=rc),
+                              capture_output=True, text=True, timeout=30)
+
+    def test_a_transient_gh_failure_stops_without_reconfiguration_advice(self) -> None:
+        r = self.run_read("gh: service unavailable — see https://docs.github.com/rest/404-not-found (HTTP 503)", rc="1")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("cannot read", r.stderr)
+        self.assertIn("environments/github-release", r.stderr)
+        self.assertNotIn("--setup-github", r.stderr)
+        self.assertNotIn("MATCH", r.stdout)
+        self.assertNotIn("NOMATCH", r.stdout)
+
+    def test_a_404_is_an_answer_and_reads_as_not_matching(self) -> None:
+        # real gh: the JSON body on stdout, `message (HTTP 404)` on stderr
+        r = self.run_read('{"message":"Not Found","status":"404"}\ngh: Not Found (HTTP 404)\n', rc="1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("NOMATCH", r.stdout)
+
+    def test_a_read_that_came_back_and_does_not_match_is_not_misconfiguration(self) -> None:
+        r = self.run_read('["wait_timer"]\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("NOMATCH", r.stdout)
+
+    def test_a_read_that_matches_passes(self) -> None:
+        r = self.run_read('["required_reviewers"]\n')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # The whole line, not a substring: "MATCH" is inside "NOMATCH", and
+        # a regression that answers nonmatch for everything must fail here
+        # (CodeRabbit review comment 5002533256).
+        self.assertEqual(r.stdout.splitlines(), ["MATCH"])
+
+    def test_the_v_tag_policy_answer_matches_as_a_whole_line(self) -> None:
+        d = Path(tempfile.mkdtemp(prefix="step0read-"))
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        gh = d / "gh"
+        gh.write_text('#!/bin/bash\ncat "$FIXTURE"; exit "$RC"\n')
+        gh.chmod(0o755)
+        script = (
+            "set -euo pipefail\n"
+            'die() { echo "ERROR: $*" >&2; exit 1; }\n'
+            f'{shell_functions("gh_read_matches")}\n'
+            'if gh_read_matches repos/jandira-tech/jubarte/environments/github-release/deployment-branch-policies '
+            '\'[.branch_policies[] | "\\(.type) \\(.name)"] | sort | join(",")\' \'^tag v\\*$\'; '
+            "then echo MATCH; else echo NOMATCH; fi\n"
+        )
+        for answer, want in (("tag v*", "MATCH"), ("tag v*,branch main", "NOMATCH")):
+            (d / "answer").write_text(answer + "\n")
+            r = subprocess.run(["bash", "-c", script], cwd=d,
+                               env=dict(os.environ, PATH=f"{d}:{os.environ['PATH']}",
+                                        FIXTURE=str(d / "answer"), RC="0"),
+                               capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.splitlines(), [want], answer)
+
+    def test_step_0_reads_the_github_release_and_signing_settings_through_it(self) -> None:
+        s0 = step(0)
+        self.assertEqual(s0.count("gh_read_matches repos/jandira-tech/jubarte/"), 4)
+        for endpoint in ("environments/github-release ", "environments/github-release/deployment-branch-policies ",
+                         "environments/signing ", "environments/signing/deployment-branch-policies "):
+            self.assertIn(endpoint, s0)
 
 
 class ChangelogPlaceholders(unittest.TestCase):

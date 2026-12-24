@@ -592,6 +592,9 @@ jobs:
       - run: python3 scripts/test_publish_crates.py
       - run: python3 scripts/test_glibc_floor.py
       - run: python3 scripts/test_gen_docs.py
+      # The font advance table's collector and generator (#362, #365).
+      - run: python3 scripts/test_collect_font_advances.py
+      - run: python3 scripts/test_gen_font_widths.py
       # pyyaml for the four workflow-review tests: hash-verified wheels only.
       - run: uv pip install --no-build --require-hashes -r scripts/ci-requirements.txt
       - run: python3 scripts/test_release_workflow.py
@@ -602,13 +605,15 @@ jobs:
       # pytest, jsonschema, pyrefly and coverage for the script tests:
       # hash-verified wheels only, never a build (SonarCloud S8541, S8544; #313).
       - run: uv pip install --no-build --require-hashes -r scripts/ci-skill-requirements.txt
-      - name: skill packaging and release script tests
+      - name: skill packaging and release script tests, and the font pack's build
         run: >-
           PYTHONPATH=scripts python3 -m pytest -q
           scripts/test_check_skill_package.py scripts/test_check_skill_release.py
           scripts/test_gen_market_manifests.py scripts/test_package_skill.py
           scripts/test_skill_docs.py scripts/test_skill_release_workflow.py
           scripts/test_sync_skill.py scripts/test_pin_marketplace.py
+          jubarte-wasm/jubarte-fonts/test_build_fonts.py
+          crates/jubarte-render/src/convert/tests/fixtures/test_make_fixtures.py
       # Type check (pyrefly.toml) of the skill stack's Python: its scripts
       # and their tests (CodeRabbit Type-Safety gate, #313).
       - name: skill scripts type check
@@ -625,6 +630,12 @@ jobs:
           scripts/test_pin_marketplace.py scripts/test_publish_crates.py
           scripts/test_deny_build_pins.py scripts/test_mcp_inventory.py
           scripts/test_check_no_network.py
+          scripts/gen_font_widths.py scripts/test_gen_font_widths.py
+          scripts/test_collect_font_advances.py
+          scripts/patch_web_init_types.py scripts/test_patch_web_init_types.py
+          jubarte-wasm/jubarte-fonts/build_fonts.py jubarte-wasm/jubarte-fonts/test_build_fonts.py
+          crates/jubarte-render/src/convert/tests/fixtures/make_fixtures.py
+          crates/jubarte-render/src/convert/tests/fixtures/test_make_fixtures.py
       - run: python3 scripts/test_docs_workflow.py
       - run: python3 scripts/test_codeql_config.py
       - run: python3 scripts/test_ci_runners.py
@@ -674,10 +685,11 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      - run: node --test scripts/bump-version.test.mjs scripts/bump-skill-version.test.mjs
+      - run: node --test scripts/bump-version.test.mjs scripts/bump-skill-version.test.mjs scripts/jubarte-fonts-node.test.mjs scripts/jubarte-fonts-web.test.mjs
       - run: python3 scripts/test_npm_prepublish_check.py
       - run: python3 scripts/test_fetch_fixtures.py
       - run: python3 scripts/test_check_dco.py
+      - run: python3 scripts/test_patch_web_init_types.py
       - run: python3 scripts/test_check_pypi_metadata.py
 
   mcp-ui:
@@ -744,12 +756,26 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+      # The font pack's programs are a build output: build-npm.sh makes
+      # them with uv before it packs them. The venv on PATH runs the pack's
+      # tests once the programs exist (below).
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.12"
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/font-pack-py
       # --no-opt: wasm-opt -O3 took over an hour for the eight targets on
       # the shared runner, and the job hit its timeout (run 48685640862).
       # These tests read what the code does, not how fast; the release
       # builds with the pass.
       - name: build the eight targets
         run: jubarte-wasm/build-npm.sh --no-opt
+      # The pack is built now, so its program check runs instead of
+      # skipping as it does in convert-sweep-unit (review of #441):
+      # hash-verified wheels only, never a build.
+      - run: uv pip install --no-build --require-hashes -r scripts/ci-skill-requirements.txt
+      - name: the font pack's files are font programs
+        run: python3 -m pytest -q jubarte-wasm/jubarte-fonts/test_build_fonts.py
       # The stamp names this commit, and no built file names a home (#1480).
       - run: scripts/check_engine_commit.sh
       - run: python3 scripts/check_npm_paths.py jubarte-wasm/npm

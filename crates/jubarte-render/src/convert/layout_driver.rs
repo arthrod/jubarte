@@ -64,6 +64,11 @@ pub(super) fn layout_with_facts(
                     lay.hold_next_page_float(next_images, next_boxes);
                 }
                 let mut style = style.clone();
+                // A revised paragraph's change bar runs through its own
+                // space after (Word 16, #417): contextualSpacing drops that
+                // space, and the next paragraph's larger space before does
+                // not reach the bar.
+                lay.rev_bar_after = 0.0;
                 if let Some(next) = blocks.get(i + 1).and_then(block_para_style) {
                     // Word inter-para space is max(after, next.before).
                     // Heading2 after=10 + before=18 was 28pt vs Word 18.
@@ -84,11 +89,21 @@ pub(super) fn layout_with_facts(
                     } else {
                         next.before
                     };
+                    lay.rev_bar_after = if same_contextual_pair(&style, next) {
+                        0.0
+                    } else {
+                        after
+                    };
                     style.after = contextual_gap(&style, next, after, before);
                     // Do not max body→Heading1 (potpourri before=18): mini
                     // 209–212 dropped no-redline mean −0.057 (potpourri
                     // −1.13, file_170 −2.31). Ungated also packed Cicero
                     // 5→4 and file_22 107→102.
+                } else {
+                    // The last paragraph of the document keeps its own
+                    // space after, and its bar runs through it (Word 16,
+                    // #417: 2a69e1ce5c's bar ends 10pt below its last line).
+                    lay.rev_bar_after = style.after;
                 }
                 // The paragraph's own before, folded into the previous after
                 // just below: a first line that opens a mid-page column
@@ -100,16 +115,26 @@ pub(super) fn layout_with_facts(
                     lay.para_fold_share =
                         before_past(lay.para_before, prev.after, style.sum_spacing);
                     style.before = 0.0;
-                } else if i > 1
-                    && matches!(blocks[i - 1], Block::ColumnBreak)
-                    && let Some(prev) = block_para_style(&blocks[i - 2])
-                {
-                    // Across a column break the space before still collapses
-                    // with the paragraph above's after: the new column gets
-                    // only its excess (live Word: a before=24 break mark
-                    // under an after=10 paragraph opens column two 14pt
-                    // down).
-                    style.before = before_past(style.before, prev.after, style.sum_spacing);
+                    // The space before is folded into the paragraph above's
+                    // space after: the change bar starts where that after
+                    // ends (Word 16, #424), the y the paragraph above
+                    // recorded.
+                } else {
+                    // The paragraph applies its own space before, so its
+                    // change bar starts where that space starts (Word 16,
+                    // #424).
+                    lay.rev_gap_top = None;
+                    if i > 1
+                        && matches!(blocks[i - 1], Block::ColumnBreak)
+                        && let Some(prev) = block_para_style(&blocks[i - 2])
+                    {
+                        // Across a column break the space before still collapses
+                        // with the paragraph above's after: the new column gets
+                        // only its excess (live Word: a before=24 break mark
+                        // under an after=10 paragraph opens column two 14pt
+                        // down).
+                        style.before = before_past(style.before, prev.after, style.sum_spacing);
+                    }
                 }
                 if style.keep_next && i >= lay.keep_chain_until {
                     let pitch = lay.page.grid_pitch;
@@ -351,6 +376,14 @@ pub(super) fn layout_with_facts(
                             });
                             word.is_some_and(|w| pics + w > room)
                         };
+                    // A `w:br/@w:clear` break clears the floats of the
+                    // paragraph it ends (ECMA-376 17.3.3.1).
+                    let floats: Vec<(ImageSlot, f32, f32)> = images
+                        .iter()
+                        .map(|im| (im.slot, im.w, im.h))
+                        .chain(boxes.iter().map(|b| (b.slot, lay.box_w(b), lay.box_h(b))))
+                        .collect();
+                    lay.para_floats = floats;
                     if leads {
                         lay.space_before(style.before);
                         lay.at_page_top = false;
@@ -398,6 +431,7 @@ pub(super) fn layout_with_facts(
                                     shift_op_y(op, -dy);
                                 }
                                 lay.y -= dy;
+                                lay.lower_rev_gap_top(dy);
                                 if let Some(end) = lay.last_line_end.as_mut() {
                                     end.1 -= dy;
                                 }
@@ -417,6 +451,7 @@ pub(super) fn layout_with_facts(
                             mid_joined = lay.join_mid_pictures(&flow, &style, runs, f, *list);
                         }
                     }
+                    lay.para_floats.clear();
                     lay.paint_hrule(&style);
                     lay.pbdr_joins = (false, false);
                     if pushed {
@@ -481,6 +516,7 @@ pub(super) fn layout_with_facts(
                                 shift_op_x(op, dx);
                             }
                             lay.y -= dy;
+                            lay.lower_rev_gap_top(dy);
                             baseline -= dy;
                             x += dx;
                             l.room -= dw;
@@ -649,6 +685,9 @@ pub(super) fn layout_with_facts(
                     // ITT-neg RL mean −0.008 (7 drops / 4 gains,
                     // verdana_italic −1.44). KEEP-only forbids the RL
                     // drop. Do not retry.
+                    // The next paragraph's space before starts where this
+                    // paragraph's own space after ends (Word 16, #424).
+                    lay.rev_gap_top = Some((lay.pages.len(), lay.col_i, lay.y - lay.rev_bar_after));
                     lay.y -= style.after;
                 }
                 let label = lay.chap_page_label();
@@ -672,6 +711,7 @@ pub(super) fn layout_with_facts(
             Block::PageBreak {
                 next,
                 manual,
+                opens,
                 mark_after,
             } => {
                 lay.last_after = mark_after.unwrap_or_else(|| {
@@ -679,7 +719,7 @@ pub(super) fn layout_with_facts(
                         .and_then(|j| block_para_style(&blocks[j]))
                         .map_or(0.0, |p| p.after)
                 });
-                lay.hard_page_break(next.as_deref(), *manual);
+                lay.hard_page_break(next.as_deref(), *manual, *opens);
             }
             Block::ColumnBreak => lay.column_break(),
             Block::SectionCols { page } => lay.start_continuous_section(page),
@@ -699,6 +739,12 @@ pub(super) fn layout_with_facts(
     lay.paint_col_rules();
     if lay.pages.len() == 1 {
         lay.center_first_page_body();
+    }
+    // A note that did not fit under its reference opens the footnote area
+    // of the page that follows; on the last page that page is opened
+    // here, so a note never overlaps the body (Word, #370).
+    while !lay.carried_notes.is_empty() {
+        lay.new_page();
     }
     lay.paint_page_footnotes();
     lay.patch_chap_page();

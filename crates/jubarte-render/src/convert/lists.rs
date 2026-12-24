@@ -31,6 +31,12 @@ pub(super) struct NumLevel {
     pub(super) underline: bool,
     pub(super) bold: bool,
     pub(super) italic: bool,
+    /// lvl `w:rPr/w:caps`: Some(true) capitals the label, Some(false)
+    /// (`w:val="0"`) takes the capitals away, None leaves the
+    /// paragraph's own caps alone.
+    pub(super) caps: Option<bool>,
+    /// lvl `w:rPr/w:smallCaps`, with the same three states as `caps`.
+    pub(super) small_caps: Option<bool>,
 }
 
 #[derive(Default, Clone)]
@@ -51,6 +57,10 @@ pub(super) struct Numbering {
     pub(super) pic_bytes: HashMap<u32, Vec<u8>>,
     /// `w:numPicBullet` `v:shape` width/height (pt), when given.
     pub(super) pic_extent: HashMap<u32, (f32, f32)>,
+    /// The package has no numbering part at all. Word still numbers the
+    /// paragraphs whose numPr names a numId, as a plain decimal list
+    /// (#385).
+    pub(super) no_numbering_part: bool,
     /// `(abstractNumId, ilvl)` → `lvlPicBulletId`.
     pub(super) lvl_pic: HashMap<(String, u32), u32>,
     /// `w:lvl/w:pStyle` keyed by (abstractNumId, ilvl): the style the
@@ -65,6 +75,15 @@ pub(super) struct Numbering {
 }
 
 impl Numbering {
+    /// A package with no numbering part at all: its paragraphs are still
+    /// numbered by Word, as a plain decimal list (#385).
+    pub(super) fn without_numbering_part() -> Numbering {
+        Numbering {
+            no_numbering_part: true,
+            ..Numbering::default()
+        }
+    }
+
     /// The style `(num_id, ilvl)`'s level is linked to, if any.
     pub(super) fn linked_style(&self, num_id: &str, ilvl: u32) -> Option<&str> {
         let abs = self.instances.get(num_id)?;
@@ -132,6 +151,8 @@ impl Numbering {
             underline: parent.underline,
             bold: parent.bold,
             italic: parent.italic,
+            caps: parent.caps,
+            small_caps: parent.small_caps,
         };
         self.levels
             .entry(abs.to_string())
@@ -140,9 +161,50 @@ impl Numbering {
         Some(synth)
     }
 
+    /// A package with no numbering part at all still numbers the
+    /// paragraphs whose numPr names a numId: Word draws them as a plain
+    /// decimal list ("1." "2." ...) at the margin, with no indent of
+    /// its own, the label in the paragraph's own font and the text on the
+    /// first default tab stop (#385). The count runs per numId and level,
+    /// as a defined list's does.
+    fn default_list(&mut self, num_id: &str) -> Option<String> {
+        // numId 0 is Word's "no numbering", with or without a part.
+        if !self.no_numbering_part || is_no_numbering(num_id) {
+            return None;
+        }
+        let abs = format!("default-{num_id}");
+        self.instances.insert(num_id.to_string(), abs.clone());
+        let levels = self.levels.entry(abs.clone()).or_default();
+        for ilvl in 0..=8 {
+            levels.entry(ilvl).or_insert_with(|| NumLevel {
+                fmt: NumFmt::Decimal,
+                text: format!("%{}.", ilvl + 1),
+                start: 1,
+                left: 0.0,
+                hanging: 0.0,
+                family: String::new(),
+                suff_nothing: false,
+                jc_right: false,
+                jc: None,
+                tab_stops: Vec::new(),
+                size: None,
+                underline: false,
+                bold: false,
+                italic: false,
+                caps: None,
+                small_caps: None,
+            });
+        }
+        Some(abs)
+    }
+
     pub(super) fn next_marker(&mut self, num_id: &str, ilvl: u32) -> String {
-        let Some(abs) = self.instances.get(num_id).cloned() else {
-            return String::new();
+        let abs = match self.instances.get(num_id).cloned() {
+            Some(abs) => abs,
+            None => match self.default_list(num_id) {
+                Some(abs) => abs,
+                None => return String::new(),
+            },
         };
         let resolved = self.resolve_ilvl(&abs, ilvl);
         let Some(lvl) = self.ensure_level(&abs, resolved) else {
@@ -358,7 +420,7 @@ pub(super) fn bullet_glyph(raw: &str) -> String {
 pub(super) fn load_numbering(pkg: &PartFs) -> Numbering {
     let numbering_part = main_rel_part(pkg, "numbering", "word/numbering.xml");
     let Some(xml) = pkg.part_string(&numbering_part) else {
-        return Numbering::default();
+        return Numbering::without_numbering_part();
     };
     parse_numbering_xml(&xml, |rid| resolve_media(pkg, &numbering_part, rid))
 }
@@ -555,6 +617,7 @@ pub(super) fn parse_num_level(dom: &Dom, lvl: NodeId) -> NumLevel {
     let (left, hanging) = lvl_indent(dom, lvl);
     let family = lvl_marker_family(dom, lvl, fmt, &text);
     let (size, underline, bold, italic) = lvl_marker_rpr(dom, lvl);
+    let (caps, small_caps) = lvl_marker_case(dom, lvl);
     let suff_nothing = first_named(dom, lvl, "suff")
         .and_then(|n| attr_any(dom, n, "val"))
         .is_some_and(|v| v.eq_ignore_ascii_case("nothing"));
@@ -586,6 +649,8 @@ pub(super) fn parse_num_level(dom: &Dom, lvl: NodeId) -> NumLevel {
         underline,
         bold,
         italic,
+        caps,
+        small_caps,
     }
 }
 
@@ -645,6 +710,18 @@ fn lvl_marker_rpr(dom: &Dom, lvl: NodeId) -> (Option<f32>, bool, bool, bool) {
     (size, underline, bold, italic)
 }
 
+/// The level's own `w:rPr/w:caps` and `w:rPr/w:smallCaps`: Some(true)
+/// turns them on for the label, Some(false) (`w:val="0"`) turns them
+/// off, None leaves the paragraph's own setting alone. The level's own
+/// `w:rPr` child, not the paragraph mark's `w:pPr/w:rPr`.
+fn lvl_marker_case(dom: &Dom, lvl: NodeId) -> (Option<bool>, Option<bool>) {
+    let Some(rpr) = dom.element(lvl, &W::r_pr()) else {
+        return (None, None);
+    };
+    let toggle = |name: &str| first_named(dom, rpr, name).map(|n| !val_is_false(dom, Some(n)));
+    (toggle("caps"), toggle("smallCaps"))
+}
+
 fn lvl_indent(dom: &Dom, lvl: NodeId) -> (f32, f32) {
     let Some(ppr) = first_named(dom, lvl, "pPr") else {
         return (0.0, 0.0);
@@ -686,6 +763,12 @@ pub(super) fn resolve_num_pr(
     (None, 0)
 }
 
+/// Whether a `w:numId` names numId 0, Word's "no numbering". The value
+/// is an ST_DecimalNumber, so "00" and " 0" are that number too.
+fn is_no_numbering(num_id: &str) -> bool {
+    num_id.trim().parse::<u64>() == Ok(0)
+}
+
 fn num_pr(dom: &Dom, ppr: NodeId) -> (Option<String>, u32) {
     let Some(num) = first_named(dom, ppr, "numPr") else {
         return (None, 0);
@@ -713,6 +796,35 @@ pub(super) fn apply_mark_rpr(dom: &Dom, rpr: NodeId, style: &mut RunStyle, sheet
         apply_named_char_style(style, named);
     }
     apply_rpr(dom, rpr, style, &sheet.theme);
+}
+
+/// The text of a list label, as its marker style paints it: `w:caps`
+/// uppercases it, as it does the run text (runs.rs) (#395), and so does
+/// `w:smallCaps`, whose size `label_run` sets. A level's own `w:caps` /
+/// `w:smallCaps` reach the label through `apply_list_level`.
+pub(super) fn label_text(text: &str, style: &RunStyle) -> String {
+    if style.caps || style.small_caps {
+        text.to_uppercase()
+    } else {
+        text.to_string()
+    }
+}
+
+/// The run that paints a list label in its marker style. A small-caps
+/// label draws its lower case letters as capitals at the small-caps size
+/// (`small_caps_pieces`) while the line keeps the full size. The label
+/// stays one run, as the layout expects of a list marker, so a label
+/// with any lower case letter takes the small size whole; digits and
+/// capitals alone keep the full size.
+pub(super) fn label_run(text: &str, style: &RunStyle) -> TextRun {
+    let mut style = style.clone();
+    if style.small_caps && text.chars().any(char::is_lowercase) {
+        style.box_size = style.size;
+        style.size *= 0.8;
+    }
+    let mut run = TextRun::new(label_text(text, &style), style);
+    run.list_marker = true;
+    run
 }
 
 /// A numbered paragraph's marker style — its mark's pPr/rPr, then the
@@ -752,6 +864,15 @@ pub(super) fn apply_list_level(
         }
         if lvl.italic {
             marker_style.italic = true;
+        }
+        // The level's own w:caps / w:smallCaps win over the mark's
+        // (and the style's): they are the last word on the label's
+        // case (#395).
+        if let Some(caps) = lvl.caps {
+            marker_style.caps = caps;
+        }
+        if let Some(small_caps) = lvl.small_caps {
+            marker_style.small_caps = small_caps;
         }
         // Numbering lvl pPr/ind overrides the paragraph style (ListParagraph
         // start=720 vs Strict01 ilvl start=18pt/36pt). Direct pPr/ind wins
@@ -898,7 +1019,7 @@ fn prior_list(dom: &Dom, para: NodeId, sheet: &StyleSheet) -> Option<Option<(Str
             .and_then(|sid| sheet.by_id.get(sid))
             .and_then(|named| Some((named.num_id.clone()?, named.ilvl))),
     };
-    Some(direct.filter(|(id, _)| id != "0"))
+    Some(direct.filter(|(id, _)| !is_no_numbering(id)))
 }
 
 /// The revision on a paragraph's mark (`pPr/rPr`) and its author.
@@ -942,7 +1063,8 @@ pub(super) fn revise_list_label(
     else {
         return;
     };
-    let plain = label.with_text(old.trim_end_matches(['\t', ' ']));
+    // The old number draws in the label's own style, capitals included.
+    let plain = label.with_text(label_text(old.trim_end_matches(['\t', ' ']), &label.style));
     apply_rev(
         &mut label.style,
         RevMark::Ins,

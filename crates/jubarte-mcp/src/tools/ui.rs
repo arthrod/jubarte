@@ -773,9 +773,7 @@ mod tests {
             task::{Context, Poll, Waker},
         };
         fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
-            Box::pin(future)
-                .as_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
+            std::pin::pin!(future).poll(&mut Context::from_waker(Waker::noop()))
         }
         let gate = confinement::JobGate::default();
         let token = CancellationToken::new();

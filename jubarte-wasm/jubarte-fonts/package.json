@@ -1,0 +1,30 @@
+{
+  "//": "SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC; SPDX-License-Identifier: Apache-2.0",
+  "name": "jubarte-fonts",
+  "version": "0.1.0",
+  "description": "The fonts the jubarte DOCX engine's renderer needs to draw the documents Microsoft Word draws: a manifest naming them and the font files themselves, loaded by jubarte-wasm when it starts.",
+  "license": "(Apache-2.0 AND OFL-1.1)",
+  "author": "Jandira Technologies, LLC",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jandira-tech/jubarte.git",
+    "directory": "jubarte-wasm/jubarte-fonts"
+  },
+  "homepage": "https://github.com/jandira-tech/jubarte#readme",
+  "bugs": {
+    "url": "https://github.com/jandira-tech/jubarte/issues"
+  },
+  "files": [
+    "manifest.json",
+    "index.js",
+    "fonts/",
+    "README.md",
+    "LICENSE",
+    "NOTICE",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "main": "index.js",
+  "engines": {
+    "node": ">=14"
+  }
+}

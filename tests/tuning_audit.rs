@@ -163,7 +163,7 @@ fn tuning_audit_covers_every_mini_comment_site() {
             None => missing.push(format!("{key}  {excerpt}")),
             Some((class, disp)) => {
                 assert!(
-                    matches!(class, 'a' | 'b' | 'c'),
+                    matches!(class, 'a'..='c'),
                     "{key} class must be a|b|c, got {class}"
                 );
                 assert!(!disp.is_empty(), "{key} disposition must be non-empty");

@@ -307,18 +307,44 @@ fn cjk_hangs(c: char) -> bool {
 
 /// Width of the hanging punctuation that ends a wrap unit. The line's fit
 /// test leaves it out: "予定です。" stays on one line with "。" past the edge.
+#[cfg(test)]
 fn hanging_punct_width(fonts: &Fonts, unit: &[WrapPiece<'_>]) -> f32 {
-    let Some((run, tok, w)) = unit.last() else {
-        return 0.0;
-    };
+    unit.last().map_or(0.0, |&(run, tok, w)| {
+        hanging_piece_width(
+            fonts,
+            (run, tok, w),
+            &ink_pieces(fonts, &run.style, &run.text),
+        )
+    })
+}
+
+/// `hanging_punct_width` (a test helper) of the unit that ends in `(run, tok, w)`, with
+/// the faces `run_faces` the run's text paints in, measured once per run
+/// (#441 review: a paragraph of marks measured its run once per mark).
+fn hanging_piece_width(
+    fonts: &Fonts,
+    (run, tok, w): WrapPiece<'_>,
+    run_faces: &[InkPiece<'_>],
+) -> f32 {
     let body = tok.trim_end_matches(cjk_hangs);
     if body.len() == tok.len() {
         return 0.0;
     }
     let size = run.style.layout_size();
-    let face = fonts.get(ink_face(fonts, &run.style, &run.text));
-    let kept = face.width_pt_kern(body, size, run.style.kerns_at(size)) * run.style.hscale()
-        + run.style.track * body.chars().count() as f32;
+    let kern = run.style.kerns_at(size);
+    // The body measures in the faces that paint it, as the token did: a
+    // character outside the run's face falls down Word's cascade (#382,
+    // PR #386 review).
+    let base = run.text.as_ptr() as usize;
+    let at = (tok.as_ptr() as usize).wrapping_sub(base);
+    let body_w = if at + tok.len() <= run.text.len() {
+        width_in_pieces(fonts, run_faces, at, body.len(), size, kern)
+    } else {
+        fonts
+            .get(ink_face(fonts, &run.style, &run.text))
+            .width_pt_kern(body, size, kern)
+    };
+    let kept = body_w * run.style.hscale() + run.style.track * body.chars().count() as f32;
     (w - kept).max(0.0)
 }
 
@@ -345,7 +371,9 @@ pub(super) fn is_wrap_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, '\u{a0}' | '\u{2007}' | '\u{202f}')
 }
 
-fn ws_tokens(s: &str) -> Vec<&str> {
+/// The run's text in its wrap tokens, each with its place in the
+/// text in bytes.
+fn ws_tokens(s: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut prev: Option<bool> = None;
@@ -354,13 +382,13 @@ fn ws_tokens(s: &str) -> Vec<&str> {
         if let Some(p) = prev
             && p != sp
         {
-            out.push(&s[start..i]);
+            out.push((start, &s[start..i]));
             start = i;
         }
         prev = Some(sp);
     }
     if start < s.len() {
-        out.push(&s[start..]);
+        out.push((start, &s[start..]));
     }
     out
 }
@@ -850,7 +878,9 @@ fn wrap_runs_split(
     for run in runs {
         let mut parts = run.text.split('\n');
         if let Some(first) = parts.next()
-            && (!first.is_empty() || run.strut)
+            // A field placeholder (an uncached STYLEREF) has no text of
+            // its own, but the page fills it in (patch_stylerefs).
+            && (!first.is_empty() || run.strut || run.styleref.is_some())
         {
             segments
                 .last_mut()
@@ -951,6 +981,9 @@ pub(super) fn wrap_runs_segment(
     // run boundary inside a word is not a break (`birds` + bold `.`), so
     // pieces glue into units and a unit wraps whole (fixtures_500 014babb2).
     let mut units: Vec<(Vec<WrapPiece<'_>>, bool)> = Vec::new();
+    // Each unit's hanging punctuation (`hanging_piece_width`), set as its
+    // last piece is placed.
+    let mut hangs: Vec<f32> = Vec::new();
     let mut open = false;
     for run in runs {
         if run.math.is_some() || run.pic.is_some() {
@@ -961,16 +994,23 @@ pub(super) fn wrap_runs_segment(
                 .or_else(|| run.pic.as_ref().map(|img| img.w.max(1.0)))
                 .unwrap_or(0.0);
             units.push((vec![(run, run.text.as_str(), w)], false));
+            hangs.push(0.0);
             open = false;
             continue;
         }
-        if run.strut && run.text.is_empty() {
+        // A field placeholder (an uncached STYLEREF) has no text of its
+        // own, but the page fills it in (patch_stylerefs).
+        if run.text.is_empty() && (run.strut || run.styleref.is_some()) {
             units.push((vec![(run, "", 0.0)], false));
+            hangs.push(0.0);
             open = false;
             continue;
         }
-        let run_face = fonts.get(ink_face(fonts, &run.style, &run.text));
-        for tok in ws_tokens(&run.text) {
+        // The faces the run's text paints in: a token is measured in
+        // the face that paints it (#382).
+        let run_faces = ink_pieces(fonts, &run.style, &run.text);
+        let base = run.text.as_ptr() as usize;
+        for (_at, tok) in ws_tokens(&run.text) {
             let url = url_wrap_pieces(tok);
             let pieces: Vec<&str> = if url.len() > 1 {
                 url
@@ -983,7 +1023,6 @@ pub(super) fn wrap_runs_segment(
                 let w = if tok.contains('\t') {
                     0.0
                 } else {
-                    let face = run_face;
                     let size = run.style.layout_size();
                     // w:spacing tracking widens every letter, as painted
                     // (00080142's +0.35pt Arial packed too many words).
@@ -991,7 +1030,16 @@ pub(super) fn wrap_runs_segment(
                         (run.style.fixed_advance * run.style.hscale() + run.style.track)
                             * tok.chars().count() as f32
                     } else {
-                        face.width_pt_kern(tok, size, run.style.kerns_at(size)) * run.style.hscale()
+                        // The token's place in the run's text, in bytes.
+                        let at = tok.as_ptr() as usize - base;
+                        width_in_pieces(
+                            fonts,
+                            &run_faces,
+                            at,
+                            tok.len(),
+                            size,
+                            run.style.kerns_at(size),
+                        ) * run.style.hscale()
                             + run.style.track * tok.chars().count() as f32
                     }
                 };
@@ -1004,10 +1052,16 @@ pub(super) fn wrap_runs_segment(
                             || (!prev.is_some_and(is_cjk_break_char)
                                 && !tok.chars().next().is_some_and(is_cjk_break_char))
                     });
-                if glue && let Some((unit, _)) = units.last_mut() {
+                let hang = hanging_piece_width(fonts, (run, tok, w), &run_faces);
+                if glue
+                    && let Some((unit, _)) = units.last_mut()
+                    && let Some(last) = hangs.last_mut()
+                {
                     unit.push((run, tok, w));
+                    *last = hang;
                 } else {
                     units.push((vec![(run, tok, w)], is_space));
+                    hangs.push(hang);
                 }
                 open = !is_space && i == last && !breaks_after(run, tok);
             }
@@ -1108,7 +1162,7 @@ pub(super) fn wrap_runs_segment(
             && overflow <= fit.squeeze.share * line_spaces
             && (!fit.squeeze.word_cap || overflow <= SQUEEZE_WORD_SHARE * (w + space_w))
             || fit.squeeze.line_share > 0.0 && overflow <= fit.squeeze.line_share * limit;
-        let hang = hanging_punct_width(fonts, &unit);
+        let hang = hangs[ui];
         // A space hangs past the edge unless one space is wider than the
         // line: then each is a line of its own, as each character is
         // (2b479f55f8's 1.4pt column; Word stacks "r", " ", "c"), except
@@ -1286,6 +1340,43 @@ mod piece_branch_tests {
         assert_eq!(url_wrap_pieces("https://a-b-"), ["https://a-", "b-"]);
         assert_eq!(url_wrap_pieces("https://a-b"), ["https://a-", "b"]);
         assert_eq!(url_wrap_pieces("plain-word"), ["plain-word"]);
+    }
+
+    #[test]
+    fn hanging_punctuation_is_what_the_token_has_past_its_body() {
+        // PR #386 review: the body measured in the run's first face while
+        // the token measured per cascade piece, so a body character in
+        // another face gave the stop a wrong width: in "强ab。" the run's
+        // first face is Yu Gothic's, the letters paint in MS Mincho's.
+        // Word's own East Asian faces, or nothing to walk the cascade with.
+        let dir =
+            std::path::Path::new("/Applications/Microsoft Word.app/Contents/Resources/DFonts");
+        if !["msmincho.ttc", "YuGothR.ttc", "MSJH.ttf"]
+            .iter()
+            .all(|face| dir.join(face).is_file())
+        {
+            return;
+        }
+        let mut embedded = font::EmbeddedFonts::new();
+        font::add_cjk_fallbacks(&mut embedded);
+        let fonts = Fonts::for_document(Box::leak(Box::new(embedded)));
+        let mut style = default_run_style();
+        style.family_ea = Some("Calibri".into());
+        style.size = 12.0;
+        let run = TextRun::new("强ab。", style);
+        let size = run.style.layout_size();
+        let kern = run.style.kerns_at(size);
+        let pieces = ink_pieces(&fonts, &run.style, &run.text);
+        assert!(pieces.len() > 1, "the run falls over several faces");
+        let tok = run.text.as_str();
+        let w = width_in_pieces(&fonts, &pieces, 0, tok.len(), size, kern);
+        let stop = "。".len();
+        let want = width_in_pieces(&fonts, &pieces, tok.len() - stop, stop, size, kern);
+        let got = hanging_punct_width(&fonts, &[(&run, tok, w)]);
+        assert!(
+            (got - want).abs() < 0.01,
+            "the stop hangs {want}pt, its own width; got {got}"
+        );
     }
 
     #[test]

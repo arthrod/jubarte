@@ -13,7 +13,6 @@ pub(super) fn collect_hf_runs(
     text_w: f32,
     media: Option<(&PartFs, &str)>,
 ) -> Vec<TextRun> {
-    let header = dom.name_is(node, &W::hdr());
     // One footer/header <w:p> is one painted line. Flattening sd_2517's
     // "Smith Family Trust" + PAGE into one run list produced Trust106.
     // An empty top-level paragraph above the first line or below the last
@@ -108,24 +107,39 @@ pub(super) fn collect_hf_runs(
                 attr_any(dom, n, "relativeTo") == Some("margin")
                     && matches!(attr_any(dom, n, "alignment"), Some("right" | "center"))
             });
-        let frame_align = dom
+        let frame_pr = dom
             .element(para, &W::p_pr())
-            .and_then(|ppr| first_named(dom, ppr, "framePr"))
+            .and_then(|ppr| first_named(dom, ppr, "framePr"));
+        let frame_align = frame_pr
             .and_then(|fp| attr_any(dom, fp, "xAlign"))
             .filter(|_| !spans_margins);
-        if matches!(frame_align, Some("right" | "center")) && !line.is_empty() {
-            for mut run in line {
-                run.frame_right = frame_align == Some("right");
-                run.frame_center = frame_align == Some("center");
-                framed.push(run);
+        if !line.is_empty() {
+            if matches!(frame_align, Some("right" | "center")) {
+                for mut run in line {
+                    run.frame_right = frame_align == Some("right");
+                    run.frame_center = frame_align == Some("center");
+                    framed.push(run);
+                }
+                continue;
             }
-            continue;
+            // A frame with no xAlign floats at the left, as Word does
+            // (#380): it stands on the line of the paragraph it is
+            // anchored to and takes no height in the part.
+            if !spans_margins && let Some(left) = frame_pr.and_then(|fp| hf_left_frame(dom, fp)) {
+                for mut run in line {
+                    run.frame_left = Some(left);
+                    framed.push(run);
+                }
+                continue;
+            }
         }
         // Framed runs waiting for a line float on an empty paragraph's too.
         if !framed.is_empty()
-            && line
-                .iter()
-                .all(|r| r.text.trim().is_empty() && matches!(r.field, FieldKind::None))
+            && line.iter().all(|r| {
+                r.text.trim().is_empty()
+                    && matches!(r.field, FieldKind::None)
+                    && r.styleref.is_none()
+            })
         {
             line = std::mem::take(&mut framed);
         }
@@ -133,10 +147,9 @@ pub(super) fn collect_hf_runs(
             + last
                 .as_deref()
                 .map_or(0.0, |l| hf_bottom_pad(l, Some(&pstyle)));
-        if line
-            .iter()
-            .all(|r| r.text.trim().is_empty() && matches!(r.field, FieldKind::None))
-        {
+        if line.iter().all(|r| {
+            r.text.trim().is_empty() && matches!(r.field, FieldKind::None) && r.styleref.is_none()
+        }) {
             if hf_para_is_bare_line(dom, node, para) {
                 let mut first = empty_break(para, &pstyle, &prun);
                 if !runs.is_empty()
@@ -153,11 +166,13 @@ pub(super) fn collect_hf_runs(
                         (pstyle.before - p.after).max(0.0)
                     };
                     first.para_gap = before + pstyle.after;
-                } else if header && pstyle.before_auto {
-                    // A header's first empty paragraph drops its HTML auto
-                    // space before at the header distance; an explicit
-                    // before stays (live Word, 006eedc2: 14pt auto gone,
-                    // 5pt explicit kept).
+                } else if pstyle.before_auto {
+                    // The first paragraph of a header or footer story drops
+                    // its HTML auto space before; an explicit before stays
+                    // (live Word, 006eedc2: 14pt auto gone, 5pt explicit
+                    // kept). A footer drops it too: the panel's footer band
+                    // is its line plus the auto space after, 27.92pt, and
+                    // not 41.92pt (#401).
                     first.para_gap = pstyle.after;
                 }
                 first.para_gap += border;
@@ -261,6 +276,58 @@ pub(super) fn collect_hf_runs(
     // A frame with no line after it keeps a line of its own.
     runs.append(&mut framed);
     runs
+}
+
+/// A header/footer paragraph that is a left frame ([`hf_left_frame`]),
+/// one that a right or centre margin ptab does not stretch to the margins:
+/// it floats, and is no text and no line of the part's own (#380).
+pub(super) fn hf_para_is_left_frame(dom: &Dom, para: NodeId) -> bool {
+    let spans_margins = dom
+        .descendants(para, Some(&W::name("ptab")))
+        .into_iter()
+        .any(|n| {
+            attr_any(dom, n, "relativeTo") == Some("margin")
+                && matches!(attr_any(dom, n, "alignment"), Some("right" | "center"))
+        });
+    !spans_margins
+        && dom
+            .element(para, &W::p_pr())
+            .and_then(|ppr| first_named(dom, ppr, "framePr"))
+            .and_then(|fp| hf_left_frame(dom, fp))
+            .is_some()
+}
+
+/// A header/footer frame that floats at the left: no `xAlign`, or
+/// `xAlign="left"`, anchored to the text (`vAnchor="text"`) at the
+/// margin or the page (`hAnchor="margin"|"page"`). Word draws it on the
+/// line of the paragraph it is anchored to, at the margin plus its
+/// `w:x`, and it takes no height in the part (#380).
+pub(super) fn hf_left_frame(dom: &Dom, fp: NodeId) -> Option<FrameLeft> {
+    if !matches!(attr_any(dom, fp, "xAlign"), None | Some("left")) {
+        return None;
+    }
+    let from_page = match attr_any(dom, fp, "hAnchor") {
+        Some("page") => true,
+        Some("margin") => false,
+        _ => return None,
+    };
+    // A text-anchored frame floats on the line it is anchored to; one
+    // anchored to the page or the margin stands on its own.
+    if !matches!(attr_any(dom, fp, "vAnchor"), None | Some("text")) {
+        return None;
+    }
+    let twips = |name: &str| {
+        attr_any(dom, fp, name)
+            .and_then(parse_finite_f32)
+            .unwrap_or(0.0)
+            / 20.0
+    };
+    Some(FrameLeft {
+        x: twips("x"),
+        from_page,
+        y: twips("y"),
+        frame: fp.0,
+    })
 }
 
 /// A chrome paragraph box's inner edges: 1.44pt past the text area, and
@@ -486,6 +553,18 @@ pub(super) fn hf_styled_lines(
 ) -> Vec<(Vec<TextRun>, f32)> {
     let mut out = Vec::new();
     for (line, gap) in hf_paragraph_lines(runs) {
+        // A left frame floats beside the line: it takes none of its width
+        // (PR #383 review) and stands on its first line.
+        let flow = in_flow(&line);
+        let frames: Vec<TextRun> = if flow.len() < line.len() {
+            line.iter()
+                .filter(|r| r.frame_left.is_some())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let flow = flow.into_owned();
         let (first, room) =
             line.iter()
                 .find_map(|r| r.hf_para.as_deref())
@@ -493,23 +572,27 @@ pub(super) fn hf_styled_lines(
                     let rest = width - p.indent_left - p.indent_right;
                     (rest - p.indent_first, rest)
                 });
-        let pieces = if line.iter().any(|r| r.text.contains('\t')) {
-            let cut = hf_tab_line_breaks(fonts, &line, width);
+        let pieces = if flow.iter().any(|r| r.text.contains('\t')) {
+            let cut = hf_tab_line_breaks(fonts, &flow, width);
             let cut = if cut.is_empty() {
-                vec![line.clone()]
+                vec![flow.clone()]
             } else {
                 cut
             };
             hf_wrap_tab_pieces(fonts, cut, width)
         } else {
-            wrap_runs(fonts, &line, first, room, false)
+            wrap_runs(fonts, &flow, first, room, false)
         };
         if pieces.len() < 2 {
             out.push((line, gap));
             continue;
         }
         let last = pieces.len() - 1;
+        let mut frames = Some(frames);
         out.extend(pieces.into_iter().enumerate().map(|(i, mut piece)| {
+            if let Some(frames) = frames.take() {
+                piece.extend(frames);
+            }
             if i > 0 {
                 // The paragraph's inline picture stands on its first line;
                 // a wrapped line is one text line tall (ecd9fba7's "19/03"
@@ -769,7 +852,10 @@ fn hf_paragraph_lines(runs: &[TextRun]) -> Vec<(Vec<TextRun>, f32)> {
     // (00c975b8's uncached PAGE is the footer's only content).
     lines.retain(|(line, _)| {
         line.iter().any(|r| {
-            !r.text.trim().is_empty() || r.ends_line || !matches!(r.field, FieldKind::None)
+            !r.text.trim().is_empty()
+                || r.ends_line
+                || !matches!(r.field, FieldKind::None)
+                || r.styleref.is_some()
         })
     });
     lines
@@ -785,6 +871,9 @@ pub(super) struct FieldScan {
     instr: String,
     /// The field is a `STYLEREF` its page fills in (`patch_stylerefs`).
     styleref: Option<std::rc::Rc<StyleRef>>,
+    /// The runs the field had when it began: a field that produced no run
+    /// of its own carries no cached result.
+    start: usize,
 }
 
 /// A left-aligned `w:ptab`.
@@ -799,7 +888,7 @@ fn line_has_content(runs: &[TextRun]) -> bool {
         if let Some((_, tail)) = r.text.rsplit_once('\n') {
             return !tail.trim().is_empty();
         }
-        if !r.text.trim().is_empty() || r.field != FieldKind::None {
+        if !r.text.trim().is_empty() || r.field != FieldKind::None || r.styleref.is_some() {
             return true;
         }
     }
@@ -839,6 +928,7 @@ pub(super) fn collect_hf_rev(
         scan.result = true;
         scan.kind = numeric_field_kind(instr);
         scan.styleref = styleref_target(instr, Some(&sheet.by_id)).map(std::rc::Rc::new);
+        scan.start = runs.len();
         for idx in 0..dom.child_count(node) {
             collect_hf_rev(dom, dom.child_at(node, idx), base, sheet, scan, runs, mark);
         }
@@ -848,6 +938,14 @@ pub(super) fn collect_hf_rev(
         {
             let mut run = field_run(String::new(), base);
             run.field = kind;
+            runs.push(run);
+        } else if runs.len() == scan.start
+            && let Some(target) = scan.styleref.clone()
+        {
+            // A STYLEREF with no cached result: the page fills it in from
+            // the body text in that style (Word 16 probe sref_p2).
+            let mut run = field_run(String::new(), base);
+            run.styleref = Some(target);
             runs.push(run);
         }
         *scan = outer;
@@ -890,6 +988,7 @@ fn collect_hf_rev_runs(
         let raw = element_text(dom, node);
         scan.instr.push_str(&raw);
         scan.kind = numeric_field_kind(&scan.instr);
+        scan.styleref = styleref_target(&scan.instr, Some(&sheet.by_id)).map(std::rc::Rc::new);
         return;
     }
     if skip_non_text(dom, node) {
@@ -900,6 +999,7 @@ fn collect_hf_rev_runs(
             "begin" => {
                 *scan = FieldScan {
                     flow_pics: scan.flow_pics,
+                    start: runs.len(),
                     ..FieldScan::default()
                 };
             }
@@ -919,6 +1019,16 @@ fn collect_hf_rev_runs(
                     runs.push(run);
                 } else if !scan.emitted && is_datetime_field(&scan.instr) {
                     runs.push(field_run(datetime_field_text(&scan.instr), base));
+                } else if !scan.emitted
+                    && runs.len() == scan.start
+                    && let Some(target) = scan.styleref.clone()
+                {
+                    // A STYLEREF with no cached result: the page fills it in
+                    // from the body text in that style (Word 16 probe
+                    // sref_p2, 2026-12-11).
+                    let mut run = field_run(String::new(), base);
+                    run.styleref = Some(target);
+                    runs.push(run);
                 }
                 *scan = FieldScan {
                     flow_pics: scan.flow_pics,
@@ -1074,10 +1184,26 @@ fn collect_hf_rev_runs(
     }
 }
 
+/// The runs of a header/footer line that take room on it: a left frame
+/// floats beside the line and sizes none of it (#380, PR #383 review). A
+/// line of nothing but frames keeps them.
+pub(super) fn in_flow(line: &[TextRun]) -> std::borrow::Cow<'_, [TextRun]> {
+    if line.iter().all(|r| r.frame_left.is_none()) || line.iter().all(|r| r.frame_left.is_some()) {
+        return std::borrow::Cow::Borrowed(line);
+    }
+    std::borrow::Cow::Owned(
+        line.iter()
+            .filter(|r| r.frame_left.is_none())
+            .cloned()
+            .collect(),
+    )
+}
+
 /// Point size of a header/footer line: its tallest text run, else its
 /// break mark's (00049f27's 10pt footer lines are 11.5pt apart, not an
 /// 11pt floor's 12.65).
 pub(super) fn chrome_size(runs: &[TextRun]) -> f32 {
+    let runs = &*in_flow(runs);
     // Whitespace-only runs (000f8dcd's 18pt tab runs) do not size a line,
     // as in the body.
     let inked = runs
@@ -1224,6 +1350,7 @@ fn table_rows_height(fonts: &Fonts, block: &Block, avail: f32) -> f32 {
 /// `(ascent, line box)` of one header/footer line from its own largest
 /// run: a 19pt title line is taller than the 11pt line above it.
 pub(super) fn chrome_line_metrics(fonts: &Fonts, line: &[TextRun]) -> (f32, f32) {
+    let line = &*in_flow(line);
     let size = chrome_size(line);
     let fid = line
         .iter()

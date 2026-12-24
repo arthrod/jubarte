@@ -293,9 +293,6 @@ pub(super) struct ParaStyle {
     /// Numbering `w:lvlJc=right` — marker sits in the hanging gutter
     /// with its right edge on the body start.
     pub(super) list_jc_right: bool,
-    /// Empty `TOC` field (no cached `w:t`). Mini 504 collapse-to-zero
-    /// ITT-neg; Word still uses a compact 9pt box, not a full line.
-    pub(super) empty_toc_field: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -397,8 +394,9 @@ pub(super) struct PageSetup {
 
 /// The `w:val` line family of a page border edge. Art borders and the
 /// rarer compound lines paint as `Single`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum BorderLine {
+    #[default]
     Single,
     Double,
     Dotted,
@@ -651,6 +649,35 @@ pub(super) struct TblStyle {
     pub(super) borders: Option<TblBorders>,
 }
 
+/// The width of every `w:tblBorders` edge, in points. Word Quartz
+/// paints a border as a filled hairline of the width its own edge names
+/// (sz=4 → 0.5pt), not a stroked path, and each edge keeps the width it
+/// names (#430): a 1pt top rule round a 0.5pt bottom one draws both at
+/// their own. The rim keeps its 2.25pt frame round the 0.5pt inside
+/// rules (0011e415).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct TblBorderWidths {
+    pub(super) top: f32,
+    pub(super) bottom: f32,
+    pub(super) left: f32,
+    pub(super) right: f32,
+    pub(super) inside_h: f32,
+    pub(super) inside_v: f32,
+}
+
+/// The line style of every `w:tblBorders` edge (#431). A dotted edge
+/// paints marks of its width on a pitch of twice that width, as Word
+/// does; the others keep painting as one bar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct TblBorderLines {
+    pub(super) top: BorderLine,
+    pub(super) bottom: BorderLine,
+    pub(super) left: BorderLine,
+    pub(super) right: BorderLine,
+    pub(super) inside_h: BorderLine,
+    pub(super) inside_v: BorderLine,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct TblBorders {
     pub(super) top: bool,
@@ -660,12 +687,107 @@ pub(super) struct TblBorders {
     pub(super) inside_h: bool,
     pub(super) inside_v: bool,
     pub(super) color: [f32; 3],
-    /// `w:sz` eighths of a point. Word Quartz paints this as a filled
-    /// hairline (sz=4 → 0.5pt), not a stroked path. The inside rules'.
-    pub(super) width: f32,
-    /// The rim's (top/bottom/left/right) width, when it differs from the
-    /// inside rules' (0011e415: a 2.25pt frame round 0.5pt dotted rules).
-    pub(super) outer_width: f32,
+    /// Each edge's own width.
+    pub(super) widths: TblBorderWidths,
+    /// Each edge's own line style (#431).
+    pub(super) lines: TblBorderLines,
+}
+
+impl TblBorders {
+    /// The line style of the edge named `local` (#431).
+    pub(super) fn line(&self, local: &str) -> BorderLine {
+        match local {
+            "top" => self.lines.top,
+            "bottom" => self.lines.bottom,
+            "left" => self.lines.left,
+            "right" => self.lines.right,
+            "insideH" => self.lines.inside_h,
+            "insideV" => self.lines.inside_v,
+            _ => BorderLine::Single,
+        }
+    }
+
+    /// The edge named `local` (`top`, `bottom`, `left`, `right`,
+    /// `insideH`, `insideV`): whether it paints, and how wide.
+    pub(super) fn edge(&self, local: &str) -> (bool, f32) {
+        match local {
+            "top" => (self.top, self.widths.top),
+            "bottom" => (self.bottom, self.widths.bottom),
+            "left" => (self.left, self.widths.left),
+            "right" => (self.right, self.widths.right),
+            "insideH" => (self.inside_h, self.widths.inside_h),
+            "insideV" => (self.inside_v, self.widths.inside_v),
+            _ => (false, 0.0),
+        }
+    }
+
+    /// Set the line style of the edge named `local` (#431).
+    pub(super) fn set_line(&mut self, local: &str, line: BorderLine) {
+        match local {
+            "top" => self.lines.top = line,
+            "bottom" => self.lines.bottom = line,
+            "left" => self.lines.left = line,
+            "right" => self.lines.right = line,
+            "insideH" => self.lines.inside_h = line,
+            "insideV" => self.lines.inside_v = line,
+            _ => {}
+        }
+    }
+
+    /// Set the edge named `local`: whether it paints, and how wide.
+    pub(super) fn set_edge(&mut self, local: &str, on: bool, width: f32) {
+        match local {
+            "top" => {
+                self.top = on;
+                self.widths.top = width;
+            }
+            "bottom" => {
+                self.bottom = on;
+                self.widths.bottom = width;
+            }
+            "left" => {
+                self.left = on;
+                self.widths.left = width;
+            }
+            "right" => {
+                self.right = on;
+                self.widths.right = width;
+            }
+            "insideH" => {
+                self.inside_h = on;
+                self.widths.inside_h = width;
+            }
+            "insideV" => {
+                self.inside_v = on;
+                self.widths.inside_v = width;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// One painted rule: where it stands, how wide it is and in which
+/// colour. A dotted rule paints marks of its width on a pitch of twice
+/// that width (#431).
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Rule {
+    pub(super) x: f32,
+    pub(super) y: f32,
+    pub(super) w: f32,
+    pub(super) h: f32,
+    /// The rule runs along x (a horizontal rule) or along y.
+    pub(super) horiz: bool,
+    pub(super) thick: f32,
+    pub(super) color: [f32; 3],
+}
+
+/// The line style of a cell's own edges (#431).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CellBorderLines {
+    pub(super) top: BorderLine,
+    pub(super) bottom: BorderLine,
+    pub(super) left: BorderLine,
+    pub(super) right: BorderLine,
 }
 
 /// Per-cell `w:tcBorders`. `Some` means the cell restated edges (even
@@ -676,6 +798,8 @@ pub(super) struct CellBorders {
     pub(super) bottom: Option<([f32; 3], f32)>,
     pub(super) left: Option<([f32; 3], f32)>,
     pub(super) right: Option<([f32; 3], f32)>,
+    /// Each edge's own line style (#431).
+    pub(super) lines: CellBorderLines,
 }
 
 pub(super) struct RawStyle {
@@ -793,7 +917,6 @@ impl Defaults {
                 chap_num: None,
                 fill: None,
                 list_jc_right: false,
-                empty_toc_field: false,
             },
             page: PageSetup {
                 width: 612.0,
@@ -889,6 +1012,37 @@ pub(super) struct CommentNote {
     pub(super) text: String,
 }
 
+/// A header/footer frame that floats at the left: where it stands and
+/// how far from that edge (#380).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FrameLeft {
+    /// The horizontal offset in points from the margin
+    /// (`hAnchor="margin"`) or the page's left edge (`hAnchor="page"`).
+    pub(super) x: f32,
+    /// The offset is from the page's edge, not the text margin.
+    pub(super) from_page: bool,
+    /// The vertical offset in points below the anchor's text (`w:y`).
+    pub(super) y: f32,
+    /// The frame's own paragraph (its `w:framePr` node): two frames on one
+    /// line each keep their own origin (PR #383 review).
+    pub(super) frame: u32,
+}
+
+/// `w:br/@w:clear`: the floating objects a text-wrapping break clears
+/// (ECMA-376 17.3.3.1). The line after such a break starts below them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(super) enum ClearKind {
+    /// No `w:clear`: the break ends the line like a plain one.
+    #[default]
+    None,
+    /// `w:clear="left"`: the floats at the column's left.
+    Left,
+    /// `w:clear="right"`: the floats at the column's right.
+    Right,
+    /// `w:clear="all"`: every float the line meets.
+    All,
+}
+
 #[derive(Clone)]
 pub(super) struct TextRun {
     pub(super) text: String,
@@ -926,6 +1080,10 @@ pub(super) struct TextRun {
     /// `w:separator` in a separator note: Word's 144pt rule over the
     /// notes, on a line of its own (Strict01 p13).
     pub(super) note_rule: bool,
+    /// `w:continuationSeparator` in a continuation note: Word's rule as
+    /// wide as the column, over a note that continues on this page
+    /// (#370).
+    pub(super) note_cont: bool,
     /// Footer/header paragraph `w:spacing/@w:after` carried on the
     /// `HF_LINE_BREAK` after that para (plan.md Step 10 G).
     pub(super) para_gap: f32,
@@ -950,6 +1108,10 @@ pub(super) struct TextRun {
     /// frame: centred on the line it floats on (redlines vs 002aa60c's
     /// deleted PAGE over the footer's empty paragraph).
     pub(super) frame_center: bool,
+    /// Header/footer run of a left-anchored frame (no `xAlign`, or
+    /// `xAlign="left"`): it floats at the left on the line of the
+    /// paragraph it is anchored to (#380).
+    pub(super) frame_left: Option<FrameLeft>,
     /// First run of a header/footer paragraph's wrapped continuation line:
     /// the paragraph's first-line indent does not apply to it.
     pub(super) hf_cont: bool,
@@ -981,6 +1143,9 @@ pub(super) struct TextRun {
     /// Blip [`NodeId`] of a picture placeholder not yet bound to its
     /// `LaidImage`. Cleared by [`bind_flow_pictures`].
     pub(super) pic_src: Option<u32>,
+    /// The floating objects a `w:br` in this run clears. `None` on
+    /// every run that is not such a break (ECMA-376 17.3.3.1).
+    pub(super) clear: ClearKind,
 }
 
 impl TextRun {
@@ -1002,6 +1167,7 @@ impl TextRun {
             note_ref: false,
             endnote_id: None,
             note_rule: false,
+            note_cont: false,
             para_gap: 0.0,
             hf_para: None,
             ends_line: false,
@@ -1009,6 +1175,7 @@ impl TextRun {
             list_marker: false,
             frame_right: false,
             frame_center: false,
+            frame_left: None,
             hf_cont: false,
             hf_tab_wrap: false,
             hf_default_tab: 0.0,
@@ -1018,6 +1185,7 @@ impl TextRun {
             math: None,
             pic: None,
             pic_src: None,
+            clear: ClearKind::None,
         }
     }
 
@@ -1058,10 +1226,16 @@ pub(super) enum Block {
     /// `manual` marks a run-level `w:br type=page`: the next paragraph's
     /// space before is dropped after it (not after `pageBreakBefore` or the
     /// break inserted before a Cover Pages SDT, which keep its excess over
-    /// the previous paragraph's space after).
+    /// the previous paragraph's space after, nor after a break that opens
+    /// its own paragraph, which keeps it too).
     PageBreak {
         next: Option<Box<SectionChrome>>,
         manual: bool,
+        /// The break opens the paragraph that follows it (a `w:br type=page`
+        /// as the paragraph's first run): Word starts that paragraph on the
+        /// new page and keeps its space before there, less the previous
+        /// paragraph's space after (#413).
+        opens: bool,
         /// The space after of the blank paragraph that carried this
         /// section break, which takes no line but still credits the next
         /// page's space before.
@@ -1090,6 +1264,50 @@ pub(super) struct FootnoteCatalog {
     /// page's notes; Word's default (a line of the default font with no
     /// spacing) when the part has none (probe s8).
     pub(super) separator: Vec<FootnotePara>,
+    /// The `w:type="continuationSeparator"` note's paragraphs, laid out
+    /// over a note that continues on this page; Word's default (a rule as
+    /// wide as the column) when the part has none (#370).
+    pub(super) continuation: Vec<FootnotePara>,
+}
+
+/// The footnotes part: its notes by id, the separator note's paragraphs and
+/// the continuation separator note's.
+pub(super) struct FootnoteParts {
+    pub(super) notes: HashMap<String, Vec<FootnotePara>>,
+    pub(super) separator: Vec<FootnotePara>,
+    pub(super) continuation: Vec<FootnotePara>,
+}
+
+/// One line of a note: the runs to paint, the paragraph's spacing around
+/// it and the vertical parts that place it (Word, #370).
+#[derive(Clone)]
+pub(super) struct NoteLine {
+    /// The paragraph's space before, on the paragraph's first line.
+    pub(super) before: f32,
+    /// The paragraph's space after, on the paragraph's last line.
+    pub(super) after: f32,
+    pub(super) line_box: f32,
+}
+
+/// A note's part in a page's footnote area: its lines `from..to` of the
+/// note's own lines. Word splits a note that starts on a page but does
+/// not fit there: its head stays and its tail continues under the next
+/// page's continuation separator (#370).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct NotePart {
+    pub(super) id: String,
+    pub(super) from: usize,
+    pub(super) to: usize,
+}
+
+impl NotePart {
+    pub(super) fn whole(id: impl Into<String>, to: usize) -> Self {
+        Self {
+            id: id.into(),
+            from: 0,
+            to,
+        }
+    }
 }
 
 /// Word's note separator rule is 2in (144pt) wide. Its height is the
@@ -1106,9 +1324,12 @@ pub(super) const FOOTNOTE_SEP_W: f32 = 144.0;
 #[derive(Clone)]
 pub(super) struct TableGeom {
     pub(super) row_min: Vec<f32>,
-    /// The widest bottom border a cell of the row above restates: Word
-    /// draws it on the shared edge even under a `top=nil` cell and stacks
-    /// it into this row's pitch (0090ba78's 315-twip rows step 16.32pt).
+    /// The widest bottom rule the row above draws under itself: the one
+    /// a cell of it restates, or the table's insideH when it does not.
+    /// Word draws it on the shared edge even under a `top=nil` cell and
+    /// stacks it into this row's pitch (0090ba78's 315-twip rows step
+    /// 16.32pt); #430 keeps that room when the row below asks for no
+    /// rule of its own.
     pub(super) bottom_above: Vec<f32>,
     pub(super) row_exact: Vec<bool>,
     /// `w:trPr/w:cantSplit`: Word keeps the row on one page.
@@ -1156,6 +1377,15 @@ pub(super) struct TableGeom {
     /// A legacy document's pct table width spans the text plus these
     /// (the table's left + right cell margins); 0 in compatibilityMode 15.
     pub(super) pct_margins: f32,
+    /// compatibilityMode below 15: the table layout is the legacy one,
+    /// where a table whose cells ask for more than the room shares it
+    /// between their content and their widths (#409).
+    pub(super) legacy_compat: bool,
+    /// A table inside a cell. Word lays a nested table out by the room
+    /// its cell leaves and keeps the widths its cells ask for, where a
+    /// table at the top level of a story shares the room they leave
+    /// (#409, Word 16 probes of 2026-12-11).
+    pub(super) nested: bool,
     /// compatibilityMode 15: half the first row's outer left and right
     /// rules, which a pct table's columns give up so its rim stays at the
     /// pct width (Word 16 probe pct3, 2026-10-02).
@@ -1742,6 +1972,9 @@ pub(super) enum ImageSlot {
         /// `effectExtent/@b` alone: a box lifted onto the page ends this
         /// far above the bottom margin (Word 16 probes p49).
         effect_b: f32,
+        /// `wp:effectExtent/@r` in points: the room the picture's
+        /// effects take on its right (Word keeps it inside the cell).
+        effect_r: f32,
         /// Horizontal `relativeFrom` (ST_RelFromH) for align-only anchors.
         h_rel: RelFrame,
         /// Vertical `relativeFrom` (ST_RelFromV): the frame of `v_align`
@@ -1770,6 +2003,9 @@ pub(super) fn float_is_text_anchored(slot: ImageSlot) -> bool {
 /// so `ImageSlot` stays small inside `Block`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RelFrame {
+    /// The anchor is laid out in its table cell: its frames are the
+    /// cell's (Word's `wp:anchor/@layoutInCell`).
+    Cell,
     Page,
     Margin,
     Column,
@@ -1788,6 +2024,7 @@ impl RelFrame {
     /// The ECMA-376 attribute value `resolve_anchor` matches on.
     fn as_str(self) -> &'static str {
         match self {
+            Self::Cell => "cell",
             Self::Page => "page",
             Self::Margin => "margin",
             Self::Column => "column",
@@ -2120,16 +2357,19 @@ pub(super) enum ImageKind {
     Jpeg {
         width: u32,
         height: u32,
-        bytes: Vec<u8>,
+        bytes: pdf::Pixels,
         components: u8,
     },
     Rgb {
         width: u32,
         height: u32,
-        bytes: Vec<u8>,
+        bytes: pdf::Pixels,
         /// PNG alpha, one byte per pixel; PDF `/SMask`.
-        alpha: Option<Vec<u8>>,
+        alpha: Option<pdf::Pixels>,
     },
+    /// An 8-bit PNG without transparency, kept as its file and passed through
+    /// to the PDF undecoded (`png_pass`): only its size is laid out.
+    Png(std::sync::Arc<png_pass::PngPass>),
     /// WMF/EMF/OLE preview: keep the drawing extent in flow even if we
     /// cannot rasterize the bytes (Strict01 cliparts are placeable WMF).
     Reserve,

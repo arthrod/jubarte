@@ -164,6 +164,11 @@ union_must_use_removed = "deny"
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage, coverage_nightly)'] }
 unsafe_code = "deny" # the library and CLI forbid it outright; the allocation-counting examples and tests need it
 
+[workspace.lints.rustdoc]
+# rustdoc 1.101 calls the target of [`x`](crate::m::x) in a module's docs
+# redundant; 1.100 does not resolve the link without it.
+redundant_explicit_links = "allow"
+
 [workspace.lints.clippy]
 correctness = { level = "deny", priority = -1 }
 suspicious = { level = "warn", priority = -1 }
@@ -206,8 +211,8 @@ perf-profile = [
 # Default-on for the binary; library consumers use `default-features = false`
 # and get no network code.
 self-update = ["cli", "jubarte-cli/self-update"]
-# The renderer's 16 embedded font programs (Carlito, Liberation Sans, Serif
-# and Mono, #196), forwarded down every layer that carries the renderer.
+# The renderer's 17 embedded font programs (Carlito, Liberation Sans, Serif
+# and Mono, and Jubarte Math, #196, #387), forwarded down every layer that carries the renderer.
 # `cli` alone does not turn them on: `--no-default-features --features
 # cli,fast-alloc` is the slim build (add `mcp` once layer 1 lands).
 # Its renders take their faces from the machine
@@ -247,6 +252,8 @@ unicode-segmentation = "1.13" # grapheme-safe anchor candidate excerpts
 unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] } # Mark / Symbol general categories for word tokens (`util::word_tokens`); already in the tree through rustybuzz
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp", "gif"] } # raster images in the PDF writer
 flate2 = "1.1" # optional `/FlateDecode` on PDF streams (already in the tree via zip/png, but a transitive dep is not usable directly)
+png = "0.18" # PNG pictures passed through to the PDF undecoded, or decoded a row at a time (`convert::png_pass`); already in the tree through image
+crc32fast = "1.5" # the PNG chunks' CRCs checked before a picture is passed through (`convert::png_pass`); already in the tree through flate2 and png
 quick-xml = "0.42" # checked XML admission (`xmllinq::parse::validate_xml`) before the permissive DOM parser
 # `OpcError::Xml`/`XmlAttr` (oxml-opc 0.15.0) carry quick-xml 0.41's error types,
 # and 0.42's (`QName` now wraps `&str`, new error paths) do not convert to them.

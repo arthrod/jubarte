@@ -9,7 +9,7 @@ package, writes the packages' THIRD_PARTY_NOTICES.md, and refuses a file
 adapted from another project that no notice beside it covers.
 
 Each case builds a small repository in a temporary directory: one crate
-with a ported file and its notice, the renderer's two font licences, and the
+with a ported file and its notice, the renderer's three font licences, and the
 other package folders.
 """
 
@@ -96,6 +96,7 @@ class SyncLicenseFiles(unittest.TestCase):
         self.write("NOTICE", "Jubarte\nCopyright 2026 Jandira Technologies, LLC\n")
         self.write("crates/jubarte-render/assets/fonts/LICENSE-Carlito", "Carlito: SIL OPEN FONT LICENSE\n")
         self.write("crates/jubarte-render/assets/fonts/LICENSE-Liberation", "Liberation: SIL OPEN FONT LICENSE\n")
+        self.write("crates/jubarte-render/assets/fonts/LICENSE-JubarteMath", "Jubarte Math: SIL OPEN FONT LICENSE\n")
         self.write(
             "jubarte-mcp-ui/THIRD_PARTY_NOTICES.md",
             NOTICE_FILE.replace("jubarte-x", "Distinct MCP UI notice").replace(

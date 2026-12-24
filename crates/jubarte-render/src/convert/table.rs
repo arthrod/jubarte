@@ -364,6 +364,10 @@ pub(super) fn table_block(
                 .collect();
                 let empty_ink =
                     mark.is_empty() && runs.iter().all(|run| run.text.trim().is_empty());
+                // A field placeholder (an uncached STYLEREF) has no text
+                // of its own, but the page paints the text it computes
+                // for it (`patch_stylerefs`): the paragraph is not empty.
+                let pending_field = runs.iter().any(|run| run.styleref.is_some());
                 let cell_rule = pstyle.border_bottom.map(|(c, w, _)| (c, w));
                 // An empty paragraph whose mark is hidden takes no line here
                 // either, as in the body (Word probe vh1: two of them around
@@ -374,8 +378,9 @@ pub(super) fn table_block(
                     && images.is_empty()
                     && boxes.is_empty()
                     && runs.iter().all(|run| run.field == FieldKind::None)
+                    && !pending_field
                     && para_mark_hidden(dom, child, &sheet.by_id);
-                if empty_ink && cell_rule.is_none() && images.is_empty() {
+                if empty_ink && cell_rule.is_none() && images.is_empty() && !pending_field {
                     let mut mark_style = r.clone();
                     if let Some(rpr) = dom
                         .element(child, &W::p_pr())
@@ -389,9 +394,9 @@ pub(super) fn table_block(
                     cell_align = pstyle.align;
                 }
                 if let Some(style) = mark_style {
-                    let mut run = TextRun::new(mark, style);
-                    run.list_marker = true;
-                    runs.insert(0, run);
+                    // The label's text as its marker style paints it: a
+                    // caps style capitals the label (#395).
+                    runs.insert(0, label_run(&mark, &style));
                     revise_list_label(
                         &mut runs,
                         label_rev(dom, child, sheet, &num_id, ilvl),
@@ -518,11 +523,33 @@ pub(super) fn table_block(
             let borders = match parse_tc_border_spec(dom, cell) {
                 Some([top, bottom, left, right]) => {
                     let inherit = row_borders.or(table_borders).map(at).unwrap_or_default();
+                    // The cell's own edge wins; the ones it leaves unnamed
+                    // keep the row's or the table's rule, with that rule's
+                    // line style (#431).
+                    let pick = |own: Option<Option<BorderEdge>>,
+                                fallback: Option<([f32; 3], f32)>,
+                                line: BorderLine| {
+                        match own {
+                            None => (fallback, line),
+                            Some(None) => (None, BorderLine::Single),
+                            Some(Some(e)) => (Some((e.color, e.width)), e.line),
+                        }
+                    };
+                    let (top, top_line) = pick(top, inherit.top, inherit.lines.top);
+                    let (bottom, bottom_line) = pick(bottom, inherit.bottom, inherit.lines.bottom);
+                    let (left, left_line) = pick(left, inherit.left, inherit.lines.left);
+                    let (right, right_line) = pick(right, inherit.right, inherit.lines.right);
                     Some(CellBorders {
-                        top: top.unwrap_or(inherit.top),
-                        bottom: bottom.unwrap_or(inherit.bottom),
-                        left: left.unwrap_or(inherit.left),
-                        right: right.unwrap_or(inherit.right),
+                        top,
+                        bottom,
+                        left,
+                        right,
+                        lines: CellBorderLines {
+                            top: top_line,
+                            bottom: bottom_line,
+                            left: left_line,
+                            right: right_line,
+                        },
                     })
                 }
                 None => row_borders.map(at),
@@ -781,10 +808,23 @@ pub(super) fn table_block(
         .and_then(|row| row.first())
         // The edge rule pulls by the cell margin alone, not the spacing.
         .map_or(tbl_pad_l, |cell| cell.pad_l - 2.0 * tbl_spacing);
+    // The rule under each row, which the row below keeps room for even
+    // when that row asks for none (#430): the row above's own bottom
+    // rule, or the table's insideH when the row does not restate its
+    // borders. Word keeps the rule's width in the pitch, so the lower
+    // row's text stands as far below the rule as the header's stands
+    // below the top rule.
+    let inside_h_rule = table_borders
+        .as_ref()
+        .filter(|b| b.inside_h)
+        .map_or(0.0, |b| b.widths.inside_h);
     let bottom_above: Vec<f32> = std::iter::once(0.0)
         .chain(rows.iter().map(|row| {
             row.iter()
-                .filter_map(|cell| cell.borders.and_then(|cb| cb.bottom).map(|(_, w)| w))
+                .map(|cell| match cell.borders {
+                    Some(cb) => cb.bottom.map_or(0.0, |(_, w)| w),
+                    None => inside_h_rule,
+                })
                 .fold(0.0_f32, f32::max)
         }))
         .take(rows.len())
@@ -810,6 +850,18 @@ pub(super) fn table_block(
             TblBorders {
                 left: b.right,
                 right: b.left,
+                // The line styles mirror with the edges (#431), and so
+                // do their widths (#433 review).
+                lines: TblBorderLines {
+                    left: b.lines.right,
+                    right: b.lines.left,
+                    ..b.lines
+                },
+                widths: TblBorderWidths {
+                    left: b.widths.right,
+                    right: b.widths.left,
+                    ..b.widths
+                },
                 ..b
             }
         } else {
@@ -823,11 +875,13 @@ pub(super) fn table_block(
     let rules = direct_borders
         .or_else(|| tdef.as_ref().and_then(|t| t.borders))
         .map_or([0.0; 3], |b| {
+            // Each edge keeps its own width (#430): the table's top rule
+            // is 1pt while its bottom rule is 0.5pt.
             let on = |edge: bool, w: f32| if edge { w } else { 0.0 };
             [
-                on(b.top, b.outer_width),
-                on(b.inside_h, b.width),
-                on(b.bottom, b.outer_width),
+                on(b.top, b.widths.top),
+                on(b.inside_h, b.widths.inside_h),
+                on(b.bottom, b.widths.bottom),
             ]
         });
     let centred = matches!(tstyle.align, Align::Center);
@@ -885,6 +939,8 @@ pub(super) fn table_block(
                 } else {
                     0.0
                 },
+                legacy_compat: sheet.defaults.legacy_compat,
+                nested: table_is_nested(dom, table),
                 pct_rules: if sheet.defaults.legacy_compat {
                     0.0
                 } else {
@@ -911,6 +967,26 @@ pub(super) fn table_block(
     }
 }
 
+/// A table inside a cell is nested: Word lays it out by the room its
+/// cell leaves and keeps the widths its cells ask for, where a table at
+/// the top level of a story shares the room they leave (#409, Word 16
+/// probes of 2026-12-11: the same table at the top level keeps its
+/// grid, and inside a cell its cells' widths). A table in a text box
+/// belongs to the box, whatever holds the box.
+fn table_is_nested(dom: &Dom, table: NodeId) -> bool {
+    let mut node = table;
+    while let Some(parent) = dom.parent(node) {
+        if dom.name_is(parent, &W::tc()) {
+            return true;
+        }
+        if dom.name_is(parent, &W::txbx_content()) {
+            return false;
+        }
+        node = parent;
+    }
+    false
+}
+
 /// A right-to-left table as the left-to-right grid it paints: columns
 /// reversed, each cell at its mirrored column with its left and right
 /// margins and borders swapped.
@@ -923,6 +999,8 @@ fn mirror_table(cols: &mut [f32], rows: &mut [Vec<TableCell>]) {
             std::mem::swap(&mut cell.pad_l, &mut cell.pad_r);
             if let Some(b) = cell.borders.as_mut() {
                 std::mem::swap(&mut b.left, &mut b.right);
+                // Each edge's line style goes with it (#431).
+                std::mem::swap(&mut b.lines.left, &mut b.lines.right);
             }
         }
         row.sort_by_key(|cell| cell.col);
@@ -1072,6 +1150,7 @@ pub(super) fn table_float(dom: &Dom, table: NodeId) -> Option<ImageSlot> {
         dist_t: dist("topFromText"),
         dist_b: dist("bottomFromText"),
         effect_b: 0.0,
+        effect_r: 0.0,
         h_rel: match horz {
             "page" => RelFrame::Page,
             "margin" => RelFrame::Margin,

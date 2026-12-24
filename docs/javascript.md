@@ -871,6 +871,30 @@ a.docx is not a ZIP file: …`; `undefined` when the bytes may be read.
 
 Mirrors `jubarte::cli::refused_input`.
 
+### `registerFont`
+
+```typescript
+registerFont(family: string, bold: boolean, italic: boolean, bytes: Uint8Array | number[]): void
+```
+
+Register a font program under the Word family name it stands in for
+(#436).
+
+The renderer consults a registered face where it consults an installed
+one: a document that asks for "MS Mincho" is painted with the program
+registered under that name when no file on the machine has one. The
+family name is matched case-insensitively, and the bytes must be a
+font program; anything else is refused with an error.
+
+### `registeredFontCount`
+
+```typescript
+registeredFontCount(): number
+```
+
+How many font programs are registered: the registerFont calls that are
+in force for the conversions that follow.
+
 ### `rejectChanges`
 
 ```typescript

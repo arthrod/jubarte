@@ -86,6 +86,13 @@ struct RunCollect<'a> {
     field_instr: String,
     field_result: bool,
     field_emitted: bool,
+    /// The formatting of the run that holds the field's own code: Word
+    /// paints a field's result in the field code's face.
+    field_base: Option<RunStyle>,
+    /// That run's formatting before an insertion's ink, when it is
+    /// inserted: Word recomputes an inserted STYLEREF and paints the
+    /// result unmarked, cached or not (#429 review).
+    field_base_inserted: Option<RunStyle>,
     /// A FORMDROPDOWN's chosen entry, painted by its instruction run.
     dropdown: Option<String>,
     /// Inside a FORMDROPDOWN: its result runs never paint.
@@ -147,6 +154,8 @@ pub(super) fn collect_runs_in(
         field_instr: String::new(),
         field_result: false,
         field_emitted: false,
+        field_base: None,
+        field_base_inserted: None,
         dropdown: None,
         in_dropdown: false,
         math_vert: VertAlign::Baseline,
@@ -534,6 +543,29 @@ pub(super) fn unmark_field_number(style: &mut RunStyle, plain: &RunStyle, mark: 
     style.strike_double = plain.strike_double;
 }
 
+/// [`apply_rev`] for an equation's text. Word never underlines an
+/// equation: an inserted one is inked in the author's colour and nothing
+/// else, while the inserted prose around it is underlined. The author's
+/// own underline, if the run asks for one, stays. Only Word mode copies
+/// that: the other styles mark an inserted equation as they mark inserted
+/// prose (docs/WORD_DIFFERENCES.md). The box path, the n-ary fallback and
+/// the per-run math text all come through here (PR #389 review).
+fn apply_math_rev(style: &mut RunStyle, mark: RevMark, color: [f32; 3]) {
+    let plain_rule = (
+        style.underline,
+        style.underline_double,
+        style.underline_wave,
+    );
+    apply_rev(style, mark, color);
+    if matches!(mark, RevMark::Ins | RevMark::MoveTo)
+        && matches!(REVISIONS.with(std::cell::Cell::get), RevisionStyle::Word)
+    {
+        style.underline = plain_rule.0;
+        style.underline_double = plain_rule.1;
+        style.underline_wave = plain_rule.2;
+    }
+}
+
 pub(super) fn apply_rev(style: &mut RunStyle, mark: RevMark, color: [f32; 3]) {
     let palette = match REVISIONS.with(std::cell::Cell::get) {
         RevisionStyle::Word => None,
@@ -614,6 +646,22 @@ fn finish_field(ctx: &RunCollect<'_>, runs: &mut Vec<TextRun>) {
         run.ref_name = Some(name.clone());
         run.ref_copy_text = ref_copies_bookmark_text(&ctx.field_instr);
         runs.push(run);
+        return;
+    }
+    // A STYLEREF with no cached result: the page fills it in from the body
+    // text in that style (Word 16 probe sref_p2, 2026-12-11).
+    if let Some(target) = ctx.styleref.as_ref() {
+        // The result is painted in the field code's own face, without an
+        // insertion's ink when Word recomputes it, as a cached result.
+        let mut style = ctx.field_base.as_ref().unwrap_or(ctx.base).clone();
+        if let Some(plain) = ctx.field_base_inserted.as_ref()
+            && word_recomputes_field(&ctx.field_instr)
+        {
+            unmark_field_number(&mut style, plain, RevMark::Ins);
+        }
+        let mut run = field_run(String::new(), &style);
+        run.styleref = Some(target.clone());
+        runs.push(run);
     }
 }
 
@@ -649,6 +697,45 @@ fn collect_fld_simple(
     ctx.field_instr = saved_instr;
     ctx.field_result = saved_result;
     ctx.field_emitted = saved_emitted;
+}
+
+/// The floating objects a `w:br` clears (ECMA-376 17.3.3.1). `none`
+/// clears nothing, like a break without the attribute.
+fn clear_kind(dom: &Dom, br: NodeId) -> ClearKind {
+    match attr_any(dom, br, "clear") {
+        Some("left") => ClearKind::Left,
+        Some("right") => ClearKind::Right,
+        Some("all") => ClearKind::All,
+        _ => ClearKind::None,
+    }
+}
+
+/// The clear kind of the break a run holds. A run with several
+/// text-wrapping breaks cannot tell them apart once its text is one
+/// string, so only a run with a single one keeps its kind. Page and
+/// column breaks become marks of their own (`collect_visible_marked`),
+/// never the "\n" that carries `w:clear`, so they are not counted.
+fn run_clear_kind(dom: &Dom, run: NodeId) -> ClearKind {
+    let mut found = ClearKind::None;
+    let mut breaks = 0;
+    for idx in 0..dom.child_count(run) {
+        let child = dom.child_at(run, idx);
+        if !dom.name_is(child, &W::name("br")) {
+            continue;
+        }
+        if matches!(
+            dom.attribute(child, &W::type_()),
+            Some("page" | "oddPage" | "evenPage" | "column")
+        ) {
+            continue;
+        }
+        breaks += 1;
+        if breaks > 1 {
+            return ClearKind::None;
+        }
+        found = clear_kind(dom, child);
+    }
+    found
 }
 
 fn collect_runs_rec(
@@ -731,6 +818,7 @@ fn collect_runs_rec(
     if ctx.dom.name_is(node, &W::instr_text()) || ctx.dom.name_is(node, &W::del_instr_text()) {
         let raw = element_text(ctx.dom, node);
         ctx.field_instr.push_str(&raw);
+        ctx.styleref = styleref_target(&ctx.field_instr, ctx.styles).map(std::rc::Rc::new);
         if let Some(name) = pageref_bookmark(&ctx.field_instr) {
             ctx.pageref = Some(name);
         }
@@ -757,29 +845,16 @@ fn collect_runs_rec(
     if ctx.dom.name_is(node, &W::name("br")) {
         let kind = attr_any(ctx.dom, node, "type").unwrap_or("textWrapping");
         if kind == "textWrapping" {
-            runs.push(TextRun::new("\n", ctx.base.clone()));
+            let mut run = TextRun::new("\n", ctx.base.clone());
+            // A break that clears floating objects ends the line and
+            // starts the next one below them (ECMA-376 17.3.3.1).
+            run.clear = clear_kind(ctx.dom, node);
+            runs.push(run);
         }
         return;
     }
     if ctx.dom.name_is(node, &W::r()) {
-        for idx in 0..ctx.dom.child_count(node) {
-            let child = ctx.dom.child_at(node, idx);
-            if ctx.dom.name_is(child, &W::comment_range_start())
-                || ctx.dom.name_is(child, &W::comment_range_end())
-                || ctx.dom.name_is(child, &W::comment_reference())
-                || ctx.dom.name_is(child, &W::fld_char())
-                || ctx.dom.name_is(child, &W::instr_text())
-                || ctx.dom.name_is(child, &W::del_instr_text())
-            {
-                collect_runs_rec(ctx, child, mark, author, runs);
-            }
-        }
         let rprs = leading_rprs(ctx.dom, node);
-        if run_hidden(ctx.dom, &rprs, ctx.styles, ctx.base.hidden) {
-            // webHidden is web-view only (ECMA-376 17.3.2.42). Word print
-            // and Save-as-PDF still paint those runs (TOC leaders / PAGEREF).
-            return;
-        }
         let mut style = ctx.base.clone();
         if ctx.math_vert != VertAlign::Baseline {
             style.vert = ctx.math_vert;
@@ -803,6 +878,33 @@ fn collect_runs_rec(
         let unmarked = style.clone();
         if mark != RevMark::None {
             apply_rev(&mut style, mark, ctx.authors.color(author));
+        }
+        // A field's own runs take the formatting of the run that holds
+        // them: Word paints a field's result in its field code's face
+        // (`collect_hf_rev_runs` does the same for a header).
+        let outer_field = ctx.field_base.replace(style.clone());
+        let outer_inserted = std::mem::replace(
+            &mut ctx.field_base_inserted,
+            (mark == RevMark::Ins).then(|| unmarked.clone()),
+        );
+        for idx in 0..ctx.dom.child_count(node) {
+            let child = ctx.dom.child_at(node, idx);
+            if ctx.dom.name_is(child, &W::comment_range_start())
+                || ctx.dom.name_is(child, &W::comment_range_end())
+                || ctx.dom.name_is(child, &W::comment_reference())
+                || ctx.dom.name_is(child, &W::fld_char())
+                || ctx.dom.name_is(child, &W::instr_text())
+                || ctx.dom.name_is(child, &W::del_instr_text())
+            {
+                collect_runs_rec(ctx, child, mark, author, runs);
+            }
+        }
+        ctx.field_base = outer_field;
+        ctx.field_base_inserted = outer_inserted;
+        if run_hidden(ctx.dom, &rprs, ctx.styles, ctx.base.hidden) {
+            // webHidden is web-view only (ECMA-376 17.3.2.42). Word print
+            // and Save-as-PDF still paint those runs (TOC leaders / PAGEREF).
+            return;
         }
         if let Some((size, checked)) = form_checkbox(ctx.dom, node) {
             // Word paints the legacy checkbox at its begin fldChar; the
@@ -856,6 +958,13 @@ fn collect_runs_rec(
                 let mut run = TextRun::new(String::new(), style);
                 run.strut = true;
                 run.note_rule = true;
+                runs.push(run);
+                return;
+            }
+            if ctx.dom.name_is(child, &W::name("continuationSeparator")) {
+                let mut run = TextRun::new(String::new(), style);
+                run.strut = true;
+                run.note_cont = true;
                 runs.push(run);
                 return;
             }
@@ -972,6 +1081,7 @@ fn collect_runs_rec(
                 let mut first = true;
                 for (piece, st) in small_caps_pieces(&text, &style) {
                     let mut run = TextRun::new(piece, st);
+                    run.clear = run_clear_kind(ctx.dom, node);
                     run.rev = rev;
                     run.pageref.clone_from(&pageref);
                     run.ref_name.clone_from(&ref_name);
@@ -995,6 +1105,7 @@ fn collect_runs_rec(
                 let mut run = TextRun::new(text, style);
                 run.style.tint = open_tint(ctx);
                 run.style.tint_id = ctx.open.first().cloned();
+                run.clear = run_clear_kind(ctx.dom, node);
                 run.rev = rev;
                 run.pageref = pageref;
                 run.ref_name = ref_name;
@@ -1023,6 +1134,17 @@ fn collect_runs_rec(
         return;
     }
     if ctx.dom.name_is(node, &M::name("oMath")) {
+        // An equation whose every glyph carries the same revision is
+        // one box, inked with that mark, as Word lays it out.
+        if let Some((kind, who)) = math_box_mark(ctx, node, mark, author)
+            && kind != RevMark::None
+        {
+            let saved = ctx.in_math;
+            ctx.in_math = true;
+            emit_math_box_line(ctx, node, kind, &who, runs, true);
+            ctx.in_math = saved;
+            return;
+        }
         let saved = ctx.in_math;
         ctx.in_math = true;
         for idx in 0..ctx.dom.child_count(node) {
@@ -1043,12 +1165,19 @@ fn collect_runs_rec(
         return;
     }
     if (ctx.dom.name_is(node, &M::name("d")) || ctx.dom.name_is(node, &M::name("rad")))
-        && math_box_unmarked(ctx, node)
+        && let Some((kind, who)) = math_box_mark(ctx, node, mark, author)
     {
-        emit_math_box(ctx, node, mark, author, runs);
+        emit_math_box(ctx, node, kind, &who, runs);
         return;
     }
     if ctx.dom.name_is(node, &M::name("nary")) {
+        // A n-ary operator is a box, as Word lays it out: the operator
+        // at display size, its limits above and below it or beside it
+        // as scripts, and its operand after it.
+        if let Some((kind, who)) = math_box_mark(ctx, node, mark, author) {
+            emit_math_box_line(ctx, node, kind, &who, runs, true);
+            return;
+        }
         // Strict01 ∑_{k=0}^{n}: chr lives on naryPr, sub/sup are not
         // m:sSub/sSup. Skip naryPr after emitting chr. Do not center
         // oMathPara (ITT-neg).
@@ -1069,7 +1198,7 @@ fn collect_runs_rec(
                     math_text_style(&mut style);
                 }
                 if mark != RevMark::None {
-                    apply_rev(&mut style, mark, ctx.authors.color(author));
+                    apply_math_rev(&mut style, mark, ctx.authors.color(author));
                 }
                 let mut run = TextRun::new(val.to_string(), style);
                 run.rev = mark != RevMark::None;
@@ -1117,8 +1246,10 @@ fn collect_runs_rec(
     if ctx.dom.name_is(node, &M::name("f")) {
         // A bar (the Office default) is a 2D box. noBar stays stacked
         // runs; lin and skw stay on one baseline.
-        if math_f_is_bar(ctx.dom, node) && math_box_unmarked(ctx, node) {
-            emit_math_box(ctx, node, mark, author, runs);
+        if math_f_is_bar(ctx.dom, node)
+            && let Some((kind, who)) = math_box_mark(ctx, node, mark, author)
+        {
+            emit_math_box(ctx, node, kind, &who, runs);
             return;
         }
         // Strict01 binomial is m:f type=noBar. Linear n/k (mini 359)
@@ -1147,7 +1278,9 @@ fn collect_runs_rec(
             if ctx.math_vert != VertAlign::Baseline {
                 style.vert = ctx.math_vert;
             }
-            if mark != RevMark::None {
+            if mark != RevMark::None && ctx.in_math {
+                apply_math_rev(&mut style, mark, ctx.authors.color(author));
+            } else if mark != RevMark::None {
                 apply_rev(&mut style, mark, ctx.authors.color(author));
             }
             // Word paints every space of an xml:space="preserve" w:t
@@ -1288,26 +1421,131 @@ pub(super) fn writes_omml(text: &str) -> bool {
         .any(|prefix| text.contains(&format!("<{prefix}oMath")))
 }
 
-/// Whether a bar fraction, radical, or delimiter can be drawn as one box.
-/// The box takes one mark for all its glyphs, the mark around it, and
-/// carries no comment, so a box holding a revision of its own (`w:ins`,
-/// `w:del`, `w:moveFrom`, `w:moveTo`, `w:delText`, `w:rPrChange`), or
-/// inside or holding a comment range keeps the per-run path, which inks,
-/// strikes and tints each run.
-fn math_box_unmarked(ctx: &RunCollect<'_>, node: NodeId) -> bool {
+/// The one mark the glyphs of a candidate box carry, or `None` when
+/// they do not agree: two marks (two authors, an insertion and a
+/// deletion, or a part of the box unmarked), or a comment inside the
+/// box. Such a box keeps the per-run path, which inks, strikes and
+/// tints each run.
+///
+/// A box whose every glyph carries the same revision is laid out as
+/// one box and painted in that mark, as Word does. `RevMark::None`
+/// means no mark at all: the box paints unmarked.
+fn math_box_mark(
+    ctx: &RunCollect<'_>,
+    node: NodeId,
+    mark: RevMark,
+    author: &str,
+) -> Option<(RevMark, String)> {
     const MARKED: [&str; 4] = [
         "rPrChange",
         "commentRangeStart",
         "commentRangeEnd",
         "commentReference",
     ];
-    ctx.open.is_empty()
-        && ctx.pending.is_empty()
-        && ctx.dom.descendants(node, None).into_iter().all(|d| {
-            rev_mark_of(ctx.dom, d).is_none()
-                && !ctx.dom.name_is(d, &W::del_text())
-                && !MARKED.iter().any(|name| ctx.dom.name_is(d, &W::name(name)))
-        })
+    if !ctx.open.is_empty() || !ctx.pending.is_empty() {
+        return None;
+    }
+    let mut found: Option<(RevMark, String)> = None;
+    let mut add = |here: (RevMark, String)| -> bool {
+        match &found {
+            None => {
+                found = Some(here);
+                true
+            }
+            Some(seen) if *seen == here => true,
+            Some(_) => false,
+        }
+    };
+    for d in ctx.dom.descendants(node, None) {
+        if ctx.dom.name_is(d, &W::del_text())
+            || MARKED.iter().any(|name| ctx.dom.name_is(d, &W::name(name)))
+        {
+            return None;
+        }
+        // The text of the box carries its own mark.
+        if ctx.dom.name_is(d, &M::name("t")) || ctx.dom.name_is(d, &W::t()) {
+            if !add(effective_mark(ctx, d, node, mark, author)) {
+                return None;
+            }
+            continue;
+        }
+        // A revision wrapper marks everything under it.
+        if let Some(kind) = rev_mark_of(ctx.dom, d) {
+            let own = attr_any(ctx.dom, d, "author")
+                .map(str::to_string)
+                .unwrap_or_else(|| author.to_string());
+            if !add((kind, own)) {
+                return None;
+            }
+            continue;
+        }
+        // The operator of a box carries the mark of its control properties.
+        if ctx.dom.name_is(d, &M::name("ctrlPr")) {
+            let inner = ctx.dom.elements(d, None).into_iter().find_map(|c| {
+                let kind = rev_mark_of(ctx.dom, c)?;
+                let own = attr_any(ctx.dom, c, "author")
+                    .map(str::to_string)
+                    .unwrap_or_else(|| author.to_string());
+                Some((kind, own))
+            });
+            let here = inner.unwrap_or_else(|| effective_mark(ctx, d, node, mark, author));
+            if !add(here) {
+                return None;
+            }
+            continue;
+        }
+        // A box without control properties takes the mark around it.
+        if is_math_property(ctx, d)
+            && ctx.dom.element(d, &M::name("ctrlPr")).is_none()
+            && !add(effective_mark(ctx, d, node, mark, author))
+        {
+            return None;
+        }
+    }
+    Some(found.unwrap_or((RevMark::None, String::new())))
+}
+
+/// Whether `node` is a box's math property element (`m:naryPr`,
+/// `m:dPr`, ...). A run's `m:rPr` is not one: it paints no glyph, and its
+/// run's text carries the run's mark.
+fn is_math_property(ctx: &RunCollect<'_>, node: NodeId) -> bool {
+    ctx.dom.name(node).is_some_and(|n| {
+        n.local_name().ends_with("Pr")
+            && n.local_name() != "rPr"
+            && n.namespace_name() == M::name("x").namespace_name()
+    })
+}
+
+/// The mark that covers `node`: the revision wrapper nearest above it,
+/// inside the box, or the mark around the box when it has none.
+fn effective_mark(
+    ctx: &RunCollect<'_>,
+    node: NodeId,
+    box_node: NodeId,
+    mark: RevMark,
+    author: &str,
+) -> (RevMark, String) {
+    let mut kind = mark;
+    let mut who = author.to_string();
+    let mut at = node;
+    loop {
+        if let Some(k) = rev_mark_of(ctx.dom, at) {
+            kind = k;
+            let own = attr_any(ctx.dom, at, "author").map(str::to_string);
+            who = own.unwrap_or(who);
+        }
+        let Some(parent) = ctx.dom.parent(at) else {
+            break;
+        };
+        if parent == box_node {
+            break;
+        }
+        at = parent;
+    }
+    if kind == RevMark::None {
+        who.clear();
+    }
+    (kind, who)
 }
 
 /// A bar fraction, radical, or delimiter, as one box. A script or stack
@@ -1318,6 +1556,19 @@ fn emit_math_box(
     mark: RevMark,
     author: &str,
     runs: &mut Vec<TextRun>,
+) {
+    emit_math_box_line(ctx, node, mark, author, runs, false);
+}
+
+/// A box whose line is the face's line, as the flat runs' line is: an
+/// equation sits on the text's baseline, as Word's does.
+fn emit_math_box_line(
+    ctx: &mut RunCollect<'_>,
+    node: NodeId,
+    mark: RevMark,
+    author: &str,
+    runs: &mut Vec<TextRun>,
+    line: bool,
 ) {
     let size = if ctx.base.size > 0.0 {
         ctx.base.size
@@ -1355,15 +1606,45 @@ fn emit_math_box(
         .iter()
         .map(|glyph| glyph.text.as_str())
         .collect();
+    if line {
+        // The line is the face's line, as the flat runs' line is.
+        let (up, down) = math_font::with_current_math_font(|font| font.line_metrics(size));
+        laid.ascent = laid.ascent.max(up);
+        laid.descent = laid.descent.max(down);
+    }
     let mut style = ctx.base.clone();
     math_text_style(&mut style);
     if mark != RevMark::None {
-        apply_rev(&mut style, mark, ctx.authors.color(author));
+        apply_math_rev(&mut style, mark, ctx.authors.color(author));
     }
     let mut run = TextRun::new(text, style);
     run.rev = mark != RevMark::None;
     run.math = Some(laid);
+    // The box path carries the same per-run data as the per-run path: an
+    // equation inside a revision looks the same as one outside it.
+    run.char_style = box_char_style(ctx, node);
+    if ctx.field_result {
+        run.pageref.clone_from(&ctx.pageref);
+        run.ref_name.clone_from(&ctx.ref_name);
+        run.styleref.clone_from(&ctx.styleref);
+    }
+    run.style.tint = open_tint(ctx);
+    run.style.tint_id = ctx.open.first().cloned();
+    let pending_ids = std::mem::take(&mut ctx.pending);
+    if !pending_ids.is_empty() {
+        run.comments = notes_for(ctx, &pending_ids);
+    }
     runs.push(run);
+}
+
+/// The character style of a box: the first w:rStyle inside it. The
+/// per-run path takes the same style, so an equation keeps it whether it
+/// is inside a revision or not.
+fn box_char_style(ctx: &RunCollect<'_>, node: NodeId) -> Option<std::rc::Rc<str>> {
+    ctx.dom
+        .descendants(node, Some(&W::name("rStyle")))
+        .into_iter()
+        .find_map(|n| ctx.dom.attribute(n, &W::val()).map(std::rc::Rc::from))
 }
 
 /// An `m:r`'s math style: `None` when `m:nor` makes it ordinary text,

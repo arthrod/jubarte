@@ -172,6 +172,7 @@ pub(super) fn collect_textboxes_styled(
                     dist_t: 0.0,
                     dist_b: 0.0,
                     effect_b: 0.0,
+                    effect_r: 0.0,
                     h_rel: RelFrame::Column,
                     v_rel: RelFrame::Paragraph,
                     v_off: None,
@@ -969,9 +970,9 @@ fn txbx_paragraphs(
                     style.list_num.clone_from(&num_id);
                     let lvl = numbering.level(&num_id, ilvl);
                     let marker_style = apply_list_level(dom, p, sheet, lvl, &run, &mut style);
-                    let mut mark = TextRun::new(marker, marker_style);
-                    mark.list_marker = true;
-                    runs.insert(0, mark);
+                    // The label's text as its marker style paints it: a
+                    // caps style capitals the label (#395).
+                    runs.insert(0, label_run(&marker, &marker_style));
                 }
             }
             (runs, style)

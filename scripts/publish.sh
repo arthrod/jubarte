@@ -24,9 +24,9 @@
 #
 #   scripts/publish.sh --setup-github
 #       Once: protects the release on jandira-tech/jubarte. Only admins may
-#       push a v* tag, and the release and signing environments take v* tags
-#       only. (--setup-mcp, the other one-time step, sets the MCP Registry
-#       variables.)
+#       push a v* tag; the release, github-release and signing environments
+#       take v* tags only; and github-release requires a reviewer.
+#       (--setup-mcp, the other one-time step, sets the MCP Registry variables.)
 #
 #   scripts/publish.sh --setup-signing VERSION
 #       Once: turns on signed self-update from VERSION (the next release).
@@ -329,26 +329,73 @@ check_pypi() {
 }
 
 check_github_settings() {
-  local envs vars v missing=""
-  envs=$(gh api "repos/$UPSTREAM/environments" -q '.environments[].name' 2>/dev/null || true)
-  if printf '%s\n' "$envs" | grep -x release >/dev/null; then
+  local envs reviewers vars v missing="" status=0 envs_read=0 answer
+  # The list is read with its status: a failed read is not "no such
+  # environment", whose remedies recreate and reconfigure what this run
+  # never read. Unknown is said once, and the three existence verdicts
+  # wait for a list that came back.
+  envs=$(gh api "repos/$UPSTREAM/environments" -q '.environments[].name' 2>/dev/null) || {
+    envs=""
+    envs_read=1
+    fail github "cannot read the environments of $UPSTREAM (gh api repos/$UPSTREAM/environments) — which exist is unknown; check gh and rerun --check"
+  }
+  if [[ "$envs_read" = 1 ]]; then :
+  elif printf '%s\n' "$envs" | grep -x release >/dev/null; then
     ok github "environment 'release' exists (the trusted publishers name it)"
   else
     fail github "$UPSTREAM has no 'release' environment → create it (Settings → Environments)"
   fi
-  if ls "$SIGNING_KEYS"/*.pub >/dev/null 2>&1 && ! printf '%s\n' "$envs" | grep -x signing >/dev/null; then
+  if [[ "$envs_read" = 1 ]]; then :
+  elif printf '%s\n' "$envs" | grep -x github-release >/dev/null; then
+    # env_reviewers' three answers stay three: a read that failed is not
+    # "no required reviewer" (whose remedy, --setup-github, rewrites the
+    # reviewers over a setting this run never saw), and a confirmed miss is
+    # the missing environment, whatever the environments list said.
+    status=0
+    reviewers=$(env_reviewers github-release) || status=$?
+    case "$status:$reviewers" in
+      # `[]` first: the glob below would take it too, `*` matching nothing.
+      0:[]) fail github "environment 'github-release' has no required reviewer → scripts/publish.sh --setup-github" ;;
+      0:\[*\]) ok github "environment 'github-release' has a required reviewer" ;;
+      0:*) fail github "cannot read the reviewers of environment 'github-release' — the answer was not a reviewer list; check gh and rerun --check" ;;
+      2:*) fail github "$UPSTREAM has no 'github-release' environment → scripts/publish.sh --setup-github" ;;
+      *) fail github "cannot read the reviewers of environment 'github-release' (gh api repos/$UPSTREAM/environments/github-release) — whether it has a required reviewer is unknown; check gh and rerun --check" ;;
+    esac
+  else
+    fail github "$UPSTREAM has no 'github-release' environment → scripts/publish.sh --setup-github"
+  fi
+  if [[ "$envs_read" = 0 ]] && ls "$SIGNING_KEYS"/*.pub >/dev/null 2>&1 && ! printf '%s\n' "$envs" | grep -x signing >/dev/null; then
     fail signing "keys/ holds a public key but $UPSTREAM has no 'signing' environment → docs/SELF_UPDATE.md, Signed releases"
   fi
   # #332: only a maintainer may push a v* tag, and only a v* tag may deploy
-  # to the environments that hold the trusted publishers and the signing key.
+  # to the environments that publish releases, hold trusted-publisher
+  # identities or hold the signing key.
   if v_tag_ruleset >/dev/null; then
     ok tags "an active tag ruleset limits who may push a v* tag"
   else
     fail tags "$UPSTREAM has no active tag ruleset over refs/tags/v* → scripts/publish.sh --setup-github"
   fi
-  for v in release signing; do
-    [[ "$v" = release ]] || printf '%s\n' "$envs" | grep -x "$v" >/dev/null || continue
-    if gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" --jq '.branch_policies[] | select(.type == "tag") | .name' 2>/dev/null | grep -xF 'v*' >/dev/null; then
+  for v in release github-release signing; do
+    case "$v" in
+      release|github-release) ;;
+      *) printf '%s\n' "$envs" | grep -x "$v" >/dev/null || continue ;;
+    esac
+    # The rule release.sh's preflight applies: `tag v*` alone, sorted — a
+    # branch policy left beside it would let a non-v* ref deploy here. The
+    # answer is read with its status (gh_read_matches' --check mirror): a
+    # failed read is not "takes any branch or tag" and gets no setup
+    # remedy; a 404 is the missing environment the FAIL above named.
+    answer=$(gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
+        --jq '[.branch_policies[] | "\(.type) \(.name)"] | sort | join(",")' 2>&1) || {
+      case "$answer" in
+        *"HTTP 404)"*) continue ;;
+        *)
+          fail github "cannot read environment '$v's deployment policies (gh api repos/$UPSTREAM/environments/$v/deployment-branch-policies) — whether it deploys v* tags alone is unknown; check gh and rerun --check"
+          continue
+          ;;
+      esac
+    }
+    if printf '%s\n' "$answer" | grep -x 'tag v\*' >/dev/null; then
       ok github "environment '$v' deploys v* tags only"
     else
       fail github "environment '$v' takes any branch or tag → scripts/publish.sh --setup-github"
@@ -539,18 +586,47 @@ v_tag_ruleset() {
   return 1
 }
 
-# The required reviewers of environment $1 as [{type, id}]; fails when the
-# environment cannot be read.
+# The required reviewers of environment $1 as [{type, id}]. A read that
+# confirms the environment is missing fails with 2 — gh's own miss, the
+# `Not Found (HTTP 404)` it prints on stderr (its JSON body rides on
+# stdout, and "404" alone proves nothing); any other failure fails with 1
+# and shows gh's error, so a caller about to PUT reviewers can stop instead
+# of writing defaults over ones it never saw.
 env_reviewers() {
-  gh api "repos/$UPSTREAM/environments/$1" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]' 2>/dev/null
+  local body
+  body=$(gh api "repos/$UPSTREAM/environments/$1" --jq '[.protection_rules[]? | select(.type == "required_reviewers") | .reviewers[] | {type, id: .reviewer.id}]' 2>&1) || {
+    printf '%s\n' "$body" >&2
+    case "$body" in *"HTTP 404)"*) return 2 ;; *) return 1 ;; esac
+  }
+  printf '%s\n' "$body"
+}
+
+# The reviewers of environment $1 to keep, as env_reviewers reads them:
+# [] once the read confirms the environment is missing, its reviewer list
+# otherwise. Any other read failure dies naming the environment and the
+# rerun in $2 — the logic exists once because both setups that PUT
+# reviewers must stop instead of writing defaults over ones they never
+# saw. (The die fires inside the command substitution that reads us; its
+# message still reaches stderr, and the failed assignment stops the
+# caller.)
+kept_reviewers() {
+  local env=$1 rerun=$2 reviewers status=0
+  reviewers=$(env_reviewers "$env") || status=$?
+  case "$status" in
+    0) printf '%s\n' "$reviewers" ;;
+    2) printf '%s\n' '[]' ;;
+    *) die "cannot read the reviewers of environment '$env' (gh's error above) — it is left unchanged; check gh and rerun scripts/publish.sh $rerun" ;;
+  esac
 }
 
 # Protects the release on the upstream (#332): a tag ruleset lets only
-# repository admins create, move or delete a v* tag, and the release and
-# signing environments take deployments from v* tags only. Each
-# environment keeps the reviewers it already has. Rerunning changes nothing.
+# repository admins create, move or delete a v* tag, and the release,
+# github-release and signing environments take deployments from v* tags only
+# (every deployment policy outside `tag v*` is removed). github-release gets
+# the current maintainer as reviewer when it has none; every other existing
+# reviewer is preserved. Rerunning changes nothing.
 setup_github() {
-  local v reviewers
+  local v reviewers me="" type name id has_v_tag policies
   if v_tag_ruleset >/dev/null; then
     step "an active tag ruleset already covers refs/tags/v*"
   else
@@ -559,16 +635,58 @@ setup_github() {
 JSON
     step "tag ruleset '$TAG_RULESET': only admins push v* tags"
   fi
-  for v in release signing; do
-    # A missing environment (404) has no reviewers; gh prints the error
-    # body on stdout, so only a successful read is kept.
-    reviewers=$(env_reviewers "$v") || reviewers='[]'
-    case "$reviewers" in \[*) ;; *) reviewers='[]' ;; esac
+  for v in release github-release signing; do
+    # A missing environment (404) has no reviewers to keep; any other read
+    # failure stops (kept_reviewers) rather than let the defaults below go
+    # over reviewers this run never saw.
+    reviewers=$(kept_reviewers "$v" --setup-github)
+    if [[ "$v" = github-release && "$reviewers" = "[]" ]]; then
+      [[ -n "$me" ]] || me=$(gh api user --jq .id)
+      reviewers="[{\"type\":\"User\",\"id\":$me}]"
+    fi
     gh api -X PUT "repos/$UPSTREAM/environments/$v" --input - >/dev/null <<JSON
 {"reviewers":$reviewers,"deployment_branch_policy":{"protected_branches":false,"custom_branch_policies":true}}
 JSON
-    gh api -X POST "repos/$UPSTREAM/environments/$v/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null 2>&1 || true
-    step "environment '$v': v* tags only"
+    # The PUT leaves the policies the environment already had, and one that
+    # is not `tag v*` (a branch, another glob) is what --check and the
+    # release's preflight refuse: remove every policy but that rule. The
+    # list is read once — read with its status (kept_reviewers' guard): a
+    # failed read must not look like an empty list and post `tag v*` over
+    # policies it never saw; a 404 is a confirmed empty — and the rule is
+    # posted only when it is not among them — the API allows a second
+    # `tag v*` (the former unconditional POST left some environments
+    # holding two, which the exact-match checks reject), so every copy but
+    # the lowest id goes too.
+    has_v_tag=0
+    policies=$(gh api "repos/$UPSTREAM/environments/$v/deployment-branch-policies" \
+        --jq '.branch_policies | sort_by(.id // 0)[] | [(.type // ""), (.name // ""), (.id // "")] | @tsv' 2>&1) || {
+      case "$policies" in
+        *"HTTP 404)"*) policies="" ;;
+        *)
+          printf '%s\n' "$policies" >&2
+          die "cannot read the deployment policies of environment '$v' (gh api repos/$UPSTREAM/environments/$v/deployment-branch-policies) — it is left unchanged; check gh and rerun scripts/publish.sh --setup-github"
+          ;;
+      esac
+    }
+    while IFS=$'\t' read -r type name id; do
+      if [[ "$type $name" = "tag v*" ]]; then
+        if [[ "$has_v_tag" = 1 ]]; then
+          gh api -X DELETE "repos/$UPSTREAM/environments/$v/deployment-branch-policies/$id" >/dev/null 2>&1 || true
+        fi
+        has_v_tag=1
+        continue
+      fi
+      [[ -n "$id" ]] || continue
+      gh api -X DELETE "repos/$UPSTREAM/environments/$v/deployment-branch-policies/$id" >/dev/null 2>&1 || true
+    done <<<"$policies"
+    if [[ "$has_v_tag" = 0 ]]; then
+      gh api -X POST "repos/$UPSTREAM/environments/$v/deployment-branch-policies" -f name='v*' -f type=tag >/dev/null 2>&1 || true
+    fi
+    if [[ "$v" = github-release ]]; then
+      step "environment '$v': required reviewer, v* tags only"
+    else
+      step "environment '$v': v* tags only"
+    fi
   done
 }
 
@@ -598,9 +716,11 @@ setup_signing() {
   [[ "$(wc -c < "$pub" | tr -d ' ')" = 32 ]] || die "$pub is not a 32-byte ed25519 public key"
   setup_github
   # The signing environment needs a required reviewer (release.sh step 0):
-  # the maintainer, unless it already has one.
+  # the maintainer, unless it already has one. kept_reviewers stops on a
+  # read failure other than a 404, rather than put the maintainer over
+  # reviewers it never saw.
   local held
-  held=$(env_reviewers signing) || held='[]'
+  held=$(kept_reviewers signing --setup-signing)
   if [[ "$held" = "[]" ]]; then
     me=$(gh api user --jq .id)
     gh api -X PUT "repos/$UPSTREAM/environments/signing" --input - >/dev/null <<JSON

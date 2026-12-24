@@ -56,6 +56,7 @@ fn parsed(source: &str) -> (Dom, NodeId, Vec<Block>, PageSetup) {
         authors: RefCell::new(AuthorColors::default()),
         comments: HashMap::new(),
         open_comments: RefCell::new(Vec::new()),
+        compat_mode: std::cell::OnceCell::new(),
     };
     let mut blocks = Vec::new();
     walk_container(

@@ -43,8 +43,9 @@ pub(super) fn op_left(op: &Op) -> Option<f32> {
         | Op::FillRect { x, .. }
         | Op::StrokeRect { x, .. }
         | Op::Jpeg { x, .. }
-        | Op::Rgb { x, .. } => Some(*x),
-        Op::Line { x1, x2, .. } => Some(x1.min(*x2)),
+        | Op::Rgb { x, .. }
+        | Op::Png { x, .. } => Some(*x),
+        Op::Line { x1, x2, .. } | Op::DashLine { x1, x2, .. } => Some(x1.min(*x2)),
         Op::FillPoly { points, .. } | Op::StrokePoly { points, .. } => {
             points.iter().map(|p| p.0).min_by(f32::total_cmp)
         }
@@ -172,10 +173,11 @@ pub(super) fn shift_op_y(op: &mut Op, dy: f32) {
         | Op::FillRect { y, .. }
         | Op::StrokeRect { y, .. }
         | Op::Jpeg { y, .. }
-        | Op::Rgb { y, .. } => {
+        | Op::Rgb { y, .. }
+        | Op::Png { y, .. } => {
             *y += dy;
         }
-        Op::Line { y1, y2, .. } => {
+        Op::Line { y1, y2, .. } | Op::DashLine { y1, y2, .. } => {
             *y1 += dy;
             *y2 += dy;
         }
@@ -228,10 +230,11 @@ pub(super) fn shift_op_x(op: &mut Op, dx: f32) {
         | Op::FillRect { x, .. }
         | Op::StrokeRect { x, .. }
         | Op::Jpeg { x, .. }
-        | Op::Rgb { x, .. } => {
+        | Op::Rgb { x, .. }
+        | Op::Png { x, .. } => {
             *x += dx;
         }
-        Op::Line { x1, x2, .. } => {
+        Op::Line { x1, x2, .. } | Op::DashLine { x1, x2, .. } => {
             *x1 += dx;
             *x2 += dx;
         }
@@ -277,11 +280,11 @@ pub(super) fn body_op_yrange(ops: &[Op]) -> Option<(f32, f32)> {
                 min_y = min_y.min(*y);
                 max_y = max_y.max(*y + *h);
             }
-            Op::Jpeg { y, dh, .. } | Op::Rgb { y, dh, .. } => {
+            Op::Jpeg { y, dh, .. } | Op::Rgb { y, dh, .. } | Op::Png { y, dh, .. } => {
                 min_y = min_y.min(*y);
                 max_y = max_y.max(*y + *dh);
             }
-            Op::Line { y1, y2, .. } => {
+            Op::Line { y1, y2, .. } | Op::DashLine { y1, y2, .. } => {
                 min_y = min_y.min(*y1).min(*y2);
                 max_y = max_y.max(*y1).max(*y2);
             }

@@ -42,6 +42,7 @@ mod fields;
 mod font;
 mod font_doctor;
 mod font_table;
+mod font_widths;
 mod hf_lines;
 mod layout;
 mod layout_driver;
@@ -54,6 +55,7 @@ mod notes;
 mod ops;
 mod paragraph;
 mod pdf;
+mod png_pass;
 mod preset_geom;
 mod preset_geom_data;
 mod preset_text_rect_data;
@@ -655,6 +657,9 @@ fn with_layout<T>(
     docx: &[u8],
     emit: impl FnOnce(&Fonts, &[pdf::Page], &LayoutFacts) -> T,
 ) -> Result<T, ConvertError> {
+    // Each picture of this document is decoded once, however many places
+    // (headers of every section, repeated drawings) show it.
+    let _pictures = DecodedPictures::open();
     crate::admission::admit_package(docx)
         .map_err(|err| ConvertError::OpenPackage(err.to_string()))?;
     let normalized = crate::strict_translation::strict_to_transitional_docx(docx)
@@ -714,7 +719,16 @@ fn with_layout<T>(
     };
     // List and page numbers in an East Asian format paint characters the
     // text never holds (a footer's ideographEnclosedCircle PAGE label).
-    let numbering = pkg.part_string("word/numbering.xml");
+    // The part is the one the main part relates to, as the list loader
+    // reads it (PR #357 review: a renamed part kept its fonts unseen).
+    let numbering = pkg.part_string(&main_rel_part(&pkg, "numbering", "word/numbering.xml"));
+    // Numbering names the fonts of its markers in its own part, in no
+    // other list: they load like the text's, before any stand-in is made
+    // (an installed family the font table omits keeps its own line).
+    if let Some(text) = numbering.as_deref() {
+        family_names.extend(rfont_names(text));
+        run_faces.extend(latin_font_names(text));
+    }
     let writes = |test: fn(char) -> bool| {
         any_text(test)
             || [Some(xml.as_str()), numbering.as_deref()]
@@ -741,6 +755,9 @@ fn with_layout<T>(
         }
     }
     font::add_installed_faces(&mut embedded, &table, &family_names, &run_faces, has_cjk);
+    if has_math {
+        font::add_math_fallback(&mut embedded);
+    }
     if has_cjk {
         font::add_cjk_fallbacks(&mut embedded);
     }
@@ -761,7 +778,17 @@ fn with_layout<T>(
             &["Mangal", "Kohinoor Devanagari", "Devanagari MT"],
         );
     }
-    let fonts = Fonts::for_document(&embedded);
+    let mut fonts = Fonts::for_document(&embedded);
+    // A family the catalogue has no slot for keeps its line on the slot's
+    // program (#348, #356); numbering's fonts are among `family_names`.
+    font::add_stand_in_faces(
+        &mut fonts,
+        &table,
+        family_names
+            .iter()
+            .chain(run_faces.iter())
+            .map(String::as_str),
+    );
     let (laid, unavailable) = font::with_font_failure(|| {
         font::with_font_table(table, || {
             let _math = MathAlphanumerics::set(if has_math {
@@ -823,11 +850,12 @@ fn with_layout<T>(
                 let display = number_footnote_refs(&mut blocks);
                 resolve_cell_fields(&mut blocks);
                 keep_opening_row_mark(&mut blocks);
-                let (notes, separator) = load_footnotes(&pkg, &main, &sheet);
+                let parts = load_footnote_parts(&pkg, &main, &sheet);
                 let footnotes = FootnoteCatalog {
-                    notes,
+                    notes: parts.notes,
                     display,
-                    separator,
+                    separator: parts.separator,
+                    continuation: parts.continuation,
                 };
                 let (mut pages, facts) =
                     layout_with_facts(&fonts, &page, &hf, &blocks, compat_mode, footnotes);
@@ -1039,6 +1067,11 @@ mod layout_scenario_branch_tests;
 
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/footnote_carry_tests.rs"]
+mod footnote_carry_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/layout_object_branch_tests.rs"]
 mod layout_object_branch_tests;
 
@@ -1046,3 +1079,23 @@ mod layout_object_branch_tests;
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 #[path = "tests/font_source_tests.rs"]
 mod font_source_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/embedded_only_tests.rs"]
+mod embedded_only_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/cjk_fallback_cascade_tests.rs"]
+mod cjk_fallback_cascade_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/registered_font_tests.rs"]
+mod registered_font_tests;
+
+#[cfg(test)]
+#[cfg_attr(all(coverage_nightly, test), coverage(off))]
+#[path = "tests/east_asian_at_least_grid_tests.rs"]
+mod east_asian_at_least_grid_tests;

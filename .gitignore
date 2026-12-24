@@ -131,3 +131,9 @@ tools/parity/parity-work/
 # (tests/corpus/hf_fixtures.sha256; scripts/fetch_fixtures.py downloads them).
 /tests/corpus/broken_ones_two/
 /tests/corpus/batch_to_fix/pairs/03_eigenpal_docx_editor_suggesting_mixed_edits_employee_directory_table_2/
+
+# The npm font pack's font files are a build output, not a source: they are
+# 51 MB of binaries, and build_fonts.py makes them from the pinned
+# google/fonts sources (jubarte-wasm/jubarte-fonts/fonts.lock.json). The
+# licences beside them (fonts/OFL-*.txt) stay tracked.
+jubarte-wasm/jubarte-fonts/fonts/*.ttf

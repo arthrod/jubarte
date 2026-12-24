@@ -612,10 +612,14 @@ jobs:
     name: GitHub release
     needs: [version, sign, wheels, sdist, skill-attest]
     runs-on: ubuntu-latest
+    # A maintainer approves this deployment before contents:write can create
+    # the release. Keep it distinct from `release`, whose environment claim
+    # the package registries accept for trusted publishing.
+    environment: github-release
     # id-token, attestations and artifact-metadata serve the provenance
-    # attestation alone. This job runs outside the release environment, so
-    # its ID token carries no environment claim a registry's trusted
-    # publisher accepts: it cannot publish anywhere but the GitHub release.
+    # attestation alone. Its ID token carries the github-release environment
+    # claim, which no registry's trusted publisher accepts: it cannot publish
+    # anywhere but the GitHub release.
     permissions:
       contents: write
       id-token: write

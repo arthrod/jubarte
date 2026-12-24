@@ -60,6 +60,7 @@ pub(super) fn walk_container(
                 blocks.push(Block::PageBreak {
                     next: None,
                     manual: false,
+                    opens: false,
                     mark_after: None,
                 });
             }
@@ -130,11 +131,25 @@ pub(super) fn walk_container(
                 _ => None,
             };
             let media_after = drawings_follow_page_break(dom, child);
+            // The paragraph's own space before, which a break at its start
+            // carries to the new page (Word, #413).
+            let (para_before, para_before_auto) = match &block {
+                Block::Paragraph { style, .. } => (style.before, style.before_auto),
+                _ => (0.0, false),
+            };
             let (mut parts, seps, trailing) =
                 split_page_breaks(block, page_br, column_br, media_after);
             let (page_br, column_br) = (trailing == Some(false), trailing == Some(true));
-            let block = parts.pop().expect("split keeps the paragraph");
-            for (i, (part, column)) in parts.into_iter().zip(seps).enumerate() {
+            let mut block = parts.pop().expect("split keeps the paragraph");
+            // The piece after a break that opens the paragraph keeps the
+            // paragraph's space before; the ones after a break inside it
+            // keep none (the space before was spent at the paragraph's
+            // start).
+            let mut opens_page = false;
+            // The restoration is the mode-12 probe's (#413); mode 15 keeps
+            // its continuation without the space before.
+            let restore_before = ctx.compat_mode() < 15;
+            for (i, (mut part, column)) in parts.into_iter().zip(seps).enumerate() {
                 // Nothing before a paragraph's opening column or page break
                 // is no line: live Word ends the column at the paragraph
                 // above ("Alpha" then "<br column/>Col2": the next section
@@ -146,8 +161,25 @@ pub(super) fn walk_container(
                 // break (Word's page for that case is unprobed).
                 let bookmarked =
                     matches!(&part, Block::Paragraph { bookmarks, .. } if !bookmarks.is_empty());
+                // A break as the paragraph's first run opens the page with
+                // the paragraph: Word starts it on the new page, where its
+                // space before reaches the top, less the previous
+                // paragraph's space after (live Word 2026-12-11: a deleted
+                // Heading2 whose first run is the break opens 12.94pt under
+                // the margin, 12pt of space before less the 9pt of space
+                // after above it; #413).
+                let opens = i == 0 && !column && block_is_blank(&part) && !bookmarked;
                 if !(i == 0 && block_is_blank(&part) && (column || !bookmarked)) {
+                    if opens_page && restore_before {
+                        if let Block::Paragraph { style, .. } = &mut part {
+                            style.before = para_before;
+                            style.before_auto = para_before_auto;
+                        }
+                        opens_page = false;
+                    }
                     blocks.push(part);
+                } else if opens {
+                    opens_page = true;
                 }
                 blocks.push(if column {
                     Block::ColumnBreak
@@ -155,9 +187,17 @@ pub(super) fn walk_container(
                     Block::PageBreak {
                         next: None,
                         manual: true,
+                        opens,
                         mark_after: None,
                     }
                 });
+            }
+            if opens_page && restore_before {
+                // The last piece is the one after the opening break.
+                if let Block::Paragraph { style, .. } = &mut block {
+                    style.before = para_before;
+                    style.before_auto = para_before_auto;
+                }
             }
             // After a trailing column break the paragraph's mark opens the
             // next column as an empty line (live Word: "BBB" after a
@@ -203,9 +243,35 @@ pub(super) fn walk_container(
             };
             if !blank || (!page_br && !sect_br && !column_br && !sect_mark) {
                 blocks.push(block);
+            } else if page_br
+                && sect_here.is_none()
+                && para_mark_rev(dom, child).is_some()
+                && let (Some(run_style), Block::Paragraph { style, .. }) =
+                    (break_run.clone(), &block)
+            {
+                // A paragraph whose only content is a page break and whose
+                // mark is revised lays that mark's line on the page before
+                // the break, and the change bar runs through it, down to
+                // the line's own space after (Word 16, #419: probe z02
+                // bars 72.0-122.88, the empty line's box at 97.44-112.88
+                // plus its 10pt space after). Word draws the line as the
+                // break's run in the revision's colour, without an
+                // underline. An unrevised mark lays no such line (probe
+                // z04), so that case keeps its old shape.
+                let mut style = style.clone();
+                style.before = 0.0;
+                style.before_auto = false;
+                blocks.push(Block::Paragraph {
+                    runs: vec![TextRun::new(" ", run_style)],
+                    style,
+                    list: false,
+                    images: Vec::new(),
+                    boxes: Vec::new(),
+                    bookmarks: Vec::new(),
+                });
             } else if (column_br || (page_br && sect_here.is_none()))
                 && let (Some(run_style), Block::Paragraph { style, .. }) = (break_run, &block)
-                && settings_compat_mode(ctx.pkg) >= 15
+                && ctx.compat_mode() >= 15
             {
                 // From compatibility mode 15 a paragraph holding only a
                 // column break leaves the column one line of the break's
@@ -244,6 +310,7 @@ pub(super) fn walk_container(
                 blocks.push(Block::PageBreak {
                     next,
                     manual: page_br,
+                    opens: false,
                     mark_after,
                 });
             } else if column_br {
@@ -314,6 +381,7 @@ pub(super) fn walk_container(
                 blocks.push(Block::PageBreak {
                     next: None,
                     manual: false,
+                    opens: false,
                     mark_after: None,
                 });
             }
@@ -326,6 +394,7 @@ pub(super) fn walk_container(
                 blocks.push(Block::PageBreak {
                     next,
                     manual: false,
+                    opens: false,
                     mark_after: None,
                 });
             }
@@ -560,6 +629,7 @@ pub(super) fn frame_box(
             dist_t: v_space,
             dist_b: v_space,
             effect_b: 0.0,
+            effect_r: 0.0,
             h_rel: match h_anchor {
                 "margin" => RelFrame::Margin,
                 "text" => RelFrame::Column,
@@ -905,22 +975,113 @@ pub(super) fn face_lacks_ink(face: &Face, text: &str) -> bool {
     shaped_lacks_ink(&chars, &face.shape(text, 11.0))
 }
 
+/// A piece of a run's text and the face that paints it.
+pub(super) struct InkPiece<'t> {
+    pub(super) face: FaceRef,
+    pub(super) text: &'t str,
+    /// The piece's place in the run's text, in bytes.
+    pub(super) at: usize,
+}
+
+/// The pieces of `text` and the face that paints each: the run's own
+/// face, or paint_run's fallback when the face has no glyphs for it.
+/// East Asian text falls down Word's fallback cascade, a character
+/// taking the first face that has its glyph (#382).
+pub(super) fn ink_pieces<'t>(fonts: &Fonts, style: &RunStyle, text: &'t str) -> Vec<InkPiece<'t>> {
+    let fid = fonts.resolve(paint_family(style, text), style.bold, style.italic);
+    let script = text.chars().any(takes_script_fallback);
+    if !script || !face_lacks_ink(fonts.get(fid), text) {
+        return vec![InkPiece {
+            face: fid,
+            text,
+            at: 0,
+        }];
+    }
+    let cascade = script_glyph_fallback(fonts, style, text);
+    if cascade.is_empty() {
+        let face: FaceRef = if style.bold {
+            FaceId::SansBold.into()
+        } else {
+            FaceId::SansRegular.into()
+        };
+        return vec![InkPiece { face, text, at: 0 }];
+    }
+    let mut at = 0;
+    cascade_pieces(fonts, &cascade, text)
+        .into_iter()
+        .map(|(face, piece)| {
+            let piece_at = at;
+            at += piece.len();
+            InkPiece {
+                face,
+                text: piece,
+                at: piece_at,
+            }
+        })
+        .collect()
+}
+
 /// The face a run of script text measures in: its own, or paint_run's
 /// fallback when the face has no glyphs for it. A Persian run in a Latin
 /// face wrapped on .notdef boxes (00205272). A lone symbol keeps its own
 /// face's width: Word lays 000aba38's Wingdings "•" marker out as the
 /// .notdef-wide box it measures, whatever face paints it.
 pub(super) fn ink_face(fonts: &Fonts, style: &RunStyle, text: &str) -> FaceRef {
-    let fid = fonts.resolve(paint_family(style, text), style.bold, style.italic);
-    let script = text.chars().any(takes_script_fallback);
-    if !script || !face_lacks_ink(fonts.get(fid), text) {
-        return fid;
+    ink_pieces(fonts, style, text)
+        .first()
+        .map(|piece| piece.face)
+        .unwrap_or(FaceId::SansRegular.into())
+}
+
+/// The text behind each glyph a face paints: the character, or the
+/// cluster's text when the face shapes several characters into one
+/// glyph. Glyph i of a right-to-left run is the i-th character from the
+/// end.
+pub(super) fn piece_texts(
+    fonts: &Fonts,
+    face: FaceRef,
+    text: &str,
+    shaped: &[(u16, f32)],
+    kern: bool,
+) -> Vec<String> {
+    let mut chars: Vec<char> = text.chars().collect();
+    if shapes_rtl(text) {
+        chars.reverse();
     }
-    match script_glyph_fallback(fonts, style, text) {
-        Some(cjk) => cjk,
-        None if style.bold => FaceId::SansBold.into(),
-        None => FaceId::SansRegular.into(),
+    if chars.len() == shaped.len() {
+        return chars.iter().map(|c| c.to_string()).collect();
     }
+    fonts.get(face).glyph_texts(text, kern)
+}
+
+/// The width of the run's text between `at` and `at + len`, in the
+/// faces its pieces paint it in: each part measured in the face that
+/// paints it (#382).
+pub(super) fn width_in_pieces(
+    fonts: &Fonts,
+    pieces: &[InkPiece<'_>],
+    at: usize,
+    len: usize,
+    size: f32,
+    kern: bool,
+) -> f32 {
+    let end = at + len;
+    // The pieces tile the run in order: start at the first that reaches
+    // `at` and stop past `end`, not scan them all for every token (PR #386
+    // review: a long run alternating faces was tokens times pieces).
+    let first = pieces.partition_point(|piece| piece.at + piece.text.len() <= at);
+    pieces[first..]
+        .iter()
+        .take_while(|piece| piece.at < end)
+        .filter(|piece| piece.at + piece.text.len() > at)
+        .map(|piece| {
+            let from = at.max(piece.at) - piece.at;
+            let to = end.min(piece.at + piece.text.len()) - piece.at;
+            fonts
+                .get(piece.face)
+                .width_pt_kern(&piece.text[from..to], size, kern)
+        })
+        .sum()
 }
 
 /// How an inline picture changes the line it stands on. `only` is a line
@@ -951,22 +1112,6 @@ pub(super) fn is_toc_style(style: &ParaStyle) -> bool {
     // DocumentTOC (exact 20pt title) and not body Times.
     let id = style.style_id.to_ascii_lowercase();
     id.starts_with("sumrio") || id.starts_with("sumario") || id.starts_with("toc")
-}
-
-pub(super) fn para_is_empty_toc_field(dom: &Dom, para: NodeId) -> bool {
-    let mut saw_toc = false;
-    for n in dom.descendants(para, Some(&W::instr_text())) {
-        if element_text(dom, n).to_ascii_uppercase().contains("TOC") {
-            saw_toc = true;
-            break;
-        }
-    }
-    if !saw_toc {
-        return false;
-    }
-    !dom.descendants(para, Some(&W::t()))
-        .into_iter()
-        .any(|n| !element_text(dom, n).trim().is_empty())
 }
 
 /// Whether the table at `i` joins the one straight before it. Word joins

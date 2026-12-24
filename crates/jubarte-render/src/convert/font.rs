@@ -17,7 +17,7 @@
 //! source fills hands out an absent face, never a panic, and the
 //! conversion refuses it with `FONT_UNAVAILABLE` before it writes a page.
 
-/// Whether this build carries the 16 embedded font programs (the
+/// Whether this build carries the 17 embedded font programs (the
 /// `embedded-fonts` feature). `jubarte doctor` reports it.
 pub const EMBEDDED_FONTS: bool = cfg!(feature = "embedded-fonts");
 
@@ -26,7 +26,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::{self, Write as _};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, RwLock};
+
+use crate::registered;
 
 /// `w:noBreakHyphen` in run text: the line breaker never splits at it.
 pub(crate) const NO_BREAK_HYPHEN: char = '\u{2011}';
@@ -232,8 +234,30 @@ impl<T> Drop for RestoreOnDrop<'_, T> {
     }
 }
 
+thread_local! {
+    /// Which installed table [`ACTIVE_FONT_TABLE`] holds: a number no
+    /// other installation in the process shares, so `Fonts::resolve` can
+    /// remember an answer for one table without giving it for another.
+    static ACTIVE_FONT_TABLE_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The next [`ACTIVE_FONT_TABLE_EPOCH`] a [`with_font_table`] hands out.
+static NEXT_FONT_TABLE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Puts the previous table epoch back when dropped, as [`RestoreOnDrop`]
+/// puts the table back.
+struct RestoreEpoch(u64);
+
+impl Drop for RestoreEpoch {
+    fn drop(&mut self) {
+        ACTIVE_FONT_TABLE_EPOCH.with(|epoch| epoch.set(self.0));
+    }
+}
+
 /// Install `table` for the duration of `f` so `Fonts::resolve` honours altName.
 pub(crate) fn with_font_table<T>(table: super::font_table::FontTable, f: impl FnOnce() -> T) -> T {
+    let epoch = NEXT_FONT_TABLE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let _epoch = RestoreEpoch(ACTIVE_FONT_TABLE_EPOCH.with(|slot| slot.replace(epoch)));
     ACTIVE_FONT_TABLE.with(|slot| {
         let _restore = RestoreOnDrop {
             slot,
@@ -407,6 +431,9 @@ pub enum FontStep {
     Generic,
     /// Unknown family; evidence-table last resort (Cambria).
     Unknown,
+    /// A face registered at runtime under the requested family name
+    /// (#436): the program the caller supplied.
+    Registered,
 }
 
 impl FontStep {
@@ -424,6 +451,7 @@ impl FontStep {
             Self::OpenFallback => "open_fallback",
             Self::Generic => "generic",
             Self::Unknown => "unknown",
+            Self::Registered => "registered",
         }
     }
 }
@@ -468,6 +496,7 @@ impl FontReportEntry {
             FontStep::Embedded | FontStep::Explicit | FontStep::AltName | FontStep::Theme => false,
             FontStep::OpenFallback => !self.physical_is_requested_family(),
             FontStep::WordSubstitution | FontStep::Generic | FontStep::Unknown => true,
+            FontStep::Registered => !self.physical_is_requested_family(),
         }
     }
 
@@ -788,7 +817,7 @@ impl FaceId {
     }
 }
 
-/// The 16 embedded font programs, one static each: every alias of a
+/// The 17 embedded font programs, one static each: every alias of a
 /// face (Aptos, Verdana, Cambria, ...) shares its bytes and its one
 /// read-only data entry instead of re-including the file per arm.
 ///
@@ -829,6 +858,11 @@ mod embedded_fonts {
         include_bytes!("../../assets/fonts/LiberationMono-Italic.ttf");
     pub(super) static MONO_BOLD_ITALIC: &[u8] =
         include_bytes!("../../assets/fonts/LiberationMono-BoldItalic.ttf");
+    /// Jubarte Math (OFL-1.1), STIX Two Math in TrueType outlines: the face
+    /// equations take when the machine has no Cambria Math (#387).
+    /// `scripts/build_math_font.py` builds it.
+    pub(super) static JUBARTE_MATH: &[u8] =
+        include_bytes!("../../assets/fonts/JubarteMath-Regular.ttf");
 }
 
 impl FaceId {
@@ -1004,6 +1038,423 @@ impl FaceId {
             Self::Symbol => "Symbol",
         }
     }
+
+    /// The family a slot's program stands in for, where Word's own PDFs
+    /// gave its advances (#362). The Calibri slots are Carlito's, a twin.
+    fn stand_in_family(self) -> Option<&'static str> {
+        match self {
+            Self::AptosRegular | Self::AptosBold | Self::AptosItalic | Self::AptosBoldItalic => {
+                Some("aptos")
+            }
+            Self::AptosDisplayRegular
+            | Self::AptosDisplayBold
+            | Self::AptosDisplayItalic
+            | Self::AptosDisplayBoldItalic => Some("aptosdisplay"),
+            Self::CalibriLightRegular | Self::CalibriLightItalic => Some("calibrilight"),
+            Self::VerdanaRegular
+            | Self::VerdanaBold
+            | Self::VerdanaItalic
+            | Self::VerdanaBoldItalic => Some("verdana"),
+            Self::CambriaRegular
+            | Self::CambriaBold
+            | Self::CambriaItalic
+            | Self::CambriaBoldItalic => Some("cambria"),
+            Self::ConsolasRegular
+            | Self::ConsolasBold
+            | Self::ConsolasItalic
+            | Self::ConsolasBoldItalic => Some("consolas"),
+            Self::GeorgiaRegular
+            | Self::GeorgiaBold
+            | Self::GeorgiaItalic
+            | Self::GeorgiaBoldItalic => Some("georgia"),
+            Self::BookAntiquaRegular
+            | Self::BookAntiquaBold
+            | Self::BookAntiquaItalic
+            | Self::BookAntiquaBoldItalic => Some("bookantiqua"),
+            _ => None,
+        }
+    }
+
+    /// The family's line where the slot's embedded program is another
+    /// family's with a different one (#346, #348), or the same line split
+    /// another way about the baseline (#354). `None` where the program is
+    /// the family's own or its twin with the same tables (Liberation for
+    /// Arial, Times New Roman and Courier New), and for a family not
+    /// measured yet.
+    fn family_line(self) -> Option<FamilyLine> {
+        // The files Word used, their tables read as they stand: Symbol
+        // 5.00i, Verdana 5.02, Cambria 6.90, Book Antiqua 2.35, Consolas
+        // 5.32, Calibri 6.20 and Aptos 2.01 from Word's own DFonts, Georgia
+        // 5.00x-4 from macOS. All in 2048 units. Each slot embeds a
+        // Liberation program (Liberation Mono for Consolas), 1.1499 em where
+        // Symbol's line is 1.2251, Verdana's 1.2153, Cambria's 1.1724, Book
+        // Antiqua's 1.2056, Consolas's 1.1709 and Georgia's 1.1362.
+        const VERDANA: FamilyLine = line(2059, -430, 0, -423, 2059, 430);
+        const CAMBRIA: FamilyLine = line(1946, -455, 0, -455, 1946, 455);
+        const CONSOLAS: FamilyLine = line(1521, -527, 350, -527, 1884, 514);
+        const GEORGIA: FamilyLine = line(1878, -449, 0, -444, 1878, 449);
+        // Book Antiqua's Windows box is taller than its line; the styles
+        // differ in that box and in their typographic descender.
+        const BOOK_ANTIQUA: FamilyLine = line(1891, -578, 0, -578, 1967, 578);
+        // Calibri's line is Carlito's (2500 units) split another way:
+        // hhea 1950 / -550 / 0 against 1536 / -512 / 452. A line that mixes
+        // faces keeps the text's part below the baseline, so a bullet's
+        // wrapped line stood 14.42 under it at 12 pt where Word keeps 14.64.
+        const CALIBRI: FamilyLine = line(1950, -550, 0, -512, 1950, 550);
+        match self {
+            Self::Symbol => Some(line(2059, -450, 0, -442, 2059, 450)),
+            Self::CarlitoRegular
+            | Self::CarlitoBold
+            | Self::CarlitoItalic
+            | Self::CarlitoBoldItalic
+            | Self::CalibriLightRegular
+            | Self::CalibriLightItalic => Some(CALIBRI),
+            // Aptos sets USE_TYPO_METRICS: its first line's ascent is the
+            // line less its descent. Aptos Display's hhea is Aptos's (24 Word
+            // PDFs of the convert set embed it, #358); its OS/2 tables are
+            // taken to be Aptos's.
+            Self::AptosRegular
+            | Self::AptosBold
+            | Self::AptosItalic
+            | Self::AptosBoldItalic
+            | Self::AptosDisplayRegular
+            | Self::AptosDisplayBold
+            | Self::AptosDisplayItalic
+            | Self::AptosDisplayBoldItalic => Some(FamilyLine {
+                typo_metrics: true,
+                ..line(1923, -577, 0, -577, 2068, 563)
+            }),
+            Self::VerdanaRegular
+            | Self::VerdanaBold
+            | Self::VerdanaItalic
+            | Self::VerdanaBoldItalic => Some(VERDANA),
+            Self::CambriaRegular
+            | Self::CambriaBold
+            | Self::CambriaItalic
+            | Self::CambriaBoldItalic => Some(CAMBRIA),
+            Self::BookAntiquaRegular => Some(BOOK_ANTIQUA),
+            Self::BookAntiquaBold => Some(line(1891, -578, 0, -543, 1891, 543)),
+            Self::BookAntiquaItalic => Some(line(1891, -578, 0, -573, 1889, 573)),
+            Self::BookAntiquaBoldItalic => Some(line(1891, -578, 0, -563, 1888, 575)),
+            Self::ConsolasRegular
+            | Self::ConsolasBold
+            | Self::ConsolasItalic
+            | Self::ConsolasBoldItalic => Some(CONSOLAS),
+            Self::GeorgiaRegular
+            | Self::GeorgiaBold
+            | Self::GeorgiaItalic
+            | Self::GeorgiaBoldItalic => Some(GEORGIA),
+            _ => None,
+        }
+    }
+}
+
+/// A [`FamilyLine`] in 2048 units: hhea ascender, descender and lineGap,
+/// the run's descender, then the Windows ascent and descent.
+const fn line(
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    run_descent: i16,
+    win_ascent: u16,
+    win_descent: u16,
+) -> FamilyLine {
+    scaled(
+        2048,
+        ascent,
+        descent,
+        line_gap,
+        run_descent,
+        win_ascent,
+        win_descent,
+    )
+}
+
+/// [`line()`] in a font of another em.
+const fn scaled(
+    upem: u16,
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    run_descent: i16,
+    win_ascent: u16,
+    win_descent: u16,
+) -> FamilyLine {
+    FamilyLine {
+        upem,
+        ascent,
+        descent,
+        line_gap,
+        run_descent,
+        win_ascent,
+        win_descent,
+        typo_metrics: false,
+        east_asian: false,
+        avg_char_width: None,
+    }
+}
+
+/// scaled() for a family Word lays out with an East Asian face: its line
+/// is 1.3 times its hhea box, the extra split above and below the text
+/// (as Face::from_bytes reads it).
+///
+/// The family's average character width (OS/2 xAvgCharWidth) is a
+/// fraction of its em: Word balances the spaces of a run on it (#438).
+/// It is `None` where the table does not know it.
+const fn cjk(
+    upem: u16,
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    run_descent: i16,
+    win_ascent: u16,
+    win_descent: u16,
+) -> FamilyLine {
+    FamilyLine {
+        upem,
+        ascent,
+        descent,
+        line_gap,
+        run_descent,
+        win_ascent,
+        win_descent,
+        typo_metrics: false,
+        east_asian: true,
+        avg_char_width: None,
+    }
+}
+
+/// The vertical tables of a family that lands on another family's slot
+/// ([`Fonts::mapped_face`], [`Fonts::resolve_walk`]), read as
+/// [`FaceId::family_line`] reads a slot's: the stand-in paints the slot's
+/// program and measures this line (#348, #356). Keyed by the family's name
+/// in lower case, as [`family_token`] leaves it.
+///
+/// The files Word used. Word's own DFonts: Palatino Linotype 5.02i, Book
+/// Antiqua's twin for advances and not for its line; Century Gothic 2.35,
+/// Century 1.25, Century Schoolbook 2.35; Gill Sans MT 1.65, Bookman Old
+/// Style 2.35, Baskerville Old Face 1.51, Garamond 2.40, Segoe UI Symbol
+/// 6.18 and Segoe UI Historic 1.02, Segoe Print 5.02, Bookshelf Symbol 7 1.03;
+/// Lucida Sans 1.67, Lucida Bright 1.69,
+/// Lucida Console 5.00, Franklin Gothic Book 2.01; Constantia 5.90. macOS:
+/// Palatino 22.0d2e1 (Book Antiqua's slot painted it 1.2056 em where Word
+/// lays it 1.1001), Tahoma 6.98, Trebuchet MS 5.00x, Arial Narrow 2.38.1x,
+/// Comic Sans MS 5.00x, Wingdings 5.03, Wingdings 2 and 3 1.55x, Webdings
+/// 5.00x, Impact 5.00x, Arial Black 5.00.1x, Arial Rounded MT Bold 1.51x,
+/// Arial Unicode MS 1.01x, Baskerville, Geneva, Avenir, Avenir Next and
+/// Lucida Grande 22.0d2e1.
+///
+/// Helvetica's single line is 1.2 em with the Windows descent below the
+/// baseline, as [`Face::from_bytes`] reads it from the file. Segoe UI,
+/// Poppins, Roboto, Lato, Ubuntu, Montserrat, Open Sans, Source Sans Pro,
+/// Libre Baskerville, DM Sans and Amatic SC are Office's cloud
+/// fonts, which this code cannot read: their line is the hhea table of the
+/// program Word's own PDFs embed (270 of the set's, 2026-12-07), which
+/// keeps no OS/2, so a run keeps hhea's descender and a first line hhea's
+/// ascent and gap; Segoe UI's two are its Symbol's and Historic's.
+///
+/// Not here: Lucida Sans Unicode (its file says 1.537 em; Word's PDFs step
+/// it 11.04 pt at 9 pt and a fixed 15 pt at 10 to 12 pt: its single line is
+/// not established), and Noto Sans (Word steps it 17.28 pt at 15.12 pt,
+/// 1.143 em, where the table its PDFs embed says 1.3618 em: that row made
+/// its one document of the set lose 37 points).
+fn stand_in_family_line(family: &str) -> Option<FamilyLine> {
+    const SEGOE_UI: FamilyLine = line(2210, -514, 0, -431, 2210, 514);
+    const CENTURY: FamilyLine = line(2019, -443, 0, -399, 2019, 442);
+    const LUCIDA: FamilyLine = line(1980, -432, 0, 420, 1900, 432);
+    const AVENIR_NEXT: FamilyLine = scaled(1000, 1000, -366, 0, -366, 1000, 366);
+    const OPEN_SANS: FamilyLine = line(2189, -600, 0, -600, 2189, 600);
+    // The line is 2458 units (1.2 em is 2457.6): 461 below the baseline.
+    const HELVETICA: FamilyLine = line(1997, -461, 0, -348, 1946, 461);
+    // Word's East Asian families, read from the files Word draws on (its
+    // own DFonts): MS Gothic and MS Mincho (upem 256, hhea 220 / -36 / 0,
+    // OS/2 typo 220 / -36 / 0, win 220 / 36), Yu Gothic and Yu Mincho
+    // (upem 2048, hhea 1802 / -455 / 1024, typo 1802 / -246 / 1024, win
+    // 2017 / 619 and 2038 / 598), Yu Gothic UI (2210 / -514 / 0, typo
+    // 1491 / -431 / 269, win 2210 / 514), Meiryo (2171 / -901 / 0, typo
+    // 1798 / -250 / 1024, win 2171 / 901), Microsoft JhengHei (2203 /
+    // -521 / 0, typo 1823 / -225 / 0, win 2203 / 521) and MingLiU (upem
+    // 1024, 820 / -204 / 204, typo 820 / -204 / 204, win 820 / 204).
+    // None of them sets USE_TYPO_METRICS, so a run keeps the typographic
+    // descender where the file has one and hhea's otherwise.
+    //
+    // MS Gothic and MS Mincho are monospaced: their average character
+    // width is half an em, and Word balances the spaces of a run on it
+    // (Word 16 probe sp1: "MS Mincho 0.5em"; d4f0fde34b's Word PDF
+    // steps MS Gothic's spaces 5.25pt at 10.56pt, half an em). The
+    // others' average is not measured yet, and their own program's
+    // stands in for it.
+    const MS_GOTHIC: FamilyLine = FamilyLine {
+        avg_char_width: Some(0.5),
+        ..cjk(256, 220, -36, 0, -36, 220, 36)
+    };
+    const MS_MINCHO: FamilyLine = FamilyLine {
+        avg_char_width: Some(0.5),
+        ..cjk(256, 220, -36, 0, -36, 220, 36)
+    };
+    const YU_GOTHIC: FamilyLine = cjk(2048, 1802, -455, 1024, -246, 2017, 619);
+    const YU_GOTHIC_LIGHT: FamilyLine = cjk(2048, 1802, -455, 1024, -246, 2026, 610);
+    const YU_GOTHIC_UI: FamilyLine = cjk(2048, 2210, -514, 0, -431, 2210, 514);
+    const MEIRYO: FamilyLine = cjk(2048, 2171, -901, 0, -250, 2171, 901);
+    const YU_MINCHO: FamilyLine = cjk(2048, 1802, -455, 1024, -246, 2038, 598);
+    const JHENGHEI: FamilyLine = cjk(2048, 2203, -521, 0, -225, 2203, 521);
+    const MINGLIU: FamilyLine = cjk(1024, 820, -204, 204, -204, 820, 204);
+    // The rows are written in lower case, and the fold is Unicode's:
+    // a family name may hold letters outside ASCII (the full-width ＭＳ
+    // of ＭＳ ゴシック), and those fold too.
+    Some(match family_token(family).to_lowercase().as_str() {
+        "palatino" => line(1685, -568, 0, -568, 2403, 989),
+        "palatino linotype" => line(2150, -613, 0, -582, 2150, 613),
+        "tahoma" => line(2049, -423, 0, -423, 2049, 423),
+        "trebuchet ms" => line(1923, -455, 0, -420, 1923, 455),
+        "arial narrow" => line(1916, -434, 0, -431, 1888, 431),
+        "arial black" => line(2254, -634, 0, 434, 2254, 634),
+        "arial rounded mt bold" => line(1938, -432, 0, -430, 1938, 432),
+        "century gothic" => line(2060, -451, 0, -426, 1989, 451),
+        "century" | "century schoolbook" => CENTURY,
+        "comic sans ms" => line(2257, -597, 0, -597, 2257, 597),
+        "gill sans mt" => line(1903, -472, 0, -471, 1903, 472),
+        "bookman old style" => line(1929, -475, 0, -461, 1831, 473),
+        "constantia" => line(1538, -510, 452, -510, 1950, 550),
+        "franklin gothic book" | "franklin gothic medium" | "franklin gothic medium cond" => {
+            line(1877, -445, 0, -389, 1877, 445)
+        }
+        "wingdings" => line(1841, -432, 0, 420, 1841, 432),
+        "wingdings 2" => line(1727, -432, 0, 420, 1727, 432),
+        "wingdings 3" => line(1900, -432, 0, 420, 1900, 432),
+        "webdings" => line(1638, -410, 0, -410, 1638, 410),
+        // 256 units: Symbol's slot measured it at Symbol's 1.2251 em (PR #351 review).
+        "bookshelf symbol 7" => scaled(256, 220, -36, 0, -36, 220, 36),
+        "impact" => line(2066, -432, 0, -229, 2066, 432),
+        "baskerville" => line(1839, -504, 0, -504, 1968, 705),
+        "baskerville old face" => line(1536, -512, 0, -366, 1805, 531),
+        "garamond" => line(1765, -539, 0, -539, 1765, 539),
+        "geneva" => line(2048, -512, 171, -434, 1924, 481),
+        "avenir" => scaled(1000, 1000, -366, 0, -325, 1000, 325),
+        "avenir next" => AVENIR_NEXT,
+        // The cloud font: the hhea table of the program Word's PDFs
+        // embed, which they step 13.20 / 13.44 at 11.04 pt.
+        "avenir next lt pro" => line(1972, -512, 0, -512, 1972, 512),
+        "lucida grande" => line(1980, -432, 0, -419, 1980, 432),
+        "lucida sans" => LUCIDA,
+        // Lucida Bright's typographic descender is below the baseline; Lucida Sans's is above it.
+        "lucida bright" => line(1980, -432, 0, -420, 1900, 432),
+        "lucida console" => line(1616, -432, 0, -420, 1616, 432),
+        "segoe ui" | "segoe ui semibold" | "segoe ui black" | "segoe ui light"
+        | "segoe ui historic" | "segoe ui symbol" | "segoe ui emoji" => SEGOE_UI,
+        "segoe print" => line(2555, -1014, 46, -638, 2555, 1014),
+        "helvetica" => HELVETICA,
+        "helvetica neue" => scaled(1000, 952, -213, 28, -213, 952, 213),
+        "poppins" => scaled(1000, 1050, -350, 100, -350, 1050, 350),
+        "roboto" => line(1900, -500, 0, -500, 1900, 500),
+        "lato" => scaled(2000, 1974, -426, 0, -426, 1974, 426),
+        "ubuntu" => scaled(1000, 932, -189, 28, -189, 932, 189),
+        "montserrat" => scaled(1000, 968, -251, 0, -251, 968, 251),
+        "open sans" => OPEN_SANS,
+        "source sans pro" => scaled(1000, 984, -273, 0, -273, 984, 273),
+        "libre baskerville" => scaled(1000, 970, -270, 0, -270, 970, 270),
+        "dm sans" => scaled(1000, 992, -310, 0, -310, 992, 310),
+        "amatic sc" => scaled(1000, 1016, -245, 0, -245, 1016, 245),
+        // The East Asian families Word lays out with a face of their own.
+        // The full-width ＭＳ folds to ｍｓ, so the rows are written that
+        // way.
+        "ms gothic" | "ms pgothic" | "ms ui gothic" | "ｍｓ ゴシック" | "ｍｓ ｐゴシック" => {
+            MS_GOTHIC
+        }
+        "ms mincho" | "ms pmincho" | "ｍｓ 明朝" | "ｍｓ ｐ明朝" => MS_MINCHO,
+        "yu gothic" | "游ゴシック" => YU_GOTHIC,
+        "yu gothic ui" => YU_GOTHIC_UI,
+        "yu gothic light" | "游ゴシック light" => YU_GOTHIC_LIGHT,
+        "meiryo" | "メイリオ" => MEIRYO,
+        "yu mincho" | "游明朝" => YU_MINCHO,
+        "microsoft jhenghei" | "微軟正黑體" => JHENGHEI,
+        "pmingliu" | "mingliu" | "新細明體" | "細明體" => MINGLIU,
+        _ => return None,
+    })
+}
+
+/// A style of a [`stand_in_family_line`] family whose file has a line of
+/// its own (PR #357 review): macOS HelveticaNeue.ttc's italic is 957 /
+/// -213 / 28 and its bold and bold italic 975 / -217 / 29, where the
+/// regular row is 952 / -213 / 28. [`None`] keeps the family's row.
+fn stand_in_style_line(family: &str, bold: bool, italic: bool) -> Option<FamilyLine> {
+    match (
+        family_token(family).to_ascii_lowercase().as_str(),
+        bold,
+        italic,
+    ) {
+        ("helvetica neue", true, _) => Some(scaled(1000, 975, -217, 29, -217, 975, 217)),
+        ("helvetica neue", false, true) => Some(scaled(1000, 957, -213, 28, -213, 957, 213)),
+        _ => None,
+    }
+}
+
+/// The line of the Word family a registered program stands in for, where
+/// the program is another family's: Word lays the text out with the
+/// family's line, not the program's (#436).
+fn registered_stand_in_line(family: &str, bytes: &[u8]) -> Option<FamilyLine> {
+    let line = stand_in_family_line(family)?;
+    // The program is the family's own: it keeps its own line.
+    if program_families(bytes)
+        .iter()
+        .any(|own| names_family(family, own))
+    {
+        return None;
+    }
+    Some(line)
+}
+
+/// The families a program carries in its name table: the family (ID 1)
+/// and the typographic family (ID 16).
+fn program_families(bytes: &[u8]) -> Vec<String> {
+    let Ok(face) = ttf_parser::Face::parse(bytes, 0) else {
+        return Vec::new();
+    };
+    let mut families = Vec::new();
+    for id in [
+        ttf_parser::name_id::FAMILY,
+        ttf_parser::name_id::TYPOGRAPHIC_FAMILY,
+    ] {
+        for name in face.names() {
+            if name.name_id == id
+                && let Some(text) = name_text(&name)
+            {
+                families.push(text);
+            }
+        }
+    }
+    families
+}
+
+/// The vertical tables of the family a slot's embedded program stands in
+/// for, read from the file Word used: the line Word gives that family,
+/// which the stand-in's own tables do not have (#346), and the way it is
+/// split about the baseline (#354). In the family's units (`upem`).
+#[derive(Clone, Copy)]
+struct FamilyLine {
+    upem: u16,
+    /// hhea ascender, descender and lineGap; the typographic ones where
+    /// `typo_metrics` is set, as [`Face::from_bytes`] reads them.
+    ascent: i16,
+    descent: i16,
+    line_gap: i16,
+    /// The descender a run keeps under its baseline ([`Face::descent`]):
+    /// the typographic one where the file has it, else hhea's.
+    run_descent: i16,
+    /// OS/2 Windows ascent and descent, for the first line's paint ascent.
+    win_ascent: u16,
+    win_descent: u16,
+    /// OS/2 USE_TYPO_METRICS: the first line's ascent is the line less its
+    /// descent, the Windows box aside.
+    typo_metrics: bool,
+    /// An East Asian face (OS/2 code pages 932/936/949/950/1361): Word
+    /// gives it a line 1.3 times its hhea box, the extra split above and
+    /// below the text (as Face::from_bytes reads it).
+    east_asian: bool,
+    /// The family's own average character width (OS/2 xAvgCharWidth), as
+    /// a fraction of its em: Word balances the spaces of a run on it
+    /// (#438). `None` where the table does not know it.
+    avg_char_width: Option<f32>,
 }
 
 /// Parsed metrics + cmap for one bundled, system-overlaid or embedded face.
@@ -1053,17 +1504,35 @@ pub(crate) struct Face<'a> {
     /// The catalogue's Symbol slot: its U+F0xx characters are Symbol's
     /// codes, any other face's are read as Wingdings' (`symbol_stand_in`).
     symbol_slot: bool,
+    /// The family's own advances in thousandths of an em, by code point
+    /// (#362): set where the program stands in for another family, which
+    /// Word measures with its own font.
+    family_advances: Option<&'static [super::font_widths::Advance]>,
+    /// The program is one a caller registered (#436): the catalogue gives
+    /// the slot up when the registry changes, and the font report says
+    /// `registered` for it.
+    registered: bool,
     /// Shape plans by segment (direction, script, language) and kerning:
     /// building one was a fifth of a conversion when every run built its
     /// own (redline 0006f790: 21% of samples in `ShapePlan::new`).
     plans: Mutex<HashMap<PlanKey, Arc<rustybuzz::ShapePlan>>>,
     /// Shaped text in font units by (text, kern); see `shaped_units`.
     shaped: Mutex<BoundedCache<(String, bool), ShapedUnits>>,
+    /// The x advances of `shaped` in the family's own widths, by the same
+    /// key; see `shape_kern`. A face with `family_advances` measured every
+    /// run's glyphs against its table again on every call: on the
+    /// canonical redline `shape_kern` grew from 27M to 128M instructions
+    /// (callgrind, jubarte PR #2597).
+    family_shaped: Mutex<BoundedCache<(String, bool), FamilyUnits>>,
 }
 
 /// Glyph ids and x advances in font units.
 /// (glyph id, x advance in font units, cluster = byte offset of its text).
 type ShapedUnits = Arc<[(u16, i32, u32)]>;
+
+/// The x advances of a [`ShapedUnits`] in the family's own widths (#362),
+/// in font units.
+type FamilyUnits = Arc<[i32]>;
 
 type PlanKey = (
     rustybuzz::Direction,
@@ -1077,6 +1546,17 @@ impl<'a> Face<'a> {
         self.bytes
     }
 
+    /// The program for as long as the face's bytes live: a stand-in is
+    /// built from the slot's and outlives the borrow of the slot.
+    fn program(&self) -> &'a [u8] {
+        self.bytes
+    }
+
+    /// The program is one a caller registered (#436).
+    pub(crate) fn is_registered(&self) -> bool {
+        self.registered
+    }
+
     pub(crate) fn pdf_name(&self) -> &str {
         &self.pdf_name
     }
@@ -1085,7 +1565,67 @@ impl<'a> Face<'a> {
     /// `embedded-fonts` has none (a test build always carries them).
     #[cfg(any(feature = "embedded-fonts", test))]
     fn embedded(id: FaceId) -> Option<Self> {
-        Self::from_bytes(id, id.bytes(), id.postscript().to_string())
+        let mut face = Self::from_bytes(id, id.bytes(), id.postscript().to_string())?;
+        // A program standing in for another family measures that family's
+        // line (#346).
+        if let Some(family) = id.family_line() {
+            face.measure_family_line(&family);
+        }
+        if let Some(family) = id.stand_in_family() {
+            face.measure_family_advances(super::font_widths::advances(
+                family,
+                id.is_bold_style(),
+                id.is_italic_style(),
+            ));
+        }
+        Some(face)
+    }
+
+    /// Measure as the slot's family does, in this program's units: the
+    /// arithmetic [`Self::from_bytes`] runs on the family's file. The glyphs
+    /// and their advances stay the program's.
+    fn measure_family_line(&mut self, family: &FamilyLine) {
+        let scale = self.upem / f32::from(family.upem);
+        let descent = f32::from(family.descent).abs();
+        self.descent = f32::from(family.run_descent) * scale;
+        self.line_height =
+            (f32::from(family.ascent) + descent + f32::from(family.line_gap)) * scale;
+        self.line_descent = descent * scale;
+        let win_ascent = f32::from(family.win_ascent) * scale;
+        let win_total = win_ascent + f32::from(family.win_descent) * scale;
+        self.paint_ascent = if family.typo_metrics || win_total > self.line_height {
+            self.line_height - self.line_descent
+        } else {
+            win_ascent + (self.line_height - win_total)
+        };
+        // Word gives an East Asian face a line 1.3 times its hhea box, the
+        // extra split above and below the text (as Face::from_bytes reads
+        // it).
+        if family.east_asian {
+            let top = f32::from(family.ascent);
+            let bottom = descent;
+            let half = (top + bottom) * 0.3 / 2.0;
+            self.line_height = (top + bottom + 2.0 * half) * scale;
+            self.line_descent = (bottom + half) * scale;
+            self.paint_ascent = (top + half) * scale;
+            self.east_asian = true;
+        }
+        // The family's own average character width, where the table knows
+        // it: Word balances the spaces of a run on it (#438).
+        if let Some(em) = family.avg_char_width {
+            self.avg_char_width = em;
+        }
+    }
+
+    /// Measure as the slot's own face does, in this program's units:
+    /// its line, its descent and its paint ascent, scaled to this
+    /// program's em. The glyphs and their advances stay this program's.
+    fn measure_slot_line(&mut self, slot: &Face) {
+        let scale = self.upem / slot.upem;
+        self.descent = slot.descent * scale;
+        self.line_height = slot.line_height * scale;
+        self.line_descent = slot.line_descent * scale;
+        self.paint_ascent = slot.paint_ascent * scale;
     }
 
     #[cfg(not(any(feature = "embedded-fonts", test)))]
@@ -1125,10 +1665,16 @@ impl<'a> Face<'a> {
             widths: vec![1024],
             cmap: Vec::new(),
             symbol_slot: false,
+            family_advances: None,
+            registered: false,
             plans: Mutex::new(HashMap::new()),
             shaped: Mutex::new(BoundedCache::new(
                 MAX_SHAPED_CACHE_BYTES,
                 shaped_payload_bytes,
+            )),
+            family_shaped: Mutex::new(BoundedCache::new(
+                MAX_SHAPED_CACHE_BYTES,
+                family_payload_bytes,
             )),
         }
     }
@@ -1269,6 +1815,10 @@ impl<'a> Face<'a> {
                 MAX_SHAPED_CACHE_BYTES,
                 shaped_payload_bytes,
             )),
+            family_shaped: Mutex::new(BoundedCache::new(
+                MAX_SHAPED_CACHE_BYTES,
+                family_payload_bytes,
+            )),
             pdf_name,
             upem,
             descent,
@@ -1284,6 +1834,8 @@ impl<'a> Face<'a> {
             widths,
             cmap,
             symbol_slot: id == FaceId::Symbol,
+            family_advances: None,
+            registered: false,
         })
     }
 
@@ -1340,6 +1892,9 @@ impl<'a> Face<'a> {
         } else {
             f32::from(self.widths.get(usize::from(gid)).copied().unwrap_or(0))
         };
+        let adv = self
+            .family_advance_units(ch)
+            .map_or(adv, |units| units as f32);
         adv * size / self.upem + word_device_track(size)
     }
 
@@ -1407,13 +1962,118 @@ impl<'a> Face<'a> {
                 .collect();
         };
         let units = self.shaped_units(face, text, kern);
+        let family = self.family_units_memo(face, text, kern, &units);
         units
             .iter()
-            .map(|&(gid, x_advance, _)| {
+            .zip(family.iter().copied())
+            .map(|(&(gid, _, _), x_advance)| {
                 let adv = x_advance as f32 / self.upem * size + word_device_track(size);
                 (gid, adv)
             })
             .collect()
+    }
+
+    /// [`Self::family_units`] of `text` shaped with `kern`, remembered
+    /// by the same key as [`Self::shaped_units`]. A face without a table
+    /// keeps the program's advances, which need no memo.
+    fn family_units_memo(
+        &self,
+        face: &rustybuzz::Face,
+        text: &str,
+        kern: bool,
+        units: &ShapedUnits,
+    ) -> FamilyUnits {
+        if self.family_advances.is_none() {
+            return units.iter().map(|unit| unit.1).collect();
+        }
+        let memo = (text.to_string(), kern);
+        if let Some(hit) = self
+            .family_shaped
+            .lock()
+            .ok()
+            .and_then(|cache| cache.get(&memo).cloned())
+        {
+            return hit;
+        }
+        let family: FamilyUnits = self
+            .family_units(text, units, |gid| {
+                i32::from(
+                    face.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(gid))
+                        .unwrap_or(0),
+                )
+            })
+            .into();
+        if let Ok(mut cache) = self.family_shaped.lock() {
+            // The same bounds as `shaped` (see `shaped_units`).
+            if cache.len() > 50_000 {
+                cache.clear();
+            }
+            cache.insert(memo, Arc::clone(&family));
+        }
+        family
+    }
+
+    /// `units` with the family's own advances where the table has them
+    /// ([`Self::family_advances`], #362): a cluster of one character the
+    /// table holds moves its own distance, and what shaping added to or
+    /// took off the program's advance stays on top of that. A cluster of
+    /// more characters (a mark composed into its base, a lam-alef) and a
+    /// character the table lacks keep the program's.
+    fn family_units(
+        &self,
+        text: &str,
+        units: &ShapedUnits,
+        glyph_advance: impl Fn(u16) -> i32,
+    ) -> Vec<i32> {
+        if self.family_advances.is_none() {
+            return units.iter().map(|unit| unit.1).collect();
+        }
+        let mut ends: Vec<u32> = units.iter().map(|unit| unit.2).collect();
+        ends.sort_unstable();
+        ends.dedup();
+        let mut last = u32::MAX;
+        units
+            .iter()
+            .map(|&(gid, x_advance, cluster)| {
+                let first = cluster != last;
+                last = cluster;
+                let end = ends
+                    .get(ends.partition_point(|&end| end <= cluster))
+                    .copied()
+                    .unwrap_or(text.len() as u32);
+                let own = first
+                    .then(|| text.get(cluster as usize..end as usize))
+                    .flatten()
+                    .filter(|slice| slice.chars().count() == 1)
+                    .and_then(|slice| self.family_advance_units(slice.chars().next()?));
+                match own {
+                    Some(advance) => advance + x_advance - glyph_advance(gid),
+                    None => x_advance,
+                }
+            })
+            .collect()
+    }
+
+    /// The family's advance of `ch` in this program's units.
+    fn family_advance_units(&self, ch: char) -> Option<i32> {
+        // Looked up as painted: Word writes a no-break hyphen as '-', so
+        // the table only knows that one (PR #365 review).
+        let code = u16::try_from(u32::from(painted_char(ch))).ok()?;
+        let table = self.family_advances?;
+        let at = table.binary_search_by_key(&code, |&(c, _)| c).ok()?;
+        Some((f32::from(table[at].1) * self.upem / 1000.0) as i32)
+    }
+
+    /// Measure in the family's own advances (#362).
+    fn measure_family_advances(
+        &mut self,
+        advances: Option<&'static [super::font_widths::Advance]>,
+    ) {
+        self.family_advances = advances;
+        // The remembered advances were measured against the old table.
+        if let Ok(mut cache) = self.family_shaped.lock() {
+            cache.clear();
+        }
     }
 
     /// The text behind each glyph `shape_kern(text, _, kern)` returns: its
@@ -1606,6 +2266,26 @@ pub(crate) type SlotLoader = fn(FaceId) -> Option<Face<'static>>;
 pub(crate) struct Catalogue {
     faces: [OnceLock<Box<Face<'static>>>; 47],
     loader: SlotLoader,
+    /// The slots as they stand once the runtime registry has changed
+    /// (#436), by slot index ([`Catalogue::get_following_registry`]).
+    /// Read-locked on the way through: a slot already current at this
+    /// generation is returned without the write lock (#441 review).
+    live: RwLock<HashMap<usize, LiveSlot>>,
+}
+
+/// A slot loaded after the runtime registry changed: the registry
+/// generation it was loaded at, and its face.
+struct LiveSlot {
+    generation: u64,
+    face: LiveFace,
+}
+
+enum LiveFace {
+    /// The face the slot settled on before anything was registered.
+    Settled,
+    /// A face loaded since. It is kept for the process: a conversion
+    /// that holds it may still be running when the registry changes.
+    Loaded(&'static Face<'static>),
 }
 
 impl Catalogue {
@@ -1614,11 +2294,20 @@ impl Catalogue {
         Self {
             faces: std::array::from_fn(|_| OnceLock::new()),
             loader,
+            live: RwLock::new(HashMap::new()),
         }
     }
 
     /// The slot's face; `None` when no source provides one.
     pub(crate) fn get(&self, id: FaceId) -> Option<&Face<'static>> {
+        match registered::generation() {
+            // Nothing was ever registered: the slot is loaded once.
+            0 => self.get_settled(id),
+            generation => self.get_following_registry(id, generation),
+        }
+    }
+
+    fn get_settled(&self, id: FaceId) -> Option<&Face<'static>> {
         let slot = &self.faces[id.index()];
         if let Some(face) = slot.get() {
             return Some(face.as_ref());
@@ -1627,6 +2316,85 @@ impl Catalogue {
         // A racing successful probe may win; return the stored face either way.
         Some(slot.get_or_init(|| Box::new(face)).as_ref())
     }
+
+    /// The slot's face once the registry has changed (#436, review of
+    /// #441). A slot whose face was a registered program, or whose
+    /// families the registry now answers for, is loaded again: a face
+    /// registered after the slot settled takes it, and a cleared one
+    /// gives it back to the source that filled it before. A slot the
+    /// registry has nothing to do with keeps its face.
+    fn get_following_registry(&self, id: FaceId, generation: u64) -> Option<&Face<'static>> {
+        let index = id.index();
+        let settled = self.faces[index].get().map(AsRef::as_ref);
+        // The fast path: the slot is current at this generation.
+        if let Some(slot) = self
+            .live
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&index)
+            && slot.generation == generation
+        {
+            let face = match slot.face {
+                LiveFace::Settled => settled,
+                LiveFace::Loaded(face) => Some(face),
+            };
+            if face.is_some() {
+                return face;
+            }
+        }
+        let mut live = self
+            .live
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(slot) = live.get_mut(&index) {
+            let face = match slot.face {
+                LiveFace::Settled => settled,
+                LiveFace::Loaded(face) => Some(face),
+            };
+            if let Some(face) = face {
+                if slot.generation == generation {
+                    return Some(face);
+                }
+                if !face.is_registered() && !registry_answers_for(id) {
+                    slot.generation = generation;
+                    return Some(face);
+                }
+            }
+        } else if let Some(face) = settled
+            && !face.is_registered()
+            && !registry_answers_for(id)
+        {
+            live.insert(
+                index,
+                LiveSlot {
+                    generation,
+                    face: LiveFace::Settled,
+                },
+            );
+            return Some(face);
+        }
+        let Some(face) = (self.loader)(id) else {
+            // Retried, as an empty settled slot is.
+            live.remove(&index);
+            return None;
+        };
+        let face: &'static Face<'static> = Box::leak(Box::new(face));
+        live.insert(
+            index,
+            LiveSlot {
+                generation,
+                face: LiveFace::Loaded(face),
+            },
+        );
+        Some(face)
+    }
+}
+
+/// The registry holds a face for one of the families the slot's sources
+/// read: its own family ([`registered_program`]) or its open substitute
+/// ([`host_program`]).
+fn registry_answers_for(id: FaceId) -> bool {
+    registered::has_family(id.logical_family()) || registered::has_family(open_substitute(id))
 }
 
 /// The process's catalogue: every source, in [`load_slot`]'s order.
@@ -1739,6 +2507,8 @@ pub(crate) fn open_substitute_for(family: &str) -> &'static str {
 pub(crate) struct Sources<'a> {
     /// The file Word draws on this machine.
     pub(super) system: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
+    /// A face a caller registered for the slot's family (#436).
+    pub(super) registered: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
     /// The slot's embedded program.
     pub(super) embedded: &'a dyn Fn(FaceId) -> Option<Face<'static>>,
     /// A face installed on this machine.
@@ -1748,13 +2518,14 @@ pub(crate) struct Sources<'a> {
 /// The first face a source has for `id`; `None` when none does.
 pub(crate) fn face_from_sources(id: FaceId, sources: &Sources<'_>) -> Option<Face<'static>> {
     (sources.system)(id)
+        .or_else(|| (sources.registered)(id))
         .or_else(|| (sources.embedded)(id))
         .or_else(|| (sources.host)(id))
 }
 
 /// Where a catalogue slot's face comes from; the first source that has
 /// one wins. `None` when none does.
-fn load_slot(id: FaceId) -> Option<Face<'static>> {
+pub(crate) fn load_slot(id: FaceId) -> Option<Face<'static>> {
     load_slot_with(id, &Face::embedded)
 }
 
@@ -1768,10 +2539,60 @@ fn load_slot_with(
         id,
         &Sources {
             system: &system_program,
+            registered: &registered_program,
             embedded,
             host: &host_program,
         },
     )
+}
+
+/// A face a caller registered for the slot's own family (#436).
+///
+/// It answers where an installed one would, so the disk keeps priority:
+/// a file on this machine keeps the slot. It answers before the slot's
+/// embedded program, so a registered family replaces the engine's own
+/// stand-in for it (the wasm build embeds one, and the pack's face is
+/// the better one). The program keeps its own glyphs, and the run is
+/// measured with the family's own advances, as Word measures it (#362).
+pub(crate) fn registered_program(id: FaceId) -> Option<Face<'static>> {
+    registered_program_in(id, &|family| !installed_family_faces(family).is_empty())
+}
+
+/// [`registered_program`] with the machine's answer given by the caller:
+/// `has_file` says whether a file on this machine holds the family. A
+/// test answers it without a font folder of its own (#441 review).
+pub(crate) fn registered_program_in(
+    id: FaceId,
+    has_file: &dyn Fn(&str) -> bool,
+) -> Option<Face<'static>> {
+    let family = id.logical_family();
+    let registered = registered::registered_faces(family);
+    if registered.is_empty() {
+        return None;
+    }
+    // The disk keeps priority: a file on this machine keeps the slot.
+    if has_file(family) {
+        return None;
+    }
+    let style = (id.is_bold_style(), id.is_italic_style());
+    registered
+        .into_iter()
+        .find(|((bold, italic), _)| (*bold, *italic) == style)
+        .and_then(|((_, _), bytes)| program_face(id, bytes.to_vec()))
+        .map(|mut face| {
+            face.registered = true;
+            if let Some(line) = id.family_line() {
+                face.measure_family_line(&line);
+            }
+            if let Some(family) = id.stand_in_family() {
+                face.measure_family_advances(super::font_widths::advances(
+                    family,
+                    id.is_bold_style(),
+                    id.is_italic_style(),
+                ));
+            }
+            face
+        })
 }
 
 /// The system file Word draws for the slot ([`system_override`]).
@@ -1782,12 +2603,35 @@ fn system_program(id: FaceId) -> Option<Face<'static>> {
 /// A face installed on this machine for the slot: its own family's face
 /// of the slot's style, else its open substitute's ([`open_substitute`]).
 fn host_program(id: FaceId) -> Option<Face<'static>> {
-    host_program_with(id, &|family| installed_family_faces(family))
+    // Whether the family last asked for answered from the registry: the
+    // search stops at the family whose face it takes.
+    let from_registry = Cell::new(false);
+    host_program_with(id, &|family| {
+        let mut faces = installed_family_faces(family);
+        from_registry.set(false);
+        // A face a caller registered answers where an installed one
+        // would (#436): the disk keeps priority.
+        if faces.is_empty() {
+            faces = registered::registered_faces(family)
+                .into_iter()
+                .map(|((bold, italic), bytes)| ((bold, italic), bytes.to_vec()))
+                .collect();
+            from_registry.set(!faces.is_empty());
+        }
+        faces
+    })
+    .map(|mut face| {
+        face.registered = from_registry.get();
+        face
+    })
 }
 
 /// [`host_program`] over `faces`, a family's installed faces by style.
 /// The style is exact: a face of another style would paint upright where
-/// the document asks italic, and nothing would fake the slant.
+/// the document asks italic, and nothing would fake the slant. The open
+/// substitute is another family's program where the slot has a family line:
+/// it measures that line and takes the family's advances, as the embedded
+/// stand-in does.
 pub(crate) fn host_program_with(
     id: FaceId,
     faces: &impl Fn(&str) -> Vec<((bool, bool), Vec<u8>)>,
@@ -1795,11 +2639,27 @@ pub(crate) fn host_program_with(
     let style = (id.is_bold_style(), id.is_italic_style());
     [id.logical_family(), open_substitute(id)]
         .into_iter()
-        .find_map(|family| {
+        .enumerate()
+        .find_map(|(source, family)| {
             faces(family)
                 .into_iter()
                 .find(|((bold, italic), _)| (*bold, *italic) == style)
                 .and_then(|((_, _), bytes)| program_face(id, bytes))
+                .map(|mut face| {
+                    if source == 1 {
+                        if let Some(family) = id.family_line() {
+                            face.measure_family_line(&family);
+                        }
+                        if let Some(family) = id.stand_in_family() {
+                            face.measure_family_advances(super::font_widths::advances(
+                                family,
+                                id.is_bold_style(),
+                                id.is_italic_style(),
+                            ));
+                        }
+                    }
+                    face
+                })
         })
 }
 
@@ -1868,7 +2728,24 @@ pub(crate) struct Fonts<'a> {
     /// the slot its family maps to. Every glyph asks, and answering took
     /// string matching (a quarter of fixtures_500 88b46971's conversion).
     catalogue_slots: Mutex<HashMap<FaceId, FaceRef>>,
+    /// The faces in `extra` that stand in for a family the catalogue has no
+    /// slot for, and whether that style is faked on them.
+    stand_ins: HashMap<u16, bool>,
+    /// The faces in `extra` a caller registered at runtime (#436): their
+    /// program says so, and the report names them as the source.
+    registered: HashSet<u16>,
+    /// What [`Self::resolve`] answered, by the active table's epoch, the
+    /// font registry's generation, and the family and style asked for.
+    /// Table cells measured each run's face again on every pass: on a
+    /// comment-heavy redline the walk through the table grew from 0 to
+    /// 89M instructions (callgrind, jubarte PR #2597). A change to the
+    /// faces clears it.
+    resolved: Mutex<HashMap<ResolveKey, (FaceRef, FontReportEntry)>>,
 }
+
+/// [`Fonts::resolved`]'s key: table epoch, registry generation, family,
+/// bold, italic.
+type ResolveKey = (u64, u64, String, bool, bool);
 
 impl<'a> Fonts<'a> {
     pub(crate) fn new() -> Self {
@@ -1876,6 +2753,9 @@ impl<'a> Fonts<'a> {
             extra: Vec::new(),
             extra_index: HashMap::new(),
             catalogue_slots: Mutex::new(HashMap::new()),
+            stand_ins: HashMap::new(),
+            registered: HashSet::new(),
+            resolved: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1884,11 +2764,17 @@ impl<'a> Fonts<'a> {
     pub(crate) fn for_document(embedded: &'a EmbeddedFonts) -> Self {
         let mut fonts = Self::new();
         for ((family, bold, italic), bytes) in embedded {
-            fonts.insert_embedded(family, *bold, *italic, bytes.as_ref());
+            // A face a caller registered keeps the family name it was
+            // registered under: the program it holds is that program's.
+            let registered = registered::family_of(bytes);
+            fonts.insert_face(family, *bold, *italic, bytes.as_ref(), registered.as_ref());
         }
         fonts
     }
 
+    /// A face of the document that is not a registered one (the tests
+    /// use it; a conversion's faces come from the embedded map).
+    #[cfg(test)]
     pub(crate) fn insert_embedded(
         &mut self,
         family: &str,
@@ -1896,6 +2782,20 @@ impl<'a> Fonts<'a> {
         italic: bool,
         bytes: &'a [u8],
     ) {
+        self.insert_face(family, bold, italic, bytes, None);
+    }
+
+    /// One face of the document, with the family name and style it was
+    /// registered under when it came from the runtime registry (#436).
+    fn insert_face(
+        &mut self,
+        family: &str,
+        bold: bool,
+        italic: bool,
+        bytes: &'a [u8],
+        registered: Option<&(String, bool, bool)>,
+    ) {
+        self.forget_resolved();
         // PDF FontFile2 carries TrueType outlines only: a CFF face (an .otf
         // or a CFF .odttf) would reach the writer unembeddable. Such a family
         // resolves as if the face were absent.
@@ -1906,14 +2806,38 @@ impl<'a> Fonts<'a> {
             return;
         }
         let ps = ttf_postscript_name(bytes).unwrap_or_else(|| family.to_string());
-        let Some(face) = Face::from_bytes(FaceId::CarlitoRegular, bytes, sanitize_pdf_name(&ps))
+        let Some(mut face) =
+            Face::from_bytes(FaceId::CarlitoRegular, bytes, sanitize_pdf_name(&ps))
         else {
             return;
         };
+        // A machine without the family paints this copy where Word paints
+        // the installed face, so it is measured on that face's line (#403).
+        Self::measure_on_slot_line(&mut face, family, bold, italic);
         let Ok(idx) = u16::try_from(self.extra.len()) else {
             return;
         };
+        if let Some((name, reg_bold, reg_italic)) = registered {
+            // A registered face stands in for the Word family it was
+            // registered under: Word lays that family out with the family's
+            // own advances, and the catalogue stand-ins do the same (#362).
+            face.measure_family_advances(super::font_widths::advances(
+                name,
+                *reg_bold,
+                *reg_italic,
+            ));
+            // And with the family's own line, where the table knows it: a
+            // program of another family (Noto Serif JP for MS Mincho) has
+            // another family's line, and Word lays the text out with the
+            // family's (#436).
+            if let Some(line) = registered_stand_in_line(name, bytes) {
+                face.measure_family_line(&line);
+            }
+        }
         self.extra.push(face);
+        if registered.is_some() {
+            self.registered.insert(idx);
+        }
         if let Ok(slots) = self.catalogue_slots.get_mut() {
             slots.clear();
         }
@@ -1925,6 +2849,120 @@ impl<'a> Fonts<'a> {
             },
             idx,
         );
+    }
+
+    /// Measure an embedded face on the line of the catalogue slot that
+    /// paints its family (#403).
+    ///
+    /// Word draws the installed face of a family the catalogue paints,
+    /// so a machine without it paints the document's embedded copy in
+    /// that face's line: the copy of Times New Roman Word embeds (its
+    /// private DFonts 7.00, an hhea line gap of 0) is measured on the
+    /// slot's line (the installed 5.01's, hhea 1825 / -443 / 87: 13.80
+    /// pt at 12 pt), not on its own (13.29 pt). The copy keeps its own
+    /// glyphs and advances.
+    ///
+    /// A family with no slot of its own keeps its own line: Palatino
+    /// lands on Book Antiqua's slot, and Word lays Palatino in
+    /// Palatino's line ([stand_in_family_line]).
+    fn measure_on_slot_line(face: &mut Face, family: &str, bold: bool, italic: bool) {
+        let family = family_token(family);
+        let key = family
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "")
+            .replace("mt", "");
+        let Some(slot) = Self::mapped_face(&key, bold, italic) else {
+            return;
+        };
+        // The family itself, not a metric twin: an embedded Liberation
+        // Serif paints the Times slot but keeps its own line.
+        if family_key(family) != family_key(slot.logical_family()) {
+            return;
+        }
+        // The slot's own line where it has one (its stand-in program's
+        // metrics are not the family's), else the line of the face the
+        // slot paints.
+        if let Some(line) = slot.family_line() {
+            face.measure_family_line(&line);
+            return;
+        }
+        if let Some(slot_face) = catalogue_face(slot) {
+            face.measure_slot_line(slot_face);
+        }
+    }
+
+    /// A face for `family` in every style, where the catalogue has no slot
+    /// for it: the program of the slot the family resolves to, measuring the
+    /// family's own line (#348, #356). Word lays a run out with the font it
+    /// names where another program paints it. Called only for a family
+    /// with no installed or document-embedded face.
+    /// [`stand_in_family_line`] names a family it does not, or [`None`]:
+    /// when the family has no row of its own, the row of the family its
+    /// `w:altName` chain ends in, with that family's name, as Word follows
+    /// the chain (a document asking for "Myriad Pro", whose entry names
+    /// Segoe UI, is set in Segoe UI).
+    fn stand_in_line(
+        &self,
+        family: &str,
+        table: &super::font_table::FontTable,
+    ) -> Option<(FamilyLine, String)> {
+        let mut current = family;
+        let mut seen = HashSet::new();
+        loop {
+            if let Some(line) = stand_in_family_line(current) {
+                return Some((line, current.to_ascii_lowercase()));
+            }
+            // A face of its own ends the chain, as in `resolve_walk`: an
+            // embedded one, or the catalogue's (Ghost -> Arial -> Segoe UI
+            // is set in Arial, in Arial's line).
+            if !seen.insert(current.to_ascii_lowercase())
+                || self.embedded_index(current, false, false).is_some()
+                || Self::catalogue_face(family_token(current), false, false).is_some()
+            {
+                return None;
+            }
+            current = family_token(table.alt_name(current)?);
+        }
+    }
+
+    fn insert_stand_in(
+        &mut self,
+        family: &str,
+        family_line: FamilyLine,
+        widths_family: &str,
+        table: &super::font_table::FontTable,
+    ) {
+        self.forget_resolved();
+        let key = family_token(family).to_ascii_lowercase();
+        for (bold, italic) in [(false, false), (true, false), (false, true), (true, true)] {
+            let mut visited = HashSet::new();
+            let (id, _) = self.resolve_walk(family, bold, italic, table, &mut visited);
+            let slot = self.get(FaceRef::Catalogue(id));
+            let (program, name) = (slot.program(), slot.pdf_name().to_string());
+            let Some(mut face) = Face::from_bytes(id, program, name) else {
+                continue;
+            };
+            face.measure_family_line(
+                &stand_in_style_line(widths_family, bold, italic).unwrap_or(family_line),
+            );
+            face.measure_family_advances(super::font_widths::advances(widths_family, bold, italic));
+            let Ok(idx) = u16::try_from(self.extra.len()) else {
+                break;
+            };
+            self.stand_ins.insert(
+                idx,
+                (bold && !id.is_bold_style()) || (italic && !id.is_italic_style()),
+            );
+            self.extra.push(face);
+            self.extra_index.insert(
+                FaceKey {
+                    family: key.clone(),
+                    bold,
+                    italic,
+                },
+                idx,
+            );
+        }
     }
 
     /// Word's face for an East Asian family it does not have: Microsoft
@@ -1992,6 +3030,25 @@ impl<'a> Fonts<'a> {
         self.embedded_index(key, bold, false)
             .or_else(|| self.embedded_index(CJK_FALLBACK, bold, false))
             .map(FaceRef::Embedded)
+    }
+
+    /// Word's East Asian fallback cascade: the face a run's East Asian
+    /// family falls back to (MS Gothic for Times New Roman, else MS
+    /// Mincho), then Yu Gothic, then Microsoft JhengHei. A character
+    /// takes the first face whose cmap has it (#382).
+    pub(crate) fn cjk_fallback_cascade(&self, bold: bool, ea: Option<&str>) -> Vec<FaceRef> {
+        let Some(first) = self.cjk_glyph_fallback(bold, ea) else {
+            return Vec::new();
+        };
+        let mut cascade = vec![first];
+        for key in [CJK_FALLBACK_JA, CJK_FALLBACK_HENGHEI] {
+            if let Some(idx) = self.embedded_index(key, bold, false)
+                && !cascade.contains(&FaceRef::Embedded(idx))
+            {
+                cascade.push(FaceRef::Embedded(idx));
+            }
+        }
+        cascade
     }
 
     /// Word's Hangul face (Malgun Gothic) for a glyph the resolved face
@@ -2125,10 +3182,36 @@ impl<'a> Fonts<'a> {
     }
 
     pub(crate) fn resolve(&self, family: &str, bold: bool, italic: bool) -> FaceRef {
-        let (face, entry) =
-            ACTIVE_FONT_TABLE.with(|slot| self.classify_in(family, bold, italic, &slot.borrow()));
+        let key: ResolveKey = (
+            ACTIVE_FONT_TABLE_EPOCH.with(Cell::get),
+            crate::registered::generation(),
+            family.to_string(),
+            bold,
+            italic,
+        );
+        let remembered = self
+            .resolved
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&key).cloned());
+        let (face, entry) = remembered.unwrap_or_else(|| {
+            let answer = ACTIVE_FONT_TABLE
+                .with(|slot| self.classify_in(family, bold, italic, &slot.borrow()));
+            if let Ok(mut map) = self.resolved.lock() {
+                map.insert(key, answer.clone());
+            }
+            answer
+        });
         record_font_resolution(entry);
         face
+    }
+
+    /// Drop what [`Self::resolve`] remembered: the faces it chose among
+    /// changed.
+    fn forget_resolved(&mut self) {
+        if let Ok(map) = self.resolved.get_mut() {
+            map.clear();
+        }
     }
 
     /// Resolve `family` and classify the step without recording a report row.
@@ -2147,15 +3230,25 @@ impl<'a> Fonts<'a> {
                 bold,
                 italic,
             });
+            // A stand-in is the slot's program under another family's name:
+            // the report says the family was substituted, as it does for
+            // the slot.
+            let stand_in = self.stand_ins.get(&idx).copied();
             return (
                 face,
                 FontReportEntry {
                     requested: family.to_string(),
-                    step: FontStep::Embedded,
+                    step: if self.registered.contains(&idx) {
+                        FontStep::Registered
+                    } else if stand_in.is_some() {
+                        FontStep::OpenFallback
+                    } else {
+                        FontStep::Embedded
+                    },
                     physical: self.get(face).pdf_name().to_string(),
                     bold,
                     italic,
-                    synthetic: (bold || italic) && !exact,
+                    synthetic: ((bold || italic) && !exact) || stand_in.unwrap_or(false),
                 },
             );
         }
@@ -2165,7 +3258,11 @@ impl<'a> Fonts<'a> {
                 face,
                 FontReportEntry {
                     requested: family.to_string(),
-                    step: FontStep::Generic,
+                    step: if self.registered.contains(&idx) {
+                        FontStep::Registered
+                    } else {
+                        FontStep::Generic
+                    },
                     physical: self.get(face).pdf_name().to_string(),
                     bold,
                     italic,
@@ -2246,15 +3343,8 @@ impl<'a> Fonts<'a> {
             // `"Times New Roman", Times, serif` → Cambria, because the first
             // token still carries the quote characters and is not TNR.
             let primary = family_token(current);
-            let quoted = primary.starts_with('"') || primary.starts_with('\'');
-            if !quoted {
-                let key = primary
-                    .to_ascii_lowercase()
-                    .replace([' ', '-'], "")
-                    .replace("mt", "");
-                if let Some(id) = Self::mapped_face(&key, bold, italic) {
-                    break (id, Self::catalogue_step(id));
-                }
+            if let Some(id) = Self::catalogue_face(primary, bold, italic) {
+                break (id, Self::catalogue_step(id));
             }
             let visit_key = primary.to_ascii_lowercase();
             if !visited.insert(visit_key) {
@@ -2304,7 +3394,10 @@ impl<'a> Fonts<'a> {
     }
 
     /// `family` names an installed catalogue face directly (the report's
-    /// `explicit` step, no altName / substitution / generic hop).
+    /// `explicit` step, no altName / substitution / generic hop). Tests
+    /// only: no layout rule may ask what the machine has (#345).
+    #[cfg(test)]
+    #[cfg_attr(all(coverage_nightly, test), coverage(off))]
     pub(crate) fn is_installed_family(family: &str) -> bool {
         let primary = family_token(family);
         if primary.starts_with('"') || primary.starts_with('\'') {
@@ -2321,6 +3414,9 @@ impl<'a> Fonts<'a> {
     fn catalogue_step(id: FaceId) -> FontStep {
         if system_override(id).is_some() {
             FontStep::Explicit
+        } else if catalogue_face(id).is_some_and(Face::is_registered) {
+            // The slot holds the program a caller registered (#436).
+            FontStep::Registered
         } else {
             FontStep::OpenFallback
         }
@@ -2343,17 +3439,20 @@ impl<'a> Fonts<'a> {
 /// `requested` is `family` itself, ignoring case, spaces, hyphens and an
 /// `MT` or `PS MT` suffix (`Arial MT`, `Times New Roman PS MT`), or one of its metric-identical
 /// open twins the catalogue bundles (`Carlito` for Calibri).
+/// A family name without case, spaces, hyphens or a PostScript "MT"
+/// suffix: "Times New Roman PS MT" and "Arial MT" name Times New Roman and
+/// Arial (a trailing "PS MT" or "MT", never a lone "ps": "Warps" is not
+/// "War").
+fn family_key(name: &str) -> String {
+    let key = name.to_ascii_lowercase().replace([' ', '-'], "");
+    key.strip_suffix("psmt")
+        .or_else(|| key.strip_suffix("mt"))
+        .unwrap_or(&key)
+        .to_string()
+}
+
 fn names_family(requested: &str, family: &str) -> bool {
-    let squash = |s: &str| {
-        let key = s.to_ascii_lowercase().replace([' ', '-'], "");
-        // "Times New Roman PS MT" and "Arial MT": a trailing "PS MT" or
-        // "MT", never a lone "ps" ("Warps" is not "War").
-        key.strip_suffix("psmt")
-            .or_else(|| key.strip_suffix("mt"))
-            .unwrap_or(&key)
-            .to_string()
-    };
-    let (requested, family) = (squash(requested), squash(family));
+    let (requested, family) = (family_key(requested), family_key(family));
     let twins: &[&str] = match family.as_str() {
         "calibri" => &["carlito"],
         "cambria" => &["caladea"],
@@ -2400,6 +3499,20 @@ impl Fonts<'_> {
 
     /// Known catalogue faces. `None` means "not in the 47-face table" so
     /// `resolve_in` can try `altName` before the Carlito last resort.
+    /// The catalogue slot that paints `primary` itself, before any
+    /// `w:altName`: Word splits rFonts on comma but does not CSS-unquote,
+    /// so a quoted first token names no catalogue family.
+    fn catalogue_face(primary: &str, bold: bool, italic: bool) -> Option<FaceId> {
+        if primary.starts_with('"') || primary.starts_with('\'') {
+            return None;
+        }
+        let key = primary
+            .to_ascii_lowercase()
+            .replace([' ', '-'], "")
+            .replace("mt", "");
+        Self::mapped_face(&key, bold, italic)
+    }
+
     fn mapped_face(key: &str, bold: bool, italic: bool) -> Option<FaceId> {
         let mono = key.contains("courier")
             || key.contains("monaco")
@@ -3589,6 +4702,9 @@ pub(crate) const CJK_FALLBACK_KO: &str = "@cjk-ko";
 pub(crate) const CJK_FALLBACK_KO_SERIF: &str = "@cjk-ko-serif";
 pub(crate) const CJK_FALLBACK_GOTHIC: &str = "@cjk-gothic";
 pub(crate) const CJK_FALLBACK_MINCHO: &str = "@cjk-mincho";
+/// Embedded-map key of the Microsoft JhengHei face, the last of Word's
+/// East Asian fallback cascade (#382).
+pub(crate) const CJK_FALLBACK_HENGHEI: &str = "@cjk-henghei";
 /// Embedded-map key of the Thaana fallback face.
 pub(crate) const THAANA_FALLBACK: &str = "@thaana";
 /// Embedded-map key of the Thai fallback face.
@@ -3600,23 +4716,69 @@ pub(crate) const DEVANAGARI_FALLBACK: &str = "@devanagari";
 /// the first of `families` installed (Word 16 probe scripts 1001: Calibri's
 /// Thai is Leelawadee UI, its Devanagari Mangal).
 pub(crate) fn add_script_fallback(embedded: &mut EmbeddedFonts, key: &str, families: &[&str]) {
-    let faces = cached_faces(key, || {
+    let mut faces = cached_faces(key, || {
         families
             .iter()
             .map(|family| installed_family_faces(family))
             .find(|faces| !faces.is_empty())
             .unwrap_or_default()
     });
+    // A face a caller registered answers where an installed one would
+    // (#436).
+    if faces.is_empty() {
+        faces = families
+            .iter()
+            .map(|family| registered::registered_faces(family))
+            .find(|faces| !faces.is_empty())
+            .unwrap_or_default();
+    }
     for ((bold, italic), bytes) in faces {
         embedded.insert((key.to_string(), bold, italic), bytes);
     }
+}
+
+/// Word sets equations in Cambria Math. A machine without it (the npm
+/// package, which reads no machine fonts) gets Jubarte Math in its place,
+/// STIX Two Math in the TrueType outlines the PDF writer embeds:
+/// a face with a MATH table, its stretch variants and the math alphabets,
+/// where the Cambria slot's serif stand-in has none and paints no n-ary
+/// union (#387). A Cambria Math the machine, the document or Office's
+/// cloud cache lent is kept when the writer can embed it (TrueType
+/// outlines) and it has a MATH table; one that cannot serve gives way,
+/// face by face. Without embedded fonts, a slim build, nothing is added.
+pub(crate) fn add_math_fallback(embedded: &mut EmbeddedFonts) {
+    #[cfg(any(feature = "embedded-fonts", test))]
+    {
+        const FAMILY: &str = "cambria math";
+        let serves = |bytes: &[u8]| {
+            ttf_parser::Face::parse(bytes, 0)
+                .is_ok_and(|face| face.tables().glyf.is_some() && face.tables().math.is_some())
+        };
+        // A face a caller registered under "Cambria Math" answers here
+        // (#436): the disk keeps priority, and the document's own copy
+        // wins over both.
+        for ((bold, italic), bytes) in registered::registered_faces(FAMILY) {
+            embedded
+                .entry((FAMILY.to_string(), bold, italic))
+                .or_insert(bytes);
+        }
+        // Each face is judged on its own: a usable bold beside a CFF
+        // regular keeps the bold, and the regular, where equations
+        // paint, gives way to the stand-in.
+        embedded.retain(|(family, _, _), bytes| family != FAMILY || serves(bytes));
+        embedded
+            .entry((FAMILY.to_string(), false, false))
+            .or_insert_with(|| Arc::from(embedded_fonts::JUBARTE_MATH));
+    }
+    #[cfg(not(any(feature = "embedded-fonts", test)))]
+    let _ = embedded;
 }
 
 /// Loads the face Word paints Dhivehi in when the document's font is
 /// missing: MV Boli from Office's cloud fonts (fixtures_500 0003fc93's
 /// Faruma), else the system's Noto Sans Thaana.
 pub(crate) fn add_thaana_fallback(embedded: &mut EmbeddedFonts) {
-    let faces = cached_faces(THAANA_FALLBACK, || {
+    let mut faces = cached_faces(THAANA_FALLBACK, || {
         let faces = installed_family_faces("MV Boli");
         if faces.is_empty() {
             installed_family_faces("Noto Sans Thaana")
@@ -3624,6 +4786,14 @@ pub(crate) fn add_thaana_fallback(embedded: &mut EmbeddedFonts) {
             faces
         }
     });
+    // A face a caller registered answers where an installed one would
+    // (#436).
+    if faces.is_empty() {
+        faces = registered::registered_faces("MV Boli");
+        if faces.is_empty() {
+            faces = registered::registered_faces("Noto Sans Thaana");
+        }
+    }
     for ((bold, italic), bytes) in faces {
         embedded.insert((THAANA_FALLBACK.to_string(), bold, italic), bytes);
     }
@@ -3653,6 +4823,10 @@ fn shaped_payload_bytes(units: &ShapedUnits) -> usize {
     units
         .len()
         .saturating_mul(std::mem::size_of::<(u16, i32, u32)>())
+}
+
+fn family_payload_bytes(units: &FamilyUnits) -> usize {
+    units.len().saturating_mul(std::mem::size_of::<i32>())
 }
 
 fn face_cache() -> &'static Mutex<BoundedCache<String, SharedFaces>> {
@@ -4234,8 +5408,19 @@ pub(crate) fn add_cjk_fallbacks(embedded: &mut EmbeddedFonts) {
         (CJK_FALLBACK_KO_SERIF, "Batang", &["batang"][..]),
         (CJK_FALLBACK_GOTHIC, "MS Gothic", &["msgothic"][..]),
         (CJK_FALLBACK_MINCHO, "MS Mincho", &["msmincho"][..]),
+        (
+            CJK_FALLBACK_HENGHEI,
+            "Microsoft JhengHei",
+            &["msjh", "msjhbd"][..],
+        ),
     ] {
-        for ((bold, italic), bytes) in cached_faces(key, || cjk_family_faces(family, stems)) {
+        let mut faces = cached_faces(key, || cjk_family_faces(family, stems));
+        // A face a caller registered under the Word family name answers
+        // where Word's own file would (#436): the disk keeps priority.
+        if faces.is_empty() {
+            faces = registered::registered_faces(family);
+        }
+        for ((bold, italic), bytes) in faces {
             embedded.insert((key.to_string(), bold, italic), bytes);
         }
     }
@@ -4273,6 +5458,11 @@ pub(crate) fn add_installed_faces(
         // A family runs name but the table omits (015beda9 has no table
         // part; Word still draws its Segoe UI) loads like a table family.
         let mut faces = cached_faces(name, || installed_family_faces(name));
+        // A face a caller registered answers where an installed one
+        // would (#436): the disk keeps priority.
+        if faces.is_empty() {
+            faces = registered::registered_faces(name);
+        }
         if faces.is_empty()
             && let Some(sub) = super::word_subst::word_name_substitute(name)
         {
@@ -4288,6 +5478,11 @@ pub(crate) fn add_installed_faces(
             continue;
         }
         let mut faces = cached_faces(&entry.name, || installed_family_faces(&entry.name));
+        // A face a caller registered answers where an installed one
+        // would (#436): the disk keeps priority.
+        if faces.is_empty() {
+            faces = registered::registered_faces(&entry.name);
+        }
         // Word's own stand-in for a family it knows beats the altName:
         // "Myriad Pro" with altName Arial is Segoe UI.
         if faces.is_empty()
@@ -4303,6 +5498,13 @@ pub(crate) fn add_installed_faces(
             && !catalogue_paints_family(alt)
         {
             faces = cached_faces(alt, || installed_family_faces(alt));
+        }
+        // A face registered under the altName answers too ("MS Mincho"
+        // for the table's "ＭＳ 明朝") (#436).
+        if faces.is_empty()
+            && let Some(alt) = entry.alt_name.as_deref()
+        {
+            faces = registered::registered_faces(alt);
         }
         // Then the script its sig claims (Faruma's Thaana → MV Boli),
         // unless the altName is a catalogue face Word draws instead.
@@ -4331,6 +5533,56 @@ pub(crate) fn add_installed_faces(
         for ((bold, italic), bytes) in faces {
             embedded.insert((lower.clone(), bold, italic), bytes);
         }
+    }
+}
+
+/// Stand-ins ([`Fonts::insert_stand_in`]) for every family in `names`
+/// whose line [`stand_in_family_line`] knows, its own or the one at the end
+/// of its `w:altName` chain ([`Fonts::stand_in_line`]), and that has no face
+/// of its own (#356): the native lanes read the family from the machine
+/// where it is installed, and a document's embedded copy wins too.
+pub(crate) fn add_stand_in_faces<'n>(
+    fonts: &mut Fonts<'_>,
+    table: &super::font_table::FontTable,
+    names: impl IntoIterator<Item = &'n str>,
+) {
+    let mut seen = HashSet::new();
+    // Every family is weighed against the document's own faces before any
+    // stand-in goes in: an earlier stand-in is not a face of a later
+    // family's `w:altName` endpoint (PR #357 review: "Segoe UI" named
+    // before "Myriad Pro", whose entry names it).
+    let mut pending = Vec::new();
+    for name in names {
+        let primary = family_token(name);
+        // Word splits on the comma but does not unquote (`resolve_walk`):
+        // `'Tahoma', Arial` names no Tahoma, and must not stand one in.
+        if primary.starts_with(['"', '\'']) {
+            continue;
+        }
+        let Some((line, line_family)) = fonts.stand_in_line(primary, table) else {
+            continue;
+        };
+        // An East Asian family keeps the face Word paints it with (the CJK
+        // fallback): a catalogue program has no glyph for its text.
+        if line.east_asian {
+            continue;
+        }
+        if !seen.insert(primary.to_ascii_lowercase())
+            || fonts.embedded_index(&line_family, false, false).is_some()
+        {
+            continue;
+        }
+        // The family's own advances where the table has them, else those of
+        // the family whose line it takes.
+        let widths_family = if super::font_widths::knows(primary) {
+            primary.to_string()
+        } else {
+            line_family
+        };
+        pending.push((primary, line, widths_family));
+    }
+    for (primary, line, widths_family) in pending {
+        fonts.insert_stand_in(primary, line, &widths_family, table);
     }
 }
 
@@ -4538,6 +5790,86 @@ fn sanitize_pdf_name(name: &str) -> String {
 #[cfg(test)]
 #[cfg_attr(all(coverage_nightly, test), coverage(off))]
 mod tests {
+
+    #[test]
+    fn a_no_break_hyphen_takes_the_familys_hyphen_advance() {
+        // PR #365 review: U+2011 paints as '-', and Word's table, which
+        // only ever sees '-', gives its width.
+        let mut face = Face::bundled(FaceId::SansRegular);
+        let program = face.advance_pt('-', 11.0);
+        face.measure_family_advances(super::super::font_widths::advances("Aptos", false, false));
+        let hyphen = face.advance_pt('-', 11.0);
+        assert!(
+            (hyphen - program).abs() > 0.01,
+            "Aptos's own hyphen differs: {hyphen} vs {program}"
+        );
+        assert_eq!(face.advance_pt('\u{2011}', 11.0), hyphen);
+        assert_eq!(
+            face.shape_kern("a\u{2011}b", 11.0, false)[1].1,
+            face.shape_kern("a-b", 11.0, false)[1].1
+        );
+    }
+
+    #[test]
+    fn remembered_family_advances_follow_the_table_the_face_measures_with() {
+        // jubarte PR #2597: shape_kern remembers a text's advances in the
+        // family's own widths. A table set after a text was measured must
+        // not answer with the old table's widths, and a table taken away
+        // must give the program's widths back.
+        let mut face = Face::bundled(FaceId::SansRegular);
+        let program = face.shape_kern("a-b", 11.0, false);
+        face.measure_family_advances(super::super::font_widths::advances("Aptos", false, false));
+        let aptos = face.shape_kern("a-b", 11.0, false);
+        assert_ne!(
+            aptos, program,
+            "Aptos's own widths differ from the program's"
+        );
+        assert_eq!(
+            face.shape_kern("a-b", 11.0, false),
+            aptos,
+            "a repeat answers the same"
+        );
+        face.measure_family_advances(None);
+        assert_eq!(face.shape_kern("a-b", 11.0, false), program);
+        face.measure_family_advances(super::super::font_widths::advances("Aptos", false, false));
+        assert_eq!(face.shape_kern("a-b", 11.0, false), aptos);
+        // Another family's table straight after: its own widths, not the
+        // ones remembered under Aptos's.
+        face.measure_family_advances(super::super::font_widths::advances(
+            "Arial Black",
+            false,
+            false,
+        ));
+        let black = face.shape_kern("a-b", 11.0, false);
+        assert_ne!(black, aptos, "Arial Black's widths are not Aptos's");
+        let mut fresh = Face::bundled(FaceId::SansRegular);
+        fresh.measure_family_advances(super::super::font_widths::advances(
+            "Arial Black",
+            false,
+            false,
+        ));
+        assert_eq!(black, fresh.shape_kern("a-b", 11.0, false));
+    }
+
+    #[test]
+    fn noto_sans_is_left_to_its_slot_and_avenir_next_lt_pro_has_its_own_line() {
+        // Word's PDFs step Noto Sans 17.28 pt at 15.12 pt (1.143 em) where
+        // the hhea table of the program they embed says 1.3618 em: no table
+        // read here gives its line, so it takes its slot's. Avenir Next LT
+        // Pro's embedded table is 1972 / -512 / 0, and Word steps it 13.20 /
+        // 13.44 at 11.04 pt.
+        assert!(
+            stand_in_family_line("Noto Sans").is_none(),
+            "Noto Sans has no row"
+        );
+        assert!(stand_in_family_line("Open Sans").is_some());
+        let line = stand_in_family_line("Avenir Next LT Pro").expect("the row");
+        assert_eq!((line.ascent, line.descent, line.line_gap), (1972, -512, 0));
+        assert_eq!(
+            (line.run_descent, line.win_ascent, line.win_descent),
+            (-512, 1972, 512)
+        );
+    }
 
     // Review of #288 (CodeAnt): an injected scope reuses one catalogue per
     // loader instead of leaking a new one on every call.
@@ -6473,6 +7805,149 @@ mod tests {
             fonts.resolve("SomeRare", false, false),
             FaceId::CambriaRegular,
             "leaving all conversion scopes must restore the default table"
+        );
+    }
+
+    #[test]
+    fn a_remembered_resolution_follows_the_table_and_the_faces() {
+        // jubarte PR #2597: `resolve` remembers its answers. One scope's
+        // table must not answer in a later scope with another table, and
+        // a face the document adds must win over a remembered slot.
+        let table = |alt: &str| {
+            super::super::font_table::parse_font_table_xml(&format!(
+                r#"<w:fonts xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+                     <w:font w:name="SomeRare"><w:altName w:val="{alt}"/></w:font>
+                   </w:fonts>"#
+            ))
+        };
+        let mut fonts = Fonts::new();
+        with_font_table(table("Arial"), || {
+            assert_eq!(fonts.resolve("SomeRare", false, false), FaceId::SansRegular);
+        });
+        with_font_table(table("Consolas"), || {
+            assert_eq!(
+                fonts.resolve("SomeRare", false, false),
+                FaceId::ConsolasRegular
+            );
+        });
+        let before = fonts.resolve("SomeRare", false, false);
+        let bytes = FaceId::SerifRegular.bytes();
+        fonts.insert_embedded("SomeRare", false, false, bytes);
+        let after = fonts.resolve("SomeRare", false, false);
+        assert_ne!(after, before, "the embedded face answers once it is there");
+        assert!(matches!(after, FaceRef::Embedded(_)), "{after:?}");
+    }
+
+    /// The offset of a table in an sfnt face, through its directory.
+    fn table_offset_of(bytes: &[u8], tag: &[u8; 4]) -> usize {
+        let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+        (0..count)
+            .map(|i| 12 + 16 * i)
+            .find(|&at| &bytes[at..at + 4] == tag)
+            .map(|at| u32::from_be_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize)
+            .expect("the table is in the directory")
+    }
+
+    /// The bundled Liberation Serif with its hhea lineGap set to 0: the
+    /// copy of Times New Roman Word embeds (its private DFonts 7.00 has
+    /// an hhea line gap of 0, so a 12 pt line of 13.29 pt).
+    fn times_new_roman_without_a_line_gap() -> Vec<u8> {
+        let mut bytes = FaceId::SerifRegular.bytes().to_vec();
+        let hhea = table_offset_of(&bytes, b"hhea");
+        bytes[hhea + 8..hhea + 10].copy_from_slice(&0i16.to_be_bytes());
+        bytes
+    }
+
+    #[test]
+    fn an_embedded_times_new_roman_is_measured_on_the_catalogue_slot_line() {
+        // Word lays Times on its installed 5.01 (hhea 1825 / -443 / 87):
+        // 12 pt lines step 13.80 pt. A machine without the family paints
+        // the document's embedded copy, whose own hhea (the private
+        // DFonts 7.00: line gap 0) would step 13.29 pt (#403).
+        //
+        // The slot's face is the bundled program (the scope's loader), so
+        // the test does not read the machine's fonts: a machine with
+        // Times New Roman installed would otherwise measure the copy on
+        // that file's line.
+        let bytes = times_new_roman_without_a_line_gap();
+        let line = with_slot_loader(
+            |id| Some(Face::bundled(id)),
+            || {
+                let mut fonts = Fonts::new();
+                fonts.insert_embedded("times new roman", false, false, &bytes);
+                let face = fonts.get(fonts.resolve("Times New Roman", false, false));
+                face.single_line_pt(12.0)
+            },
+        );
+        assert!(
+            (line - 13.80).abs() < 0.02,
+            "the embedded Times is measured on the slot's line, 13.80 pt; got {line}"
+        );
+    }
+
+    #[test]
+    fn every_east_asian_family_the_npm_pack_names_has_its_words_line() {
+        // Review of #441: the pack named MS PMincho `ＭＳ ０明朝` (a
+        // full-width zero for the P), and the line table had the same
+        // typo, so a document asking for `ＭＳ Ｐ明朝` matched neither.
+        let manifest: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(format!(
+                "{}/../../jubarte-wasm/jubarte-fonts/manifest.json",
+                env!("CARGO_MANIFEST_DIR")
+            ))
+            .expect("the manifest"),
+        )
+        .expect("the manifest is JSON");
+        let families: std::collections::BTreeSet<&str> = manifest["fonts"]
+            .as_array()
+            .expect("the manifest lists fonts")
+            .iter()
+            .filter_map(|entry| entry["family"].as_str())
+            .filter(|family| !family.is_ascii())
+            .collect();
+        assert!(
+            families.contains("ＭＳ Ｐ明朝"),
+            "MS PMincho's Japanese name: {families:?}"
+        );
+        for family in families {
+            assert!(
+                stand_in_family_line(&family.to_lowercase()).is_some(),
+                "{family} has Word's line"
+            );
+        }
+    }
+
+    #[test]
+    fn an_embedded_metric_twin_keeps_its_own_line() {
+        // Liberation Serif paints the Times slot, but it is not Times: a
+        // document that embeds it is laid out on its own line, as Word
+        // lays out any embedded family it has no installed copy of.
+        let bytes = times_new_roman_without_a_line_gap();
+        let line = with_slot_loader(
+            |id| Some(Face::bundled(id)),
+            || {
+                let mut fonts = Fonts::new();
+                fonts.insert_embedded("liberation serif", false, false, &bytes);
+                let face = fonts.get(fonts.resolve("Liberation Serif", false, false));
+                face.single_line_pt(12.0)
+            },
+        );
+        assert!(
+            (line - 13.29).abs() < 0.02,
+            "an embedded metric twin keeps its own line, 13.29 pt; got {line}"
+        );
+    }
+
+    #[test]
+    fn an_embedded_face_of_a_family_the_catalogue_has_no_slot_for_keeps_its_own_line() {
+        let bytes = times_new_roman_without_a_line_gap();
+        let mut fonts = Fonts::new();
+        fonts.insert_embedded("Fictional Antiqua", false, false, &bytes);
+        let face = fonts.get(fonts.resolve("Fictional Antiqua", false, false));
+        let line = face.single_line_pt(12.0);
+        assert!(
+            (line - 13.29).abs() < 0.02,
+            "a family the catalogue has no slot for keeps its own line, 13.29 pt; got {line}"
         );
     }
 

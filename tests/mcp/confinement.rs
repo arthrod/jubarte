@@ -20,10 +20,7 @@ fn permit_with_token(root: &Root, token: &CancellationToken) -> JobPermit {
         future::Future,
         task::{Context, Poll, Waker},
     };
-    match Box::pin(root.jobs().acquire(token))
-        .as_mut()
-        .poll(&mut Context::from_waker(Waker::noop()))
-    {
+    match std::pin::pin!(root.jobs().acquire(token)).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(Ok(permit)) => permit,
         _ => panic!("test job was not admitted"),
     }
@@ -531,8 +528,7 @@ fn mcp_confinement_shared_root_gate_bounds_admission() {
     let root = Root::open(&sandbox.root).unwrap();
     let token = CancellationToken::new();
     let mut cx = Context::from_waker(Waker::noop());
-    let Poll::Ready(Ok(active)) = Box::pin(root.jobs().acquire(&token)).as_mut().poll(&mut cx)
-    else {
+    let Poll::Ready(Ok(active)) = std::pin::pin!(root.jobs().acquire(&token)).poll(&mut cx) else {
         panic!("first job was not admitted")
     };
     let mut waiting: Vec<_> = (0..4)
@@ -541,7 +537,7 @@ fn mcp_confinement_shared_root_gate_bounds_admission() {
     for future in &mut waiting {
         assert!(future.as_mut().poll(&mut cx).is_pending());
     }
-    let busy = Box::pin(root.jobs().acquire(&token)).as_mut().poll(&mut cx);
+    let busy = std::pin::pin!(root.jobs().acquire(&token)).poll(&mut cx);
     assert!(matches!(busy, Poll::Ready(Err(Error::Busy))));
     drop(active);
     assert_eq!(sandbox.digest(), before);

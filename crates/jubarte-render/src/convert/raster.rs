@@ -273,6 +273,34 @@ fn paint_op<'f>(
                 pixmap.stroke_path(&path, &paint_for(*c), &stroke_for(*width), ts, None);
             }
         }
+        Op::DashLine {
+            x1,
+            y1,
+            x2,
+            y2,
+            width,
+            color: c,
+            dash,
+        } => {
+            // The marks of a dotted rule, one stroke each (#431).
+            let (dx, dy) = (x2 - x1, y2 - y1);
+            let len = (dx * dx + dy * dy).sqrt();
+            let (on, off) = dash;
+            if len > 0.0 && *on > 0.0 {
+                let (ux, uy) = (dx / len, dy / len);
+                let mut at = 0.0_f32;
+                while at < len {
+                    let end = (at + on).min(len);
+                    if let Some(path) = polygon(
+                        &[(x1 + ux * at, y1 + uy * at), (x1 + ux * end, y1 + uy * end)],
+                        false,
+                    ) {
+                        pixmap.stroke_path(&path, &paint_for(*c), &stroke_for(*width), ts, None);
+                    }
+                    at += on + off;
+                }
+            }
+        }
         Op::FillRect {
             x,
             y,
@@ -382,6 +410,34 @@ fn paint_op<'f>(
         } => {
             if let Ok(img) = image::load_from_memory(bytes) {
                 let rgba = img.to_rgba8();
+                let place = Placement {
+                    rect: [*x, *y, *dw, *dh],
+                    crop: *crop,
+                    rotate_deg: *rotate_deg,
+                    oval: *oval,
+                };
+                paint_image(
+                    pixmap,
+                    (rgba.width(), rgba.height()),
+                    rgba.as_raw(),
+                    &place,
+                    ts,
+                );
+            }
+        }
+        // A passed-through PNG is decoded only here, where its pixels are drawn.
+        Op::Png {
+            x,
+            y,
+            dw,
+            dh,
+            png,
+            crop,
+            rotate_deg,
+            oval,
+        } => {
+            if let Ok(img) = image::load_from_memory(&png.source) {
+                let rgba = img.into_rgba8();
                 let place = Placement {
                     rect: [*x, *y, *dw, *dh],
                     crop: *crop,
@@ -824,7 +880,7 @@ mod tests {
                 dh: 50.0,
                 width: 2,
                 height: 2,
-                bytes: rgb,
+                bytes: rgb.into(),
                 alpha: None,
                 crop: Some([0.1, 0.1, 0.1, 0.1]),
                 rotate_deg: 30.0,
@@ -881,7 +937,7 @@ mod tests {
                 dh: 10.0,
                 width: 1,
                 height: 1,
-                bytes: vec![0, 1, 2],
+                bytes: vec![0, 1, 2].into(),
                 components: 3,
                 crop: None,
                 rotate_deg: 0.0,
@@ -1004,8 +1060,8 @@ mod raster_payload_boundary_tests {
                 dh: 20.0,
                 width: 2,
                 height: 1,
-                bytes: vec![255, 0, 0, 255, 0, 0],
-                alpha: alpha.clone(),
+                bytes: vec![255, 0, 0, 255, 0, 0].into(),
+                alpha: alpha.clone().map(Into::into),
                 crop: None,
                 rotate_deg: 0.0,
                 oval: false,
@@ -1038,7 +1094,7 @@ mod raster_payload_boundary_tests {
                 dh: 20.0,
                 width: 2,
                 height: 1,
-                bytes: vec![255, 0, 0],
+                bytes: vec![255, 0, 0].into(),
                 alpha: None,
                 crop: None,
                 rotate_deg: 0.0,
@@ -1322,7 +1378,7 @@ mod residual_display_contract_tests {
                 dh: 20.0,
                 width: 1,
                 height: 1,
-                bytes: bytes.clone(),
+                bytes: bytes.clone().into(),
                 components: 3,
                 crop: None,
                 rotate_deg: 0.0,
@@ -1331,7 +1387,7 @@ mod residual_display_contract_tests {
             paint_op(&mut p, &fonts, &mut faces, &op, Transform::identity());
             assert_eq!(p.data(), before);
             if let Op::Jpeg { bytes: after, .. } = op {
-                assert_eq!(after, bytes);
+                assert_eq!(&after[..], &bytes[..]);
             }
         }
     }
