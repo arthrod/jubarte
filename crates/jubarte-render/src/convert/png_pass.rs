@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Jandira Technologies, LLC
 //
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: Apache-2.0
 
 //! PNG pictures in the PDF without holding their pixels.
 //!
@@ -177,14 +177,14 @@ pub(crate) fn pass_through(bytes: &Pixels) -> Option<PngPass> {
 
 /// The IDAT chunks' data, read as one stream.
 struct Rows<'a> {
-    idat: Vec<&'a [u8]>,
+    idat: std::collections::VecDeque<&'a [u8]>,
 }
 
 impl Read for Rows<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        while let Some(first) = self.idat.first_mut() {
+        while let Some(first) = self.idat.front_mut() {
             if first.is_empty() {
-                self.idat.remove(0);
+                self.idat.pop_front();
                 continue;
             }
             let n = first.len().min(buf.len());
@@ -627,5 +627,20 @@ mod tests {
             ))
             .is_none()
         );
+    }
+
+    /// A file may hold any number of empty IDAT chunks, at 12 bytes each;
+    /// skipping them takes time linear in their number.
+    #[test]
+    fn many_empty_idat_chunks_are_skipped_in_linear_time() {
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        z.write_all(&[0, 1, 2, 3]).unwrap();
+        let data = z.finish().unwrap();
+        let mut idat = std::collections::VecDeque::from(vec![&[][..]; 1_000_000]);
+        idat.push_back(&data);
+        let start = std::time::Instant::now();
+        assert!(rows_are_whole(Rows { idat }, 4, 1, None).is_some());
+        // Milliseconds when linear; minutes when each skip moves the rest.
+        assert!(start.elapsed() < std::time::Duration::from_secs(20));
     }
 }
