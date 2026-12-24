@@ -86,7 +86,7 @@ fn chunks(bytes: &[u8]) -> Option<Vec<Chunk<'_>>> {
     loop {
         let len = u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?) as usize;
         let kind: &[u8; 4] = bytes.get(at + 4..at + 8)?.try_into().ok()?;
-        let data = bytes.get(at + 8..at.checked_add(8 + len)?)?;
+        let data = bytes.get(at + 8..at.checked_add(8)?.checked_add(len)?)?;
         let crc = u32::from_be_bytes(bytes.get(at + 8 + len..at + 12 + len)?.try_into().ok()?);
         let mut hasher = crc32fast::Hasher::new();
         hasher.update(kind);
@@ -128,6 +128,14 @@ pub(crate) fn pass_through(bytes: &Pixels) -> Option<PngPass> {
     if depth != 8 || interlace != 0 || chunks.iter().any(|c| c.kind == b"tRNS") {
         return None;
     }
+    // A critical chunk (an upper-case first letter) PNG does not define, or a
+    // second IHDR or PLTE: what the file means is not certain.
+    let critical = |c: &Chunk<'_>| c.kind[0].is_ascii_uppercase();
+    let known = |c: &Chunk<'_>| matches!(c.kind, b"IHDR" | b"PLTE" | b"IDAT" | b"IEND");
+    let once = |kind: &[u8; 4]| chunks.iter().filter(|c| c.kind == kind).count() <= 1;
+    if chunks.iter().any(|c| critical(c) && !known(c)) || !once(b"IHDR") || !once(b"PLTE") {
+        return None;
+    }
     let palette = chunks.iter().find(|c| c.kind == b"PLTE");
     let color = match (color_type, palette) {
         (0, _) => PngColor::Gray,
@@ -155,6 +163,7 @@ pub(crate) fn pass_through(bytes: &Pixels) -> Option<PngPass> {
     }
     let idat: Vec<(usize, usize)> = chunks[first..first + count]
         .iter()
+        .filter(|c| !c.data.is_empty())
         .map(|c| (c.at, c.data.len()))
         .collect();
     let palette_len = match &color {
@@ -506,6 +515,26 @@ mod tests {
         trailing.push(0);
         refused("bytes after IEND", &trailing);
         refused("not a PNG", b"GIF89a");
+        refused(
+            "a critical chunk PNG does not define",
+            &png_file((4, 3, 8, 2, 0), &[(b"ABCD", vec![1])], &rgb(4, 3)),
+        );
+        refused(
+            "a second header",
+            &png_file(
+                (4, 3, 8, 2, 0),
+                &[(b"IHDR", fine[16..29].to_vec())],
+                &rgb(4, 3),
+            ),
+        );
+        let two = [(b"PLTE", vec![0; 6]), (b"PLTE", vec![9; 6])];
+        refused(
+            "a second palette",
+            &png_file((2, 1, 8, 3, 0), &two, &[0, 0, 1]),
+        );
+        let mut endless = fine.clone();
+        endless[33..37].copy_from_slice(&u32::MAX.to_be_bytes());
+        refused("a chunk longer than any file", &endless);
         let palette = vec![0, 0, 0, 255, 255, 255];
         refused(
             "a filtered palette row",
@@ -521,8 +550,8 @@ mod tests {
         );
         // What the `image` crate takes, the PDF still gets, the old way.
         assert!(matches!(
-            super::super::decode_image(png_file((4, 3, 8, 2, 1), &[], &rgb(4, 3))),
-            None | Some(super::super::ImageKind::Rgb { .. })
+            super::super::decode_image(png_file((1, 1, 8, 2, 1), &[], &rgb(1, 1))),
+            Some(super::super::ImageKind::Rgb { .. })
         ));
     }
 
